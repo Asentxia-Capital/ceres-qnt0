@@ -1,0 +1,8 @@
+# Normalize line endings (the workstation is Windows; CI runs on Linux).
+* text=auto eol=lf
+
+# Treat common binary assets as binary.
+*.png binary
+*.jpg binary
+*.parquet binary
+*.pdf binary
