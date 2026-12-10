@@ -1,6 +1,6 @@
 ---
 name: quant-ml-governance
-description: "Use when engineering deterministic Python or Polars quant/options features, defining options Greek assumptions, configuring walk-forward or temporal train/validation splits, calibrating probabilities, or authoring/auditing a 21-field Model Card."
+description: "Use for deterministic quant/options features, Greek assumptions, AMSE, temporal validation, owner-configured promotion gates, backtesting, calibration, and 21-field model cards."
 ---
 
 # Quant and ML Governance
@@ -16,7 +16,7 @@ Use this workflow for feature definitions, options analytics, model baselines, t
 
 ## 2. Specify deterministic features
 
-1. Record feature name, mathematical definition, input fields, event-time rules, warm-up period, missing-data behavior, update frequency, version, expected range, test cases, owner, rationale, and known limitations.
+1. Record feature name, mathematical definition, input fields, event-time rules, warm-up period, missing-data behavior, update cadence, version, expected range, test cases, owner, rationale, and known limitations.
 2. Use Python, Polars/Pandas, NumPy, and SciPy where appropriate.
 3. Do not use an LLM to calculate market numerics.
 4. Use only licensed and entitlement-aware inputs.
@@ -62,5 +62,7 @@ Use this workflow for feature definitions, options analytics, model baselines, t
 
 ## 7. Promotion gate
 
-Promote only after temporal validation, untouched test evaluation, leakage checks, calibration, stress tests, model-card completion, artifact registration, and shadow comparison. Roll back when thresholds fail.
+Promote only after temporal validation, untouched test evaluation, leakage checks, cost-aware net expectancy, calibrated probabilities, slice stress tests, approved owner drawdown limits, model-card completion, artifact registration, forward shadow comparison, and manual owner approval.
+
+Never promote on simulated profit alone. Anything needing a live SPXW source remains blocked until the source is owned, licensed, and capability-tested.
 

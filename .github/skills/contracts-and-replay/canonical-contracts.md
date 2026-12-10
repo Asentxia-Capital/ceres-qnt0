@@ -1,124 +1,107 @@
-# Canonical Contracts and Data Sentinel States
+# Canonical Contracts
 
-This file transcribes the exact Phase 1 contract and state definitions from [the implementation plan](../../../docs/end-to-end-implementation-plan.md). It also records provider and replay requirements that constrain these representations.
+## VERIFICATION STATUS
 
-## MarketEvent
+- **PROPOSAL** — Pydantic/JSON Schema representations and storage mappings below require implementation.
+- **VERIFIED** — The canonical vocabulary is `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult`. Source: [implementation plan section 4.3](../../../docs/end-to-end-implementation-plan.md#43-canonical-data-contracts).
 
-```json
-{
-  "event_id": "uuid",
-  "provider_id": "string",
-  "event_type": "quote|trade|option_quote|reference|calendar|system",
-  "source_symbol": "string",
-  "canonical_symbol": "string",
-  "event_time_utc": "ISO-8601",
-  "provider_time_utc": "ISO-8601",
-  "received_time_utc": "ISO-8601",
-  "sequence_number": "string|null",
-  "schema_version": "string",
-  "payload": {},
-  "quality_flags": [],
-  "entitlement_policy_id": "string",
-  "correlation_id": "uuid"
-}
-```
+## Canonical contracts
 
-## MarketSnapshot
+Keep these contracts versioned:
 
-```json
-{
-  "snapshot_id": "uuid",
-  "as_of_time_utc": "ISO-8601",
-  "session_id": "string",
-  "underlying_state": {},
-  "related_market_state": {},
-  "option_chain_state": {},
-  "volatility_state": {},
-  "calendar_state": {},
-  "data_quality": {},
-  "source_watermarks": {},
-  "created_at": "ISO-8601"
-}
-```
+- MarketEvent
+- MarketSnapshot
+- FeatureSet
+- EvidenceClaim
+- AnalysisResult
 
-## FeatureSet
+Never add aliases such as MarketData, CurrentMarket, SnapshotData, or MarketContext.
 
-```json
-{
-  "feature_set_id": "uuid",
-  "snapshot_id": "uuid",
-  "feature_version": "string",
-  "features": {},
-  "missing_features": [],
-  "quality_status": "green|amber|red",
-  "created_at": "ISO-8601"
-}
-```
+Versioned subordinate records:
+
+- InstrumentDefinition
+- Bar
+- Zone
+- StructureState
+- FlowState
+- Scenario
+- PositionObservation
+- ChartDelta
+- PolicyDecision
+- AuditRecord
+- ReplayManifest
+- TradeSuggestion
+
+## MarketEvent timestamps
+
+| Field | Meaning |
+| --- | --- |
+| event_time_utc | venue or vendor event time |
+| provider_time_utc | vendor publish or receive stamp |
+| received_time_utc | this system's receipt time |
+| available_time_utc | first moment observable under live/replay policy |
+
+Strict replay uses `available_time_utc`. An intraday record with unknown availability is excluded.
+
+Additional event types: `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `bar`.
+
+## Provider timestamp rules
+
+| Provider/record | Rule |
+| --- | --- |
+| Databento OPRA | ts_event is consolidator block time; ts_recv is NY4 capture; ts_in_delta is zero or unused |
+| OPRA definition expiration | date-only, normalized at UTC midnight; settlement timing follows Cboe rules |
+| Pre-2023-03-28 Databento | subsampled; reject ts_recv equal-event tick/delay tests and require F_BAD_TS_RECV visibility |
+| FRED/ALFRED | dates only; default research availability is 08:00 ET next business day, pending exact calendars |
+
+These mappings are proposals until independently implemented and fixture-tested.
 
 ## EvidenceClaim
 
-```json
-{
-  "claim_id": "uuid",
-  "snapshot_id": "uuid",
-  "producer_id": "string",
-  "claim_type": "state|zone|structure|warning|scenario",
-  "summary": "string",
-  "supporting_evidence_ids": [],
-  "contradicting_evidence_ids": [],
-  "data_certainty": 0.0,
-  "model_certainty": 0.0,
-  "agreement_score": 0.0,
-  "invalidation_conditions": [],
-  "unknowns": [],
-  "valid_from": "ISO-8601",
-  "expires_at": "ISO-8601",
-  "model_version": "string|null",
-  "actionability": "informational-only"
-}
-```
+The claim type includes `suggestion`.
 
-## AnalysisResult
+Actionability values:
 
-```json
-{
-  "analysis_id": "uuid",
-  "snapshot_id": "uuid",
-  "leading_interpretations": [],
-  "competing_interpretations": [],
-  "important_zones": [],
-  "warnings": [],
-  "uncertainty": {},
-  "abstained": true,
-  "abstention_reasons": [],
-  "expires_at": "ISO-8601"
-}
-```
+- informational-only
+- suggestion-owner-manual
 
-## Data Sentinel states
+Every claim carries a structured predicate: metric, unit, relation, observed value, snapshot, freshness, uncertainty, evidence IDs, invalidation, and expiration.
 
-| State | Behavior |
+## TradeSuggestion
+
+A live TradeSuggestion record is canonical and must contain:
+
+- unique versioned ID
+- ticker and instrument identity
+- contract and alternative contracts
+- direction
+- entry range or limit
+- stop
+- underlying and contract invalidation
+- target ladder
+- fees
+- maximum loss
+- whole-contract size allowed by reconciled cash and permissions
+- evidence IDs
+- expiry
+- rejection reasons
+- owner-config version
+- policy-decision ID
+- snapshot ID
+- model IDs
+- code version
+
+Unknown or unlimited maximum loss means the record cannot become a live suggestion.
+
+## Sentinel states
+
+| State | Publication behavior |
 | --- | --- |
-| Green | Analysis permitted |
-| Amber | Display degraded-state warning and lower certainty |
-| Red | Suppress affected analysis |
-| Unknown | Treat as red |
+| Green | permits affected analysis |
+| Amber | warns, narrows applicability, lowers certainty |
+| Red | suppresses affected new advice |
+| Unknown | treated as Red |
 
-Validate source heartbeat, sequence gaps, stale quotes, missing instruments, partial option chains, invalid bid/ask, duplicate events, out-of-order events, clock drift, unexpected session status, symbol-map failures, source disagreement, delayed economic-event feeds, and schema changes.
+## Replay gate
 
-## Provider adapter boundaries
-
-- Authenticate to one provider.
-- Receive events.
-- Preserve original payloads.
-- Assign receipt timestamps.
-- Preserve provider timestamps and sequence identifiers.
-- Map provider symbols to canonical symbols.
-- Publish to the event bus.
-- Report heartbeats and disconnects.
-- Reconnect without silently losing continuity.
-- Place malformed records in quarantine.
-
-## Replay parity
-
-Replay requires event-time ordering; a deterministic clock; pause, resume, step, and variable speed; the same feature code as live; no future-data visibility; correction-event handling; simulated disconnects; a reproducible run manifest; seed control; and exact snapshot reconstruction.
+Proceed only when event-time replay is deterministic, available-time rules hold, corrections and gaps are explicit, watermarks are complete, and live/replay features agree within a defined tolerance. No broker-write path or order-capable credential may exist.

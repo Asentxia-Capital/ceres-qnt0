@@ -1,6 +1,6 @@
 ---
 name: validate-and-fault-test
-description: "Use when executing narrow-first test suites, verifying deterministic live/replay parity against fixtures, or running and auditing the 19 fault-injection scenarios."
+description: "Use for narrow-first tests, deterministic live/replay parity, SQLite/DuckDB recovery, 19-fault sweeps, negative execution-capability tests, and audit-ready reports."
 context: fork
 ---
 
@@ -59,7 +59,15 @@ Remaining risk:
 
 Use exact command text and concise observed evidence. Mark `NOT RUN` for unavailable tools or suites and explain why.
 
-## 6. Completion gate
+## 6. Required negative and capability checks
+
+- A test fails if order, staging, cancel, modify, exercise, or broker-write endpoints enter or execute in the advisory runtime.
+- A capability test proves no order-capable credential exists on the advisory host.
+- Read-only sync with stale-state checks must pass before reconciliation use.
+- An offline simulated order must be unreachable from a live or broker adapter.
+- A manual fill commits durably and idempotently before acknowledgement.
+
+## 7. Completion gate
 
 Do not mark advisory production ready unless live/replay parity, schema/contract tests, calibration, agent schema tests, unsupported-language tests, security/dependency/infrastructure checks, performance, and rollback artifacts relevant to the implementation have been observed or explicitly listed as not run.
 

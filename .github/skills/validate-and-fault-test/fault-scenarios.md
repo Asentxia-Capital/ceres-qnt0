@@ -17,8 +17,8 @@ These scenarios are transcribed from the implementation plan's Phase 5 fault-inj
 | 11 | Agent timeout | Agent unavailable -> deterministic explanation; bounded retry/timeout |
 | 12 | Malformed LLM output | Risk Guardian rejects output; no free-form bypass; fail closed |
 | 13 | Evidence-graph outage | Deterministic fallback or abstention; no unsupported claims |
-| 14 | Database failover | Trace/recovery behavior visible; no lost correlation or source lineage |
-| 15 | Cache failure | System safely recomputes or abstains; no stale snapshot presented as current |
+| 14 | SQLite/DuckDB failover or restart | Transaction/outbox recovery is durable; no lost correlation or source lineage |
+| 15 | SQLite/DuckDB cache or buffer failure | System recomputes or abstains; no stale snapshot presented as current |
 | 16 | Dashboard reconnect | Replay/current state resynchronizes; no future data or stale claim leak |
 | 17 | Event-calendar revision | Revision propagated with source status; affected event claims invalidated/revised |
 | 18 | Unsupported symbol | Quarantine/map-failure state visible; affected analysis suppressed |

@@ -1,6 +1,6 @@
 ---
 name: contracts-and-replay
-description: "Use when designing, implementing, or reviewing Phase 1 canonical data contracts (MarketEvent, MarketSnapshot, FeatureSet, EvidenceClaim, AnalysisResult), provider adapters, anti-aliasing checks, Data Sentinel state transitions, or deterministic live/replay parity."
+description: "Use for Phase 1 canonical contracts, provider adapters, entitlements, timestamp/available-time rules, TradeSuggestion records, Sentinel states, replay parity, and anti-aliasing checks."
 ---
 
 # Contracts and Replay
@@ -20,7 +20,10 @@ Use this workflow for provider adapters, canonical schemas, data quality, snapsh
 2. Do not introduce aliases such as `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
 3. Keep provider payload extensions outside canonical fields unless an approved mapping strategy exists.
 4. Preserve event identity, source/canonical symbols, UTC event/provider/received times, sequence numbers, schema versions, quality flags, entitlement policy, and correlation ID.
-5. Preserve snapshot IDs, source watermarks, creation/validity/expiration times, feature/model versions, uncertainty, invalidation, missing-data state, and informational-only actionability.
+5. Preserve snapshot IDs, source watermarks, creation/validity/expiration times, feature/model versions, uncertainty, invalidation, missing-data state, and actionability.
+6. Preserve `event_type`, `available_time_utc`, and source timestamp mappings.
+7. Use `informational-only` or `suggestion-owner-manual`; add `suggestion` to EvidenceClaim.claim_type.
+8. A live `TradeSuggestion` carries evidence IDs, expiry, invalidation, bounded maximum loss, policy decision, snapshot, model IDs, code version, and owner-config version.
 6. Record compatibility impact, required/optional/renamed/removed fields, affected producers and consumers, migrations, tests, fixtures, and replay implications.
 
 ## 3. Isolate provider adapters
@@ -50,7 +53,7 @@ Use this workflow for provider adapters, canonical schemas, data quality, snapsh
 2. Use a deterministic clock and explicit seeds.
 3. Support pause, resume, step, and variable speed.
 4. Reuse the exact live feature calculation path.
-5. Prevent future-data visibility.
+5. Prevent future-data visibility and exclude records with unknown intraday availability.
 6. Handle correction events, duplicate events, disconnects, and schema changes.
 7. Produce a reproducible run manifest and source-watermark trace.
 8. Reconstruct exact snapshots and display the snapshot lineage.
@@ -65,6 +68,8 @@ Proceed only after:
 - sequence gaps are visible;
 - stale data blocks analysis;
 - every snapshot references source watermarks;
+- every required timestamp mapping is documented;
+- suggestion and policy schemas reject unknown/unbounded loss;
 - no broker integration exists;
 - licensing review is approved.
 

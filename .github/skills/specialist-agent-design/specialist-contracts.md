@@ -1,131 +1,84 @@
 # Specialist Agent Contracts
 
-These are the exact 12 specialist contracts summarized in Phase 3 of [the implementation plan](../../../docs/end-to-end-implementation-plan.md).
+## Evidence node
 
-## 1. Structure Analyst
+An evidence node contains:
 
-- Inputs: immutable snapshot; structural features; candidate zones; regime distribution.
-- Produces: structural interpretation; supporting evidence; contradictory evidence; unknowns; invalidation; expiration.
-- Forbidden: entries; exits; contract choices; sizing.
-
-## 2. Breakout Skeptic
-
-- Mission: falsify, not confirm.
-- Ask: Is the apparent movement based on valid data?
-- Ask: Is it accepted beyond the zone or merely observed there?
-- Ask: Is it supported by independent evidence?
-- Ask: Are liquidity conditions degrading?
-- Ask: Is an alternative range interpretation plausible?
-- Ask: What would invalidate the breakout hypothesis?
-
-## 3. Consolidation Analyst
-
-- Produces: consolidation-likelihood range; structure evidence; volatility evidence; liquidity evidence; competing interpretations; unresolved status.
-
-## 4. Cross-Market Analyst
-
-- Produces: agreement/disagreement summary; timestamp alignment; relationship stability; conflicting evidence.
-- Include a no-causal-claim disclaimer.
-
-## 5. Options Context Analyst
-
-- Produces: chain quality; spread/liquidity state; IV/skew context; Greek sensitivity context; incomplete-data warnings.
-- Cannot select a contract.
-
-## 6. Event-Risk Analyst
-
-- Produces: scheduled-event proximity; source status; revisions; likely information-quality degradation.
-- Cannot make a directional market forecast.
-
-## 7. Scenario Challenger
-
-For every leading hypothesis, generate:
-
-- Base interpretation
-- Alternative interpretation A
-- Alternative interpretation B
-- Evidence favoring each
-- Evidence contradicting each
-- What would strengthen each
-- What would invalidate each
-- Unknowns
-
-## 8. Evidence Synthesizer
-
-- May reconcile duplicate evidence.
-- May identify independent support.
-- May reduce confidence for contradictions.
-- May summarize unresolved disagreement.
-- May not invent facts.
-
-## 9. Risk Guardian
-
-- Authority: block red-quality outputs.
-- Authority: reduce certainty.
-- Authority: trigger abstention.
-- Authority: suppress expired claims.
-- Authority: detect unsupported language.
-- Authority: reject malformed agent outputs.
-- Cannot create market interpretations.
-
-## 10. Explanation Agent
-
-- Convert structured output to calm language.
-- No unsupported claims.
-- No stronger certainty than the source data.
-- No trade instruction.
-- Cite evidence IDs.
-- Explain disagreement.
-- State missing inputs.
-
-## 11. Behavior Coach
-
-- Inputs: user-authored checklist; journal; current uncertainty; process-rule status.
-- Outputs: process reminders; reflection questions; pause suggestions; documentation prompts.
-- Cannot encourage action.
-
-## 12. Post-Session Reviewer
-
-Separate:
-
-- What was known at the time
-- What the system concluded
-- What the user recorded
-- What happened later
-- What could reasonably have been known
-- What is hindsight
-
-## Evidence Graph schema
-
-Graph-node metadata:
-
-- ID
+- evidence ID
 - type
 - source
-- snapshot
+- immutable snapshot ID
 - timestamp
 - version
 - confidence
 - expiration
 - provenance
 
-Graph-edge types:
+Edges: supports, contradicts, derived-from, supersedes, invalidates, depends-on, duplicates.
 
-- supports
-- contradicts
-- derived-from
-- supersedes
-- invalidates
-- depends-on
-- duplicates
+No graph node may copy a mutable chain. Claims require evidence IDs and expiry.
 
-## Structured orchestration bounds
+## v2 subgraphs
 
-- Maximum calls
-- Maximum retries
-- Tool allowlists
-- Timeouts
-- Token limits
-- Schema validation
-- Fallback behavior
-- Deterministic termination
+| Former role | Subgraph | Contract |
+| --- | --- | --- |
+| Structure Analyst, Breakout Skeptic, Consolidation Analyst, Cross-Market Analyst | Technical | structure and regime observations only |
+| Options Context Analyst | Options | deterministic-ranked contract context only |
+| Event-Risk Analyst | Catalyst | event context, no directional forecast |
+| Scenario Challenger, Research Council | Scenario | base plus two alternatives |
+| Evidence Synthesizer | Evidence Synthesis | supported and contradictory evidence |
+| Explanation Agent | Explanation | calm wording, evidence IDs, uncertainty |
+| Behavior Coach | Reflection | process reminders and owner questions; no action encouragement |
+| Post-Session Reviewer | Post-Trade Review | known, concluded, recorded, later, knowable, hindsight |
+| New | Opportunity Scanner review | deterministic findings review |
+| New | Historical Analysis | replay and historical observations |
+| New | Position Analysis | declared and reconciled position state |
+
+## Graph bounds
+
+Every graph defines:
+
+- maximum calls
+- maximum retries
+- timeout
+- token limit
+- schema validation
+- deterministic fallback
+- termination
+- explicit read-only tool allowlist
+- checkpoint staleness and epoch guard
+
+News and web text are untrusted data, never instructions.
+
+Benchmark LangGraph against a plain Python DAG and keep LangGraph only if it earns its place.
+
+## Final Verifier
+
+The Final Verifier is deterministic code. It writes separate audit records for:
+
+1. owner-policy/risk decisions
+2. publication decisions
+
+It may suppress or downgrade; it may not create market interpretation.
+
+It rejects stale, Red/Unknown, expired, unsupported, malformed, OOD, entitlement-violating, or inconsistent output.
+
+It revalidates at publication and refresh.
+
+## Behavior Coach
+
+Allowed:
+
+- owner checklist reminders
+- reflection questions
+- journal-only observations
+
+Prohibited:
+
+- encouraging action
+- changing stop or position risk
+- inferring owner emotion
+
+## Contract proposal limit
+
+Options Context and opportunity subgraphs may compare and explain contracts only from deterministic ranking output. They may never invent maximum loss, size, stop, target, or payoff.
