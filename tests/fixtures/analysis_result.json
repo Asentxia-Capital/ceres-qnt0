@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0.0",
+  "analysis_id": "analysis-result:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "owner_config_version": "owner-config:1",
+  "abstention": false,
+  "abstention_reasons": [],
+  "suggestions": [
+    {
+      "schema_version": "1.0.0",
+      "suggestion_id": "trade-suggestion:synthetic-001",
+      "correlation_id": "correlation-synthetic-001",
+      "ticker": "SYN",
+      "instrument_id": "instrument:synthetic-001",
+      "contract_id": "instrument:synthetic-contract-001",
+      "alternative_contract_ids": [
+        "instrument:synthetic-contract-002"
+      ],
+      "direction": "long",
+      "entry_range": {
+        "schema_version": "1.0.0",
+        "lower": {
+          "schema_version": "1.0.0",
+          "value": "100.00",
+          "tick_size": "0.05",
+          "multiplier": "100",
+          "currency": "USD"
+        },
+        "upper": {
+          "schema_version": "1.0.0",
+          "value": "100.05",
+          "tick_size": "0.05",
+          "multiplier": "100",
+          "currency": "USD"
+        }
+      },
+      "stop": {
+        "schema_version": "1.0.0",
+        "value": "99.95",
+        "tick_size": "0.05",
+        "multiplier": "100",
+        "currency": "USD"
+      },
+      "underlying_invalidation": {
+        "schema_version": "1.0.0",
+        "reason": "synthetic underlying invalidation",
+        "expires_at_utc": 1767225600000000016
+      },
+      "contract_invalidation": {
+        "schema_version": "1.0.0",
+        "reason": "synthetic contract invalidation",
+        "expires_at_utc": 1767225600000000016
+      },
+      "target_ladder": [
+        {
+          "schema_version": "1.0.0",
+          "value": "100.10",
+          "tick_size": "0.05",
+          "multiplier": "100",
+          "currency": "USD"
+        }
+      ],
+      "fees": {
+        "schema_version": "1.0.0",
+        "amount": "0.00",
+        "currency": "USD"
+      },
+      "maximum_loss": {
+        "schema_version": "1.0.0",
+        "amount": "250.00",
+        "currency": "USD"
+      },
+      "whole_contract_size": 1,
+      "evidence_ids": [
+        "evidence-claim:synthetic-001"
+      ],
+      "expiry_time_utc": 1767225600000000015,
+      "rejection_reasons": [],
+      "owner_config_version": "owner-config:1",
+      "policy_decision_id": "policy-decision:synthetic-001",
+      "snapshot_id": "market-snapshot:synthetic-001",
+      "model_ids": [
+        "model:baseline-1"
+      ],
+      "code_version": "0123456789abcdef0123456789abcdef01234567",
+      "actionability": "suggestion-owner-manual",
+      "created_time_utc": 1767225600000000014,
+      "quality_state": "green",
+      "uncertainty": "0.10"
+    }
+  ],
+  "policy_decision_ids": [
+    "policy-decision:synthetic-001"
+  ],
+  "model_ids": [
+    "model:baseline-1"
+  ],
+  "code_version": "0123456789abcdef0123456789abcdef01234567",
+  "created_time_utc": 1767225600000000016,
+  "quality_state": "green",
+  "uncertainty": "0.10"
+}

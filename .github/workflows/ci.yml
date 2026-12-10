@@ -26,55 +26,41 @@ jobs:
 
   python:
     name: Python (uv, ruff, pytest)
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Detect Python project
-        id: detect
-        run: |
-          if [ -f pyproject.toml ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            echo "No pyproject.toml yet (docs-only repo); skipping Python checks."
-          fi
-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.detect.outputs.found == 'true'
         with:
           enable-cache: true
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.detect.outputs.found == 'true'
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        if: steps.detect.outputs.found == 'true'
-        run: |
-          if [ -f uv.lock ]; then
-            uv sync --locked
-          else
-            uv sync
-          fi
+        run: uv sync --locked
+
+      - name: SQLite guard (Windows, report-only)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: uv run python -m ceres_contracts.sqlite_guard
 
       - name: Ruff (lint)
-        if: steps.detect.outputs.found == 'true'
         run: uv run ruff check .
 
       - name: Ruff (format check)
-        if: steps.detect.outputs.found == 'true'
         run: uv run ruff format --check .
 
+      - name: Contract schema drift
+        run: uv run python -m ceres_contracts.schema --check
+
       - name: Pytest
-        if: steps.detect.outputs.found == 'true'
-        run: |
-          if [ -d tests ]; then
-            uv run pytest -q
-          else
-            echo "No tests/ directory yet; skipping pytest."
-          fi
+        run: uv run pytest
