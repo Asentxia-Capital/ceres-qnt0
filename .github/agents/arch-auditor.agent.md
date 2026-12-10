@@ -18,7 +18,7 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 - Verify descriptive or research framing is preserved and the human retains the trading decision.
 - LLM text may explain validated facts but cannot create or change numbers.
 - Reject hard-coded account size or loss limits, including the prohibited example account figure and percentage; all such values are owner-configured.
-- Verify cash-account facts are respected: no spreads, no rolling an option in one step, T+1 settlement, and account-level single-leg permissions remain verified before sizing.
+- Verify account type and options level come from owner config. The owner's account is MARGIN with options level 3, so spreads are allowed at level 3; verify current permissions before sizing.
 - Verify market hours appear only in the versioned, effective-dated calendar configuration, not as code constants.
 - Verify the risk `PolicyDecision` is logged separately from the publication decision.
 

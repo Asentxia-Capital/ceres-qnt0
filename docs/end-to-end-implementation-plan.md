@@ -3,7 +3,7 @@
 
 **PROPOSAL** — Architecture, thresholds, tools, schedules, and operating targets below are proposals until implemented and measured. A normative owner risk rule is never invented by a coding agent.
 
-**TODO: verify** — Live quote coverage, provider entitlements, cash-account capabilities, hardware, and external implementation details remain open below.
+**TODO: verify** — Live quote coverage, provider entitlements, account capabilities, hardware, and external implementation details remain open below.
 
 ## 1. Target operating model
 
@@ -54,15 +54,13 @@ Owner-entered notes and fills may arrive through an authenticated local API. A m
 
 Do not include example account figures or loss percentages as facts.
 
-**PROPOSAL** — Treat the account as cash-type based on the owner-provided spec, and verify current account permissions before sizing. The owner-specific statement is not an external fact claim.
+**Owner-confirmed (Dec 10, 2026)** — The owner's Robinhood account is a MARGIN account with options level 3. Spreads are allowed at level 3.
 
-**VERIFIED** — Robinhood states stocks and options take one trading day to settle and cash accounts cannot trade with unsettled funds. Source: [Robinhood settlement and buying power](https://robinhood.com/us/en/support/articles/settlement-and-buying-power/), accessed Dec 10, 2026.
-
-**VERIFIED** — Robinhood states cash accounts cannot roll an option by simultaneously closing and opening a new one, and cash accounts cannot use Level 3 options (multi-leg strategies). Sources: [Robinhood accounts](https://robinhood.com/us/en/support/articles/robinhood-accounts/), [options investing](https://robinhood.com/us/en/support/articles/options-investing/), accessed Dec 10, 2026.
+**VERIFIED** — Robinhood states stocks and options take one trading day to settle. Source: [Robinhood settlement and buying power](https://robinhood.com/us/en/support/articles/settlement-and-buying-power/), accessed Dec 10, 2026.
 
 **TODO: verify** — SEC Investor.gov describes freeriding restrictions and a 90-day freeze; Robinhood's own Good Faith Violation policy and applicable restrictions need confirmation. [SEC Investor.gov: freeriding](https://www.investor.gov/introduction-investing/investing-basics/glossary/freeriding).
 
-**TODO: verify** — The exact single-leg structures allowed in the owner's account.
+**PROPOSAL** — Verify current account permissions before sizing. Apply the owner-confirmed account type and options level; do not infer permissions.
 
 ## 2. Recommended technology stack
 
@@ -317,7 +315,7 @@ The replay engine supports:
 
 **PROPOSAL** — Use `America/New_York` and a versioned, effective-dated calendar configuration with Cboe defaults for RTH, GTH, holidays, early closes, and product expiration schedules. GTH opens Sunday evening; keep RTH, GTH, curb, and overnight distinct. Never encode market hours as constants in application logic.
 
-**TODO: verify** — Use `exchange_calendars` for equity calendars only; layer Cboe options holidays, early closes, expiration schedules, and GTH explicitly because the package is not a Cboe options calendar. Confirm package coverage against [exchange_calendars documentation](https://exchange-calendars.readthedocs.io/). The official Cboe schedule takes precedence.
+**TODO: verify** — Use `exchange_calendars` for equity calendars only; layer Cboe options holidays, early closes, expiration schedules, and GTH explicitly because the package is not a Cboe options calendar. Confirm package coverage against [exchange_calendars repository](https://github.com/gerrymanoim/exchange_calendars). The official Cboe schedule takes precedence.
 
 ## 5. Deterministic features and AMSE
 
@@ -416,11 +414,11 @@ Model work starts only after deterministic replay and feature foundations exist.
 
 ### 6.1 Research simulator and backtesting
 
-**PROPOSAL** — Split runtime and research environments. Begin with a small hand-checked simulator using an exact cash ledger, signed quantity, multiplier, fees, settlement, partial fills, and cash-account rules. Golden cases are computed independently.
+**PROPOSAL** — Split runtime and research environments. Begin with a small hand-checked simulator using an exact cash ledger, signed quantity, multiplier, fees, settlement, partial fills, and owner-configured account-type/options-level rules. Golden cases are computed independently.
 
 **PROPOSAL** — All simulated orders and fills remain inside an isolated offline research simulator with no broker adapter, credential, or advisory-runtime import path. A negative test must fail if any live node or broker adapter is imported by the simulator or advisory runtime.
 
-**TODO: verify** — NautilusTrader option expiry behavior and version-specific cash-account spread limitations. Reported by owner research (unverified): spread legs skip short-sale checks and an insufficient-cash error can stop a run; discard errored runs. Keep Nautilus offline only; test its exact version/multiplier and hand-computed payoff unit. Supply the official settlement value to `CONTRACT_EXPIRED`; compute payoff from that value and never use a raw index level as an option's price. A missing settlement reference invalidates the run or leaves settlement pending, never silently substitutes a cached underlying. Keep `liquidity_consumption=false` if required for spread simulation and independently check size against displayed quotes. [NautilusTrader options documentation](https://nautilustrader.io/docs/latest/concepts/options/).
+**TODO: verify** — NautilusTrader option expiry behavior and version-specific margin-account spread behavior. Reported by owner research (unverified): spread legs skip short-sale checks and an insufficient-cash error can stop a run; discard errored runs. Keep Nautilus offline only; test its exact version/multiplier and hand-computed payoff unit. Supply the official settlement value to `CONTRACT_EXPIRED`; compute payoff from that value and never use a raw index level as an option's price. A missing settlement reference invalidates the run or leaves settlement pending, never silently substitutes a cached underlying. Keep `liquidity_consumption=false` if required for spread simulation and independently check size against displayed quotes. [NautilusTrader options documentation](https://nautilustrader.io/docs/latest/concepts/options/).
 
 **TODO: verify** — LEAN/QuantConnect may be an independent cross-check. Reported by owner research (unverified): US index-option data licensing separately for SPX and SPXW, minute history, per-ticker/day/per-data-type QCC charges through the CLI, and cloud access on a paid organization tier; confirm current licensing and annual cost before use. [QuantConnect index options data](https://www.quantconnect.com/docs/v2/lean-cli/datasets/quantconnect/index-options).
 

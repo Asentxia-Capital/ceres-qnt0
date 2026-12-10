@@ -11,11 +11,10 @@
 - **PROPOSAL** — Licensed SPX/SPXW live and historical options and underlying feeds.
 - **PROPOSAL** — ES, SPY, QQQ, NQ, and a short list of correlated-market context feeds.
 - **PROPOSAL** — SEC EDGAR, FRED/ALFRED, Cboe product calendars, and agency calendars.
-- **TODO: verify** — Reported by owner research (unverified): confirm the owner's cash-account status in-product before enabling any sizing; the owner has reported the account type.
+- **Owner-confirmed (Dec 10, 2026)** — The owner's Robinhood account is a MARGIN account with options level 3. Spreads are allowed at level 3.
 - **PROPOSAL** — Manual authenticated fill confirmation and statement/CSV import are the default broker-state inputs.
-- **VERIFIED** — Robinhood states stocks and options take one trading day to settle and cash accounts cannot trade with unsettled funds. Source: [settlement and buying power](https://robinhood.com/us/en/support/articles/settlement-and-buying-power/), accessed Dec 10, 2026.
-- **VERIFIED** — Robinhood states cash accounts cannot roll an option by simultaneously closing and opening a new one and cannot use Level 3 options (multi-leg strategies). Sources: [Robinhood accounts](https://robinhood.com/us/en/support/articles/robinhood-accounts/), [options investing](https://robinhood.com/us/en/support/articles/options-investing/), accessed Dec 10, 2026.
-- **TODO: verify** — Confirm which single-leg structures are enabled in the owner's account.
+- **VERIFIED** — Robinhood states stocks and options take one trading day to settle. Source: [settlement and buying power](https://robinhood.com/us/en/support/articles/settlement-and-buying-power/), accessed Dec 10, 2026.
+- **PROPOSAL** — Verify current account permissions before sizing. Apply the owner-confirmed account type and options level; do not infer permissions.
 - **TODO: verify** — SEC Reg T rules are reported to include a 90-day freeriding freeze; Robinhood's own Good Faith Violation policy remains unverified. [SEC Investor.gov freeriding](https://www.investor.gov/introduction-investing/investing-basics/glossary/freeriding).
 
 ## Provider and capability status
@@ -76,4 +75,4 @@ Recovery requires verified reconnect/backfill or a new baseline, reconciliation,
 
 **PROPOSAL** — The offline research simulator is the only place that creates simulated orders and fills. Confirmed fills remain pending reconciliation; ambiguous duplicates block dependent sizing and are never silently netted.
 
-**PROPOSAL** — No sizing occurs without reconciled account state and approved owner limits. Account size, settled cash, daily loss limit, per-trade maximum, allowed structures, undefined-risk permission, and drawdown limits are never hard-coded. Unknown or unlimited maximum loss prevents a live suggestion.
+**PROPOSAL** — No sizing occurs without reconciled account state and approved owner limits. Account size, settled buying power, daily loss limit, per-trade maximum, allowed structures, undefined-risk permission, and drawdown limits are never hard-coded. Account type and options level come from owner config. Unknown or unlimited maximum loss prevents a live suggestion.

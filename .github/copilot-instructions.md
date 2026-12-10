@@ -32,7 +32,7 @@
 - Agents need evidence IDs, contradictions, unknowns, uncertainty, expiration, invalidation, bounded calls/retries/timeouts, allowlisted tools, schema validation, deterministic fallback, and checkpoint epoch guards.
 - The deterministic Final Verifier may suppress Red/Unknown, stale, expired, unsupported, malformed, or novel-out-of-distribution output; it does not create interpretations.
 - UI and API behavior must support an explicit no-reliable-conclusion state; show entries, stops, targets and size only inside a verified, unexpired `TradeSuggestion`; never show an order ticket or order-routing control.
-- Cash-account constraints must be checked before sizing; limits are owner-configured, not hard-coded.
+- Account type and options level must come from owner config and be checked before sizing; the owner's account is MARGIN with options level 3, and spreads are allowed at level 3. Limits are owner-configured, not hard-coded.
 - The live runtime and secrets are local-only; keys live only in local gitignored `.env` files. Codespaces and CI hold no broker or live-market credentials.
 - Use one correlation ID from provider event through snapshot, feature, model, agent, evidence, API, and dashboard.
 - Use licensed, entitlement-aware data paths; never commit credentials or expose unrestricted payloads/journal content unnecessarily.
