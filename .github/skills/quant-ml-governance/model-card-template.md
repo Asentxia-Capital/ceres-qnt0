@@ -1,6 +1,8 @@
 # 21-Field Model Card Template
 
-The plan's governance requirements call for a model card or equivalent record containing the fields below. Count: 21 fields. The implementation plan does not print a separate field-by-field template, so this template preserves the repository's already-stated 21-field governance vocabulary; see the ambiguity note in the verification summary.
+**TODO: verify** — The owner has not decided whether to keep this repository 21-field template.
+
+**PROPOSAL** — The governance plan requires a complete model card or equivalent. This local template lists 21 proposed fields pending the owner's decision to retain it.
 
 ## Required fields
 
@@ -65,3 +67,7 @@ fallback_behavior:
 - Compare with the approved baseline and current champion using identical snapshots and evaluation periods.
 - Use champion/challenger or shadow evaluation for materially changed models.
 - Specify rollback conditions and the approved fallback.
+- Record owner-config and policy versions used for sizing or promotion.
+- Never promote on simulated profit alone.
+- Record drawdown limits from owner-approved policy.
+- Record forward shadow period and owner promotion approval.
