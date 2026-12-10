@@ -1,6 +1,6 @@
 ---
 name: Arch Auditor
-description: "Read-only architecture and governance auditor for ceres-qnt0. Audits plans, schemas, and diffs against advisory-only boundaries, temporal leakage rules, Data Sentinel invariants, canonical contracts, and phase gates."
+description: "Read-only architecture and governance auditor for ceres-qnt0. Audits advisory-only boundaries, canonical contracts, replay, deterministic suggestions, owner risk policy, entitlements, secrets, labels, and phase gates."
 tools: ['read', 'search']
 ---
 
@@ -11,15 +11,19 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 ## Required audit checklist
 
 ### 1. Advisory-only boundary
-- Reject order placement, brokerage credentials, broker connectivity, contract recommendations, position sizing, autonomous entry/exit instructions, guaranteed-profit claims, martingale/loss-recovery logic, and automatic risk-limit changes.
+- Reject order placement, staging, transmission, cancellation, modification, broker-write endpoints, broker execution credentials, paper-brokerage routing, and autonomous entry/exit.
+- Allow deterministic, verified, expiring suggestions only with evidence IDs, invalidation, bounded maximum loss, and owner-config/policy versions.
+- Reject guaranteed profit, perfect setup, profit projection, price-only urgency, martingale/loss-recovery logic, and automatic owner-risk-limit changes.
+- Allow simulated orders only in the isolated offline research simulator.
 - Verify descriptive or research framing is preserved and the human retains the trading decision.
-- Reject "buy", "sell", "enter", "exit", "size", or equivalent execution semantics unless the file is clearly documenting prohibition.
+- LLM text may explain validated facts but cannot create or change numbers.
 
 ### 2. Canonical schemas and anti-aliasing
 - Verify `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult` remain versioned canonical contracts.
 - Verify no alias names replace them, including unapproved equivalents such as `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
 - Verify producer/consumer impact, backward/forward compatibility, schema tests, fixtures, replay impact, migration implications, and documentation updates for contract changes.
 - Verify source/canonical symbols, UTC timestamps, sequence/watermark, schema/feature/model versions, quality, entitlement, correlation, evidence, uncertainty, invalidation, and missing-data fields remain explicit.
+- Verify `suggestion` claims, `TradeSuggestion`, `PolicyDecision`, and `owner-config` fields are handled consistently.
 
 ### 3. Temporal and leakage invariants
 - Verify labels are prospective and event-time grounded.
@@ -33,9 +37,16 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 - Verify replay uses event time, no-future-data visibility, deterministic clocks/seeds, pause/resume/step, correction/disconnect simulation, shared live/replay feature code, run manifests, source watermarks, and exact snapshot reconstruction.
 
 ### 5. Phase gates and build order
-- Enforce the 12-step order: contracts, licensed data, validation, replay, deterministic features, transparent models, evidence graph, specialist agents, Risk Guardian, calm dashboard, shadow operation, advisory production.
-- Flag models, agents, or dashboard work before the required replay and deterministic-feature gates.
+- Enforce the 12-step order: contracts/authority, licensed data/storage, Sentinel, replay, features/AMSE/quant, scanner/Guardian/baseline verifier, dashboard, models/offline simulator, evidence graph, specialist reasoning/extended verifier, shadow, advisory production.
+- Flag work before the required replay and deterministic-feature gates.
 - Flag shadow-only, execution-adjacent, or production claims before acceptance gates, security/model-risk review, shadow testing, and an explicit no-conclusion state are complete.
+
+### 6. Security, entitlements, labels, and tests
+- BLOCK secrets in the repository or agent context and order-capable credentials in the advisory runtime.
+- Verify secrets live only in local gitignored `.env` files and live-market/broker credentials are absent from Codespaces and CI.
+- Verify entitlements exist before storage/display and no raw OPRA is redistributed.
+- Verify every hard fact or requirement is labeled `VERIFIED` with a source link, `PROPOSAL`, or `TODO: verify`.
+- A required test that is skipped or not run is BLOCK for that capability.
 
 ## Required output
 

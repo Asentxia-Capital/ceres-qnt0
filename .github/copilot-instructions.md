@@ -5,30 +5,36 @@
 - [Implementation plan](../docs/end-to-end-implementation-plan.md) is the architecture and delivery source of truth.
 - [Data summary](../docs/data.md) summarizes feeds, features, models, agents, and human-facing output.
 - This repository currently contains planning documents, not an implemented application.
-- Before proposing or changing a schema or contract, read Phase 1 (`4.3`-`4.7`) and [docs/data.md](../docs/data.md).
-- Before proposing or changing a deterministic feature or provider adapter, read `4.2`, `5.1`-`5.6`, and [docs/data.md](../docs/data.md).
-- Before proposing or changing a model, temporal split, calibration, or Model Card, read `6.1`-`6.2`, `8.2`-`8.3`, and [docs/data.md](../docs/data.md).
-- Before proposing or changing evidence graphs or specialist-agent behavior, read `6.3`-`6.6`.
-- Before proposing or changing replay, validation, shadow operation, or production gates, read `7.5`-`8.7` and `11`-`12`.
+- Before proposing or changing a schema or contract, read plan sections `4.3`-`4.7` and [docs/data.md](../docs/data.md).
+- Before proposing or changing a deterministic feature or provider adapter, read `4.2`, `5.1`-`5.7`, and [docs/data.md](../docs/data.md).
+- Before proposing or changing a model, temporal split, calibration, or model card, read `6`, `8.2`, and [docs/data.md](../docs/data.md).
+- Before proposing or changing evidence graphs or specialist-agent behavior, read `7`.
+- Before proposing or changing replay, validation, shadow operation, or production gates, read `4.7`, `8`, `11`, and `12`.
 
 ## Always-on guardrails
 
-- Preserve the advisory-only boundary: descriptive analysis, historical replay, market-state classification, candidate zones, uncertainty, scenarios, data-quality warnings, user journaling, and process reminders are allowed.
-- Never add or imply order placement, brokerage credentials, broker connectivity, contract recommendations, position sizing, autonomous entry/exit instructions, guaranteed-profit claims, martingale/loss-recovery logic, or automatic risk-limit changes.
-- The 12-step build order is: contracts, licensed data, validation, replay, deterministic features, transparent models, evidence graph, specialist agents, Risk Guardian, calm dashboard, shadow operation, advisory production.
-- Keep deterministic facts separate from probabilistic model inference, agent interpretation, Risk Guardian policy, and human decisions.
+- **PROPOSAL** — Preserve advisory-only behavior: descriptive analysis, replay, market-state classification, candidate zones, uncertainty, scenarios, data-quality warnings, user journaling, and process reminders are allowed.
+- Never add or imply order placement, staging, transmission, cancellation, modification, broker-write endpoints, order-capable credentials, paper-brokerage routing, or autonomous entry/exit.
+- Contract selection, entry/stop/target ranges, whole-contract sizing, and direction may appear only as an advisory TradeSuggestion produced from deterministic candidate generation and verified by the Final Verifier.
+- No guaranteed profit, perfect setup, profit projection, price-only urgency, martingale/loss-recovery logic, or automatic owner-risk-limit change.
+- Offline simulated orders are allowed only in an isolated research simulator with no broker adapter or credential.
+- Do not invent missing market data or let an LLM create or change a number.
+- The 12-step build order is: contracts and authority; licensed data/storage; Sentinel validation; replay; deterministic features/AMSE/quant; scanner/Guardian/baseline verifier; read-only dashboard; transparent models/offline simulator; evidence graph; specialist reasoning/extended verifier; shadow; advisory production.
+- Keep deterministic facts separate from probabilistic inference, agent interpretation, policy decisions, and human decisions.
 - Do not use an LLM to calculate market numerics or invent missing market facts.
 - Every feature must record definition, inputs, event-time rules, warm-up, missing-data behavior, cadence, version, tests, owner, rationale, and limitations.
-- Canonical concepts are `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult`; reuse/version them rather than creating aliases or provider-specific representations.
-- Preserve source/canonical symbols, UTC times, receipt/creation/validity/expiration times, sequence numbers, watermarks, schema/feature/model versions, quality state, entitlement policy, correlation ID, evidence references, uncertainty, invalidation, missing-data state, and actionability.
+- Canonical concepts are `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult`; subordinate versioned records reuse the plan vocabulary.
+- Never use `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext` aliases.
+- Preserve source/canonical symbols, UTC event/provider/received/available times, receipt/creation/validity/expiration times, sequence numbers, watermarks, schema/feature/model versions, quality state, entitlement policy, correlation ID, evidence references, uncertainty, invalidation, missing-data state, and actionability.
 - Phase 1 replay is deterministic and event-time ordered: live/replay share feature code, no future visibility, correction/disconnect handling, run manifests/seeds, exact snapshot reconstruction, and source watermarks.
 - Green permits analysis; Amber warns and lowers certainty; Red/Unknown suppress affected analysis.
 - Temporal model work requires prospective labels, temporal cross-validation, untouched test periods, no lookahead/leakage, calibration, baseline comparison, and rollback behavior.
-- Agents need evidence IDs, contradictions, unknowns, uncertainty, expiration, invalidation, bounded calls/retries/timeouts, allowlisted read-only tools, schema validation, and deterministic fallback.
-- Risk Guardian may suppress red/unknown, stale, expired, unsupported, malformed, or novel-out-of-distribution output; it does not create interpretations.
+- Agents need evidence IDs, contradictions, unknowns, uncertainty, expiration, invalidation, bounded calls/retries/timeouts, allowlisted tools, schema validation, deterministic fallback, and checkpoint epoch guards.
+- The deterministic Final Verifier may suppress Red/Unknown, stale, expired, unsupported, malformed, or novel-out-of-distribution output; it does not create interpretations.
 - UI and API behavior must support an explicit no-reliable-conclusion state and include no trade instruction.
 - Use one correlation ID from provider event through snapshot, feature, model, agent, evidence, API, and dashboard.
 - Use licensed, entitlement-aware data paths; never commit credentials or expose unrestricted payloads/journal content unnecessarily.
+- Label every fact or requirement `VERIFIED (with source link)`, `PROPOSAL`, or `TODO: verify`.
 
 ## Execution workflow
 

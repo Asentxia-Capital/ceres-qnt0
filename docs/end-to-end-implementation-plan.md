@@ -1,1489 +1,593 @@
-End-to-End Implementation Plan
+# End-to-End Implementation Plan
 0DTE SPX/SPXW Market-Intelligence and Decision-Support Platform
 
-This plan consolidates the architecture, data platform, quantitative models, specialist agents, replay system, behavioral tooling, MLOps, security, observability, and required skills discussed throughout this conversation.
-
-System boundary: build an advisory, research, replay, and decision-support platform—not a trading bot. It must have no brokerage credentials, order-routing APIs, contract-selection authority, position-sizing capability, or language that promises safe or sustainable profits. Its job is to organize evidence, quantify uncertainty, expose contradictory interpretations, reduce cognitive load, and improve your process.
-
-1. Target operating model
-
-Design the product as six cooperating planes:
-
-1. DATA PLANE
-   Licensed market data, options data, calendars, events, telemetry
-
-2. STATE PLANE
-   Validated observations, synchronized snapshots, deterministic features
-
-3. INTELLIGENCE PLANE
-   Statistical models, regime models, anomaly detection, classification
-
-4. REASONING PLANE
-   Specialized agents, evidence challenges, scenario synthesis
-
-5. RISK PLANE
-   Data-quality gates, uncertainty, novelty detection, abstention, policy
-
-6. EXPERIENCE + LEARNING PLANE
-   Dashboard, alerts, replay, journal, behavioral coach, model improvement
-
-
-The core design rule is:
-
-Deterministic services produce facts.
-Models produce probabilistic inferences.
-Agents interpret and challenge those inferences.
-The Risk Guardian can suppress outputs.
-The human makes every trading decision.
-
-2. Recommended technology stack
-2.1 Primary Microsoft-oriented implementation
-Layer	Recommended technology	Purpose
-Cloud foundation	Azure	Networking, identity, compute, storage
-Streaming ingress	Microsoft Fabric Eventstreams or Azure Event Hubs	Receive continuous market events
-Stream processing	Fabric Eventstreams, Stream Analytics, or custom Python/.NET consumers	Normalize, filter, window, and route events
-Time-series analytics	Fabric Eventhouse/KQL database	Store and query event-time market data
-Raw historical storage	OneLake or Azure Data Lake Storage	Immutable raw and normalized archives
-Relational metadata	Azure Database for PostgreSQL	Configurations, users, model metadata, journals
-Cache/current state	Azure Managed Redis or equivalent	Latest market snapshots and short-lived state
-Batch simulation	Azure Batch, Azure Machine Learning jobs, or container jobs	Replay, stress tests, model training
-Feature engineering	Python, Polars/Pandas, NumPy, SciPy	Deterministic quantitative features
-Model development	scikit-learn, XGBoost/LightGBM, PyTorch when justified	Statistical and ML models
-Experiment tracking	MLflow	Datasets, parameters, metrics, artifacts
-Model lifecycle	Azure Machine Learning registry	Versioning, approval, deployment, rollback
-Agent orchestration	Microsoft Agent Framework/custom Python services	Structured specialist-agent workflows
-Human-facing agents	Microsoft Copilot Studio	Behavior Coach and conversational interface
-Backend APIs	Python FastAPI or .NET ASP.NET Core	Read-only decision-support services
-Frontend	React/Next.js + TypeScript	Trader workspace and replay UI
-Visualization	Custom charts, Fabric Real-Time Dashboard, or Power BI	Live and historical observations
-Authentication	Microsoft Entra ID	User and service identity
-Secrets	Azure Key Vault	API keys and credentials
-Infrastructure as code	Bicep or Terraform	Repeatable environments
-CI/CD	GitHub Actions or Azure DevOps	Testing and deployment
-Containers	Azure Container Registry	Versioned service images
-Runtime	Azure Container Apps or AKS	APIs, models, and agents
-Telemetry	OpenTelemetry + Azure Monitor/Application Insights	Logs, metrics, and distributed traces
-Governance	Microsoft Purview plus internal model registry	Data lineage and governance
-
-Fabric Real-Time Intelligence provides components for ingestion, transformation, storage, analytics, visualization, tracking, AI, and event-driven actions. Eventstreams can ingest, transform, and route data and support Kafka-compatible connectivity, making them suitable for a managed streaming layer.
-
-2.2 When to use Fabric versus custom services
-
-Use Fabric/Eventstreams when:
-
-connector support is sufficient;
-transformations are straightforward;
-KQL is appropriate;
-the team wants managed ingestion and dashboards;
-low operational overhead is important.
-
-Use custom Kafka/Event Hubs consumers when:
-
-the feed protocol is proprietary;
-event ordering requires custom handling;
-latency budgets are strict;
-advanced stateful logic is necessary;
-custom recovery or replay semantics are required.
-
-A practical hybrid is:
-
-Provider WebSocket/API
-        ↓
-Custom provider adapter
-        ↓
-Event Hubs or Fabric custom endpoint
-        ↓
-Eventstream
-        ↓
-Eventhouse + Data Lake
-        ↓
-Feature and model services
-
-3. Repository structure
-
-Use separate repositories or clearly isolated packages:
-
-/platform-infrastructure
-/data-contracts
-/provider-adapters
-/reference-data
-/stream-processing
-/data-quality
-/snapshot-service
-/feature-engine
-/options-analytics
-/market-state-engine
-/model-training
-/model-serving
-/replay-engine
-/swarm-orchestrator
-/agent-definitions
-/evidence-graph
-/risk-policy
-/decision-support-api
-/dashboard
-/journal-service
-/observability
-/security
-/evaluation
-/documentation
-
-
-Each deployable service must have:
-
-an owner;
-versioned interface;
-test suite;
-deployment manifest;
-service-level objective;
-telemetry;
-rollback procedure;
-threat model.
-4. Five-phase implementation roadmap
-
-Use quality gates rather than calendar dates. Do not progress because a sprint ended; progress only when the phase acceptance criteria pass.
-
-Phase 1 — Foundations, governance, and deterministic replay
-Objective
-
-Create a trustworthy, replayable data foundation before building predictive models or agents.
-
-4.1 Product charter
-
-Document:
-
-Allowed
-descriptive market analysis;
-historical replay;
-market-state classification;
-candidate-zone identification;
-uncertainty reporting;
-scenario comparison;
-data-quality warnings;
-user-authored journaling;
-behavioral process reminders.
-Prohibited
-order placement;
-broker connectivity;
-contract recommendations;
-position sizing;
-autonomous entry/exit instructions;
-guaranteed-performance claims;
-martingale or loss-recovery logic;
-automatic modification of user risk limits;
-an agent inventing missing market data.
-4.2 Data licensing and provider assessment
-
-The legal, data, and product teams must evaluate providers for:
-
-SPX underlying/index data;
-SPXW option-chain data;
-bid/ask and size;
-trades and volume;
-open interest;
-implied volatility;
-Greeks, if supplied;
-historical tick or quote data;
-corrections and sequence numbers;
-redistribution rights;
-display rights;
-retention rights;
-real-time versus delayed status;
-rate limits;
-service availability;
-historical/live schema consistency.
-
-Do not begin implementation until the team knows which data it may legally store, replay, transform, and display.
-
-4.3 Canonical data contracts
-
-Freeze initial versions of these contracts:
-
-MarketEvent
-{
-  "event_id": "uuid",
-  "provider_id": "string",
-  "event_type": "quote|trade|option_quote|reference|calendar|system",
-  "source_symbol": "string",
-  "canonical_symbol": "string",
-  "event_time_utc": "ISO-8601",
-  "provider_time_utc": "ISO-8601",
-  "received_time_utc": "ISO-8601",
-  "sequence_number": "string|null",
-  "schema_version": "string",
-  "payload": {},
-  "quality_flags": [],
-  "entitlement_policy_id": "string",
-  "correlation_id": "uuid"
-}
-
-MarketSnapshot
-{
-  "snapshot_id": "uuid",
-  "as_of_time_utc": "ISO-8601",
-  "session_id": "string",
-  "underlying_state": {},
-  "related_market_state": {},
-  "option_chain_state": {},
-  "volatility_state": {},
-  "calendar_state": {},
-  "data_quality": {},
-  "source_watermarks": {},
-  "created_at": "ISO-8601"
-}
-
-FeatureSet
-{
-  "feature_set_id": "uuid",
-  "snapshot_id": "uuid",
-  "feature_version": "string",
-  "features": {},
-  "missing_features": [],
-  "quality_status": "green|amber|red",
-  "created_at": "ISO-8601"
-}
-
-EvidenceClaim
-{
-  "claim_id": "uuid",
-  "snapshot_id": "uuid",
-  "producer_id": "string",
-  "claim_type": "state|zone|structure|warning|scenario",
-  "summary": "string",
-  "supporting_evidence_ids": [],
-  "contradicting_evidence_ids": [],
-  "data_certainty": 0.0,
-  "model_certainty": 0.0,
-  "agreement_score": 0.0,
-  "invalidation_conditions": [],
-  "unknowns": [],
-  "valid_from": "ISO-8601",
-  "expires_at": "ISO-8601",
-  "model_version": "string|null",
-  "actionability": "informational-only"
-}
-
-AnalysisResult
-{
-  "analysis_id": "uuid",
-  "snapshot_id": "uuid",
-  "leading_interpretations": [],
-  "competing_interpretations": [],
-  "important_zones": [],
-  "warnings": [],
-  "uncertainty": {},
-  "abstained": true,
-  "abstention_reasons": [],
-  "expires_at": "ISO-8601"
-}
-
-4.4 Provider adapters
-
-Each adapter must:
-
-Authenticate to one provider.
-Receive events.
-Preserve original payloads.
-Assign receipt timestamps.
-Preserve provider timestamps and sequence identifiers.
-Map provider symbols to canonical symbols.
-Publish to the event bus.
-Report heartbeats and disconnects.
-Reconnect without silently losing continuity.
-Place malformed records in quarantine.
-4.5 Storage architecture
-
-Create:
-
-Bronze/raw
-original provider events;
-append-only;
-source-specific schema;
-immutable where licensing permits.
-Silver/normalized
-canonical schemas;
-corrected symbol mapping;
-normalized timestamps;
-explicit revisions;
-duplicate status.
-Gold/features
-bars and rolling features;
-option-chain summaries;
-candidate zones;
-model-ready feature sets;
-current and historical state.
-Audit ledger
-model calls;
-agent calls;
-source snapshot;
-configuration version;
-displayed result;
-user feedback;
-overrides;
-system warnings.
-4.6 Data-quality service
-
-Validate:
-
-source heartbeat;
-sequence gaps;
-stale quotes;
-missing instruments;
-partial option chains;
-invalid bid/ask;
-duplicate events;
-out-of-order events;
-clock drift;
-unexpected session status;
-symbol-map failures;
-source disagreement;
-delayed economic-event feeds;
-schema changes.
-
-Required states:
-
-State	Behavior
-Green	Analysis permitted
-Amber	Display degraded-state warning and lower certainty
-Red	Suppress affected analysis
-Unknown	Treat as red
-4.7 Replay engine
-
-Implement replay before models.
-
-Requirements:
-
-event-time ordering;
-deterministic clock;
-pause, resume, step, and variable speed;
-same feature code as live mode;
-no future-data visibility;
-correction-event handling;
-simulated disconnects;
-reproducible run manifest;
-seed control;
-exact snapshot reconstruction.
-
-Fabric’s common Real-Time Intelligence loop is ingest, store, query, visualize, and act; its documented core components include Eventstream, Eventhouse/KQL, KQL querysets, and real-time dashboards.
-
-Phase 1 acceptance gate
-
-Proceed only when:
-
-one complete session can be replayed deterministically;
-raw-to-normalized lineage works;
-sequence gaps are visible;
-stale data blocks analysis;
-every snapshot references its source watermarks;
-no broker integration exists;
-licensing review is approved.
-Phase 2 — Quantitative feature and market-state platform
-Objective
-
-Produce reliable descriptive facts and transparent baseline models.
-
-5.1 Feature-engine design principles
-
-Every feature must have:
-
-feature name;
-mathematical definition;
-input fields;
-event-time rules;
-warm-up period;
-missing-data behavior;
-update frequency;
-version;
-expected range;
-test cases;
-owner;
-rationale;
-known limitations.
-
-Do not use an LLM to calculate numerical features.
-
-5.2 Underlying price features
-
-Implement these as configurable research features, not trading rules:
-
-Price structure
-open, high, low, close;
-bid, ask, midpoint;
-spread;
-rolling returns;
-log returns;
-rolling high/low;
-distance from session open;
-distance from prior-session references;
-swing highs/lows;
-higher-high/lower-low sequences;
-gap descriptors;
-range location;
-session-phase label.
-Volatility and range
-rolling realized variability;
-true-range-like measures;
-range expansion and contraction;
-intraday volatility by window;
-deviation from same-time historical behavior;
-overnight versus regular-session movement;
-volatility-of-volatility descriptors.
-Volume and liquidity
-
-Where licensed:
-
-rolling volume;
-relative volume by session time;
-trade-size distribution;
-bid/ask spread;
-quote update frequency;
-quote depth;
-imbalance descriptors;
-stale-quote proportion;
-liquidity deterioration score.
-Statistical features
-rolling mean and dispersion;
-robust z-scores;
-exponentially weighted statistics;
-autocorrelation estimates;
-change-point indicators;
-entropy/complexity measures;
-distribution shift;
-cross-instrument correlation;
-lead/lag research features.
-5.3 Related-market context
-
-Potential contextual instruments can include licensed data for:
-
-ES;
-SPY;
-volatility indexes or measures;
-broad market breadth;
-sector/index relationships;
-rate-sensitive instruments;
-scheduled-event metadata.
-
-Do not assume correlation is causal. The Cross-Market service must distinguish:
-
-Agreement
-Disagreement
-No meaningful relationship
-Insufficient data
-
-5.4 Options-chain features
-Contract/reference features
-expiration;
-strike;
-call/put;
-days or time remaining;
-bid;
-ask;
-midpoint;
-spread width;
-spread percentage;
-bid/ask size;
-volume;
-open interest;
-option status;
-data freshness.
-Volatility features
-implied volatility by strike;
-term structure, when multiple expirations are used;
-skew/smile descriptors;
-IV change;
-relative IV by strike region;
-dispersion across strikes;
-IV-data completeness.
-Greek context
-
-Calculate independently when the required inputs and validated model are available, or preserve vendor-provided values with provenance:
-
-delta;
-gamma;
-theta;
-vega;
-rho where relevant;
-higher-order sensitivities only after validation.
-
-All Greek outputs must identify:
-
-calculation source;
-model assumptions;
-timestamp;
-interest-rate input;
-volatility input;
-time-to-expiration convention;
-dividend assumption where relevant;
-vendor versus internal calculation.
-Chain-quality features
-stale-strike count;
-missing-strike count;
-crossed/locked quote count;
-spread distribution;
-available depth;
-chain continuity;
-inconsistent implied-volatility observations;
-unsupported Greek calculations.
-Aggregated exposure research
-
-If licensing and methodology permit, research:
-
-strike-level concentration;
-open-interest concentration;
-volume concentration;
-aggregate delta/gamma descriptors;
-change in exposure estimates;
-uncertainty ranges caused by incomplete inputs.
-
-These should be displayed as estimated contextual analytics, not proven support/resistance or dealer-position facts.
-
-5.5 Candidate-zone engine
-
-Generate zones from independently versioned methods such as:
-
-prior-session structural regions;
-repeated interaction regions;
-rolling high/low clusters;
-volume-distribution regions where data supports them;
-volatility-scaled regions;
-opening/session references;
-statistical clustering of interaction points.
-
-Represent zones as ranges, not exact prices.
-
-{
-  "zone_id": "uuid",
-  "lower_bound": 0.0,
-  "upper_bound": 0.0,
-  "methods": [],
-  "first_known_at": "ISO-8601",
-  "supporting_observations": [],
-  "contradicting_observations": [],
-  "interaction_history": [],
-  "acceptance_evidence": [],
-  "rejection_evidence": [],
-  "data_certainty": 0.0,
-  "model_certainty": 0.0,
-  "invalidation_conditions": [],
-  "expires_at": "ISO-8601"
-}
-
-5.6 Market-state engine
-
-Maintain one immutable state for each snapshot:
-
-Session state
-Price structure
-Trend/range state
-Compression/expansion state
-Volatility state
-Liquidity state
-Candidate zones
-Options context
-Event-risk context
-Cross-market agreement
-Data quality
-Novelty score
-Uncertainty decomposition
-
-5.7 Baseline models
-
-Start with simple, interpretable models:
-
-Task	Baseline
-Regime classification	Rules + multinomial logistic regression
-Consolidation classification	Threshold baseline + logistic regression
-Structural transition	Change-point detection
-Zone clustering	Density clustering or hierarchical clustering
-Volatility state	Quantile/state-bucket model
-Anomaly detection	Robust z-score + isolation forest
-Historical similarity	Standardized-distance nearest neighbors
-Confidence calibration	Isotonic regression or Platt scaling
-Novelty detection	Distance-to-training distribution
-
-Relevant learning material supports beginning with standard supervised methods, model evaluation, cross-validation, ensemble models, and deployment before moving to unnecessary complexity.
-
-Phase 2 acceptance gate
-live and replay features match within documented tolerance;
-feature calculations have unit and numerical-regression tests;
-every model outperforms a defined baseline on appropriate non-profit metrics;
-confidence is calibrated;
-candidate zones show provenance;
-option-chain incompleteness propagates into uncertainty;
-no output contains a trade instruction.
-Phase 3 — Advanced models, evidence graph, and specialist agents
-Objective
-
-Add probabilistic inference and structured reasoning without making the platform dependent on free-form agent conversation.
-
-6.1 Model hierarchy
-
-Promote models in this order:
-
-deterministic baseline;
-logistic/linear models;
-decision trees and ensembles;
-gradient-boosted models;
-hidden-state or regime-switching models;
-sequence models only when they demonstrate durable improvement;
-deep learning only when data volume and evaluation justify it.
-
-Do not use reinforcement learning for the initial platform. It introduces reward-design and simulation-validity risks that are unnecessary for an advisory system.
-
-6.2 Advanced model candidates
-Regime model
-
-Possible approaches:
-
-hidden Markov/state-switching model;
-gradient-boosted classifier;
-calibrated ensemble.
-
-Output:
-
-Directional-like: 0.xx
-Range-like: 0.xx
-Compression-like: 0.xx
-Expansion-like: 0.xx
-Transition-like: 0.xx
-Insufficient evidence: true/false
-
-Consolidation model
-
-Inputs can include:
-
-range compression;
-realized variability;
-swing overlap;
-return autocorrelation;
-zone interactions;
-volume/liquidity context;
-session phase.
-
-Labels must be defined prospectively and generated without future leakage.
-
-Breakout-state research model
-
-Use descriptive labels:
-
-continuation-like;
-failed-move-like;
-temporary excursion;
-range re-entry;
-unresolved;
-invalid-data.
-
-The system must not convert this label directly into an entry recommendation.
-
-Novelty/out-of-distribution model
-
-Measure:
-
-feature-space distance;
-model ensemble disagreement;
-unexpected data distributions;
-historical-similarity scarcity;
-regime-classification instability.
-
-Behavior:
-
-Familiar state → normal confidence
-Unfamiliar state → confidence reduction
-Out-of-distribution → abstain
-
-Historical-similarity engine
-
-Return:
-
-similar historical snapshots;
-similarity dimensions;
-major differences;
-data-quality comparability;
-whether the current state lacks precedent.
-
-Do not display later outcomes as predictions without strong controls against selection bias.
-
-6.3 Evidence graph
-
-Store:
-
-Observation
-   ↓ supports/contradicts
-Feature
-   ↓ supports/contradicts
-Model inference
-   ↓ supports/contradicts
-Agent claim
-   ↓ contributes to
-Analysis result
-
-
-Graph-node metadata:
-
-ID;
-type;
-source;
-snapshot;
-timestamp;
-version;
-confidence;
-expiration;
-provenance.
-
-Graph-edge types:
-
-supports;
-contradicts;
-derived-from;
-supersedes;
-invalidates;
-depends-on;
-duplicates.
-6.4 Agent framework
-
-Use Microsoft Agent Framework or custom structured agent services for analytical specialists. Use Copilot Studio primarily for human-facing interaction. Copilot Studio supports child/inline and connected-agent patterns; Microsoft guidance recommends narrow responsibilities, explicit handoff criteria, controlled context transfer, and security boundaries.
-
-6.5 Required specialist agents
-1. Structure Analyst
-
-Inputs
-
-immutable snapshot;
-structural features;
-candidate zones;
-regime distribution.
-
-Produces
-
-structural interpretation;
-supporting evidence;
-contradictory evidence;
-unknowns;
-invalidation;
-expiration.
-
-Forbidden
-
-entries;
-exits;
-contract choices;
-sizing.
-2. Breakout Skeptic
-
-Its mission is to falsify, not confirm.
-
-It asks:
-
-Is the apparent movement based on valid data?
-Is it accepted beyond the zone or merely observed there?
-Is the move supported by independent evidence?
-Are liquidity conditions degrading?
-Is an alternative range interpretation plausible?
-What would invalidate the breakout hypothesis?
-3. Consolidation Analyst
-
-Produces:
-
-consolidation-likelihood range;
-structure evidence;
-volatility evidence;
-liquidity evidence;
-competing interpretations;
-unresolved status.
-4. Cross-Market Analyst
-
-Produces:
-
-agreement/disagreement summary;
-timestamp alignment;
-relationship stability;
-conflicting evidence;
-no-causal-claim disclaimer.
-5. Options Context Analyst
-
-Produces:
-
-chain quality;
-spread/liquidity state;
-IV/skew context;
-Greek sensitivity context;
-incomplete-data warnings.
-
-It cannot select a contract.
-
-6. Event-Risk Analyst
-
-Produces:
-
-scheduled-event proximity;
-source status;
-revisions;
-likely information-quality degradation.
-
-It cannot make a directional market forecast.
-
-7. Scenario Challenger
-
-For every leading hypothesis, generates:
-
-Base interpretation
-Alternative interpretation A
-Alternative interpretation B
-Evidence favoring each
-Evidence contradicting each
-What would strengthen each
-What would invalidate each
-Unknowns
-
-8. Evidence Synthesizer
-
-It may:
-
-reconcile duplicate evidence;
-identify independent support;
-reduce confidence for contradictions;
-summarize unresolved disagreement.
-
-It may not invent facts.
-
-9. Risk Guardian
-
-Authority:
-
-block red-quality outputs;
-reduce certainty;
-trigger abstention;
-suppress expired claims;
-detect unsupported language;
-reject malformed agent outputs.
-
-It cannot create market interpretations.
-
-10. Explanation Agent
-
-Converts structured output into calm language.
-
-Rules:
-
-no unsupported claims;
-no stronger certainty than source data;
-no trade instruction;
-cite evidence IDs;
-explain disagreement;
-state missing inputs.
-11. Behavior Coach
-
-Inputs:
-
-user-authored checklist;
-journal;
-current uncertainty;
-process-rule status.
-
-Outputs:
-
-process reminders;
-reflection questions;
-pause suggestions;
-documentation prompts.
-
-It cannot encourage action.
-
-12. Post-Session Reviewer
-
-Separates:
-
-What was known at the time
-What the system concluded
-What the user recorded
-What happened later
-What could reasonably have been known
-What is hindsight
-
-6.6 Structured orchestration
-Snapshot Service
-      ↓
-Data Sentinel
-      ↓ approved
-Feature Engine
-      ↓
-Quant Models
-      ↓
-Independent Analyst Agents
-      ↓
-Skeptic + Scenario Challenger
-      ↓
-Evidence Synthesizer
-      ↓
-Risk Guardian
-      ↓
-Explanation Agent
-      ↓
-Dashboard
-      ↓
-Audit Agent
-
-
-Do not allow open-ended agent loops.
-
-Set:
-
-maximum calls;
-maximum retries;
-tool allowlists;
-timeouts;
-token limits;
-schema validation;
-fallback behavior;
-deterministic termination.
-Phase 3 acceptance gate
-every agent returns schema-valid output;
-agents cannot access raw broker or execution systems;
-claims reference evidence;
-disagreement lowers certainty;
-Risk Guardian suppresses invalid output;
-malformed agent responses fail closed;
-agent unavailability falls back to deterministic summaries;
-complete traces reconstruct every displayed result.
-Phase 4 — User experience, journaling, shadow operation, and validation
-Objective
-
-Turn the platform into a low-noise research and decision-support workspace.
-
-7.1 Dashboard modes
-
-Create four explicit modes:
-
-Live advisory mode
-current validated state;
-no execution controls;
-limited alerts;
-expiring claims.
-Replay mode
-deterministic historical playback;
-no future visibility;
-pause and step controls;
-snapshot inspection.
-Research mode
-model comparison;
-feature inspection;
-labels;
-evaluation metrics;
-experiment artifacts.
-Post-session review mode
-user journal;
-system state at decision time;
-later observations;
-process-quality review.
-7.2 Main dashboard layout
-Header
-system health;
-provider health;
-latest snapshot time;
-data-quality state;
-session state.
-Market summary
-descriptive state distribution;
-volatility context;
-liquidity context;
-novelty status;
-uncertainty.
-Candidate zones
-
-For each zone:
-
-range;
-methods;
-first-known time;
-interaction history;
-evidence for;
-evidence against;
-invalidation;
-expiration.
-Scenario panel
-leading interpretation;
-competing interpretations;
-evidence graph;
-unresolved questions;
-conditions that would change the interpretation.
-Options context
-option-chain freshness;
-spread quality;
-IV context;
-Greek sensitivity context;
-missing-data warnings.
-Process panel
-pre-session checklist;
-user-authored rules;
-journal prompt;
-quiet-mode controls;
-no-conclusion state.
-7.3 Alert design
-
-Allowed categories:
-
-feed disconnect;
-stale data;
-model degradation;
-unusual novelty;
-interpretation invalidated;
-event proximity;
-risk-policy block;
-process reminder.
-
-Every alert must contain:
-
-severity;
-reason;
-source time;
-expiration;
-evidence link;
-current system state;
-acknowledgement status.
-
-Do not create:
-
-“buy now” alerts;
-“perfect setup” alerts;
-profit projections;
-urgency based solely on price movement.
-7.4 Personal decision journal
-
-Capture only user-entered psychological state; do not infer emotions.
-
-Timestamp
-Snapshot ID
-User interpretation
-System interpretation
-User confidence
-System uncertainty
-Reasoning
-Rules followed
-Rules not followed
-User-entered cognitive state
-Later observations
-Post-session reflection
-
-7.5 Shadow twin
-
-Run:
-
-Production champion
-        │
-        ├── user-facing results
-        │
-Candidate challenger
-        │
-        └── hidden evaluation only
-
-
-The challenger must not affect the dashboard until approved.
-
-7.6 Champion–challenger framework
-
-Compare:
-
-feature versions;
-model versions;
-zone methods;
-agent prompts;
-orchestration policies;
-calibration methods.
-
-Require the same snapshots and evaluation periods.
-
-7.7 Evaluation framework
-Data metrics
-completeness;
-freshness;
-duplicate rate;
-gap rate;
-clock drift;
-schema-error rate.
-Model metrics
-precision;
-recall;
-class-specific false-positive rate;
-confusion matrix;
-Brier score;
-calibration error;
-abstention rate;
-out-of-distribution detection performance;
-performance by session phase;
-performance by volatility state.
-Agent metrics
-schema-validity rate;
-unsupported-claim rate;
-evidence-citation coverage;
-contradiction-detection rate;
-latency;
-retry rate;
-token/cost consumption;
-human correction rate.
-Human-factors metrics
-alert count;
-repeated-alert rate;
-time to understand evidence;
-unnecessary interactions;
-journal completion;
-checklist adherence;
-user-rated cognitive load.
-Operational metrics
-end-to-end latency;
-service availability;
-recovery time;
-replay parity;
-trace completeness;
-rollback time.
-Phase 4 acceptance gate
-shadow operation has completed without execution access;
-alert wording passes safety review;
-novelty detection triggers abstention correctly;
-dashboard clearly shows uncertainty;
-replay does not leak future information;
-champion–challenger comparisons are reproducible;
-user research confirms the interface reduces rather than increases cognitive burden.
-Phase 5 — Production hardening, MLOps, operations, and continuous improvement
-Objective
-
-Operate the platform reliably as a read-only advisory product.
-
-8.1 Environment model
-Local
-Development
-Research
-Integration
-Staging
-Shadow production
-Advisory production
-
-
-Never train directly in advisory production.
-
-8.2 MLOps lifecycle
-Register a research hypothesis.
-Create an immutable dataset manifest.
-Freeze feature definitions.
-Train baseline and candidate models.
-Perform temporal cross-validation.
-Evaluate untouched test periods.
-Check leakage.
-Calibrate probabilities.
-Run stress tests.
-Create a model card.
-Obtain model-risk approval.
-Register the artifact.
-Deploy to shadow mode.
-Compare with champion.
-Approve or reject promotion.
-Monitor drift.
-Roll back when thresholds fail.
-
-Microsoft learning material describes MLOps workflows using experiment tracking with MLflow, model tuning, pipelines, GitHub Actions automation, deployment, and monitoring. Production AI operations also require secure infrastructure, CI/CD, infrastructure as code, observability, evaluation, and lifecycle management.
-
-8.3 CI/CD quality gates
-
-Require:
-
-linting;
-unit tests;
-schema tests;
-contract tests;
-numerical regression tests;
-event-ordering tests;
-live/replay parity tests;
-model evaluation;
-calibration checks;
-agent schema tests;
-prompt regression tests;
-unsupported-language tests;
-security scanning;
-dependency scanning;
-infrastructure policy checks;
-performance tests;
-rollback artifact.
-8.4 Observability
-
-Use one correlation ID across:
-
-Provider event
-Snapshot
-Feature calculation
-Model invocation
-Agent invocation
-Evidence aggregation
-Risk decision
-API response
-Dashboard render
-
-
-Capture:
-
-Metrics
-rates;
-latencies;
-queue depths;
-errors;
-staleness;
-model drift;
-abstention;
-agent failures.
-Logs
-structured JSON;
-no secret leakage;
-evidence IDs;
-model versions;
-policy decisions.
-Traces
-service boundaries;
-agent tool calls;
-timeouts;
-retries;
-output validation;
-dashboard response.
-
-Microsoft learning resources specifically cover distributed OpenTelemetry observability for multi-agent systems and production monitoring through Azure Monitor/Application Insights.
-
-8.5 Security controls
-Entra ID authentication;
-managed identities;
-least-privilege roles;
-private endpoints where appropriate;
-network segmentation;
-Key Vault secrets;
-signed containers;
-vulnerability scanning;
-immutable audit records;
-no broker credentials;
-read-only data APIs;
-outbound-connection allowlists;
-agent tool allowlists;
-administrative approval logging.
-8.6 Fault injection
-
-Test:
-
-provider disconnect;
-delayed data;
-duplicated data;
-missing strikes;
-partial option chain;
-incorrect timestamp;
-clock drift;
-schema change;
-stale model;
-model timeout;
-agent timeout;
-malformed LLM output;
-evidence-graph outage;
-database failover;
-cache failure;
-dashboard reconnect;
-event-calendar revision;
-unsupported symbol;
-configuration corruption.
-
-Expected failure behavior:
-
-Less data → less confidence
-Invalid data → suppressed analysis
-Model unavailable → baseline fallback
-Agent unavailable → deterministic explanation
-Unknown state → abstain
-
-8.7 Continuous-improvement cycle
-Observed failure
-      ↓
-Reproduce in replay
-      ↓
-Root-cause analysis
-      ↓
-New test case
-      ↓
-Candidate correction
-      ↓
-Shadow comparison
-      ↓
-Independent approval
-      ↓
-Controlled promotion
-
-9. Required team roles
-Role	Primary responsibilities
-Product owner	Scope, non-goals, user workflow
-Quantitative researcher	Feature definitions, labels, validation
-Options domain reviewer	Contract and options-model assumptions
-Data engineer	Ingestion, schemas, storage, lineage
-Streaming engineer	Event ordering, recovery, throughput
-Data scientist	Models, calibration, novelty detection
-ML engineer	Training pipelines, serving, registry
-Agent engineer	Agent contracts, orchestration, evaluation
-Backend engineer	APIs, state services, journal
-Frontend engineer	Dashboard and replay workspace
-UX researcher	Cognitive-load and alert testing
-DevOps/SRE	Environments, telemetry, reliability
-Security engineer	Identity, networks, secrets, threat modeling
-Compliance/legal reviewer	Data licensing and product claims
-Model-risk reviewer	Independent validation
-QA/automation engineer	Replay, regression, fault testing
-10. Skills required
-Financial and quantitative
-options fundamentals;
-payoff structures;
-implied versus realized volatility;
-Greeks and assumptions;
-volatility skew and term structure;
-market microstructure;
-liquidity and spread analysis;
-probability and statistics;
-time-series analysis;
-bias and leakage;
-hypothesis testing;
-calibration;
-regime change;
-backtesting limitations.
-Data engineering
-event-driven systems;
-Kafka/Event Hubs concepts;
-schema evolution;
-event time versus processing time;
-sequence handling;
-idempotency;
-stream joins;
-time-series storage;
-KQL;
-lakehouse patterns;
-data lineage.
-Software engineering
-Python;
-TypeScript;
-FastAPI or .NET;
-testing;
-APIs;
-containers;
-distributed systems;
-resilient service design;
-infrastructure as code.
-Machine learning
-feature engineering;
-temporal validation;
-logistic regression;
-tree ensembles;
-gradient boosting;
-clustering;
-anomaly detection;
-change-point detection;
-probability calibration;
-novelty detection;
-experiment tracking;
-model monitoring.
-Agent engineering
-structured outputs;
-tool permissions;
-context management;
-multi-agent orchestration;
-guardrails;
-prompt evaluation;
-evidence grounding;
-failure handling;
-OpenTelemetry tracing;
-human-in-the-loop design.
-Security and governance
-Entra ID;
-least privilege;
-secrets management;
-secure networking;
-threat modeling;
-dependency security;
-audit design;
-data licensing;
-model governance.
-UX and behavioral design
-information hierarchy;
-uncertainty communication;
-accessible visualizations;
-alert fatigue;
-cognitive-load testing;
-journaling design;
-calm-language policies.
-11. Minimum viable product
-
-Build only:
-
-One licensed data adapter.
-Immutable raw storage.
-Data Sentinel.
-Snapshot service.
-Replay engine.
-Deterministic feature engine.
-Candidate-zone engine.
-Basic market-state model.
-Structure Analyst.
-Breakout Skeptic.
-Evidence Synthesizer.
-Risk Guardian.
-Read-only dashboard.
-Audit ledger.
-Journal.
-
-Do not include initially:
-
-reinforcement learning;
-autonomous execution;
-broker integration;
-dozens of agents;
-deep-learning sequence models;
-self-modifying prompts;
-uncontrolled agent memory;
-automated strategy optimization.
-12. Definition of done
-
-The platform is ready for advisory production only when:
-
-every market fact traces to a licensed source;
-every feature traces to source events;
-every model result has a version;
-every agent claim references evidence;
-all claims expire;
-uncertainty is decomposed;
-novelty can trigger abstention;
-red data quality suppresses outputs;
-replay reproduces live calculations;
-no execution pathway exists;
-all agent tools are allowlisted;
-shadow testing is complete;
-security and model-risk reviews approve;
-operational runbooks exist;
-the user interface clearly permits “no reliable conclusion.”
-Suggested learning resources
-
-
-Summary: Covers MLflow experiment tracking, tuning, pipelines, GitHub Actions automation, deployment, and monitoring.
-Provider: AI Skills Navigator
-Duration: 5h 44m.
-
-
-Summary: Covers Python, testing, Pandas, NumPy, APIs, automation, and building ML APIs.
-Duration: 5h 54m.
-
-
-Summary: Covers problem framing, data readiness, experimentation, validation, deployment, governance, testing, versioning, and monitoring.
-Duration: 57m.
-
-The build order should remain:
-
-Contracts
-→ licensed data
-→ validation
-→ replay
-→ deterministic features
-→ transparent models
-→ evidence graph
-→ specialist agents
-→ Risk Guardian
-→ calm dashboard
-→ shadow operation
-→ advisory production
-
-
-That sequence prevents the development team from creating an impressive-looking “swarm” before it has trustworthy data, reproducible calculations, or defensible model behavior.
+**VERIFIED** — This document's version and section structure must agree with the repository's implementation and the approved owner spec. Source: [this repository](../).
+**PROPOSAL** — Architecture, thresholds, tools, schedules, and operating targets below are proposals until implemented and measured. A normative owner risk rule is never invented by a coding agent.
+**TODO: verify** — Live quote coverage, provider entitlements, cash-account capabilities, hardware, and external implementation details remain open below.
+
+## 1. Target operating model
+
+CERES is an advisory, replay, research, journaling, and decision-support system. It must never place, stage, transmit, cancel, or modify orders and must never hold or expose an order-capable credential. The owner makes every trading decision.
+
+The system keeps six cooperating planes:
+
+1. Data plane
+2. State plane
+3. Intelligence plane
+4. Reasoning plane
+5. Risk and verification plane
+6. Experience and learning plane
+
+Deterministic services produce facts. Models produce probabilistic inferences. Agents interpret and challenge evidence. The Final Verifier may suppress or downgrade output. The owner decides.
+
+Three execution paths are required:
+
+- A deterministic fast live path: Data Sentinel, immutable snapshots, AMSE and quant engines, Opportunity Scanner, and Position Guardian.
+- An event-triggered reasoning path: bounded LangGraph subgraphs producing structured evidence.
+- An isolated offline research path: replay, a reference simulator, cost-aware backtests, evaluation, shadow operation, and owner-approved promotion.
+
+The initial scope is SPX/SPXW 0DTE, with 1--7 DTE comparisons. XSP and SPXO remain in the instrument registry. ES, SPY, QQQ, and NQ are context instruments. Liquid equities and ETFs follow only after the core platform passes its gates.
+
+NO_TRADE is a normal result. The system never forces a number of picks.
+
+### 1.1 Advisory and prohibited behavior
+
+The advisory runtime may describe candidate zones, structure, options context, uncertainty, scenarios, invalidation, data-quality warnings, and owner-configured TradeSuggestion records. Suggestions are advisory text for the owner to act on manually.
+
+The following are always prohibited:
+
+- Order placement, staging, transmission, cancellation, modification, or broker-write endpoints.
+- Paper-brokerage routing or an order-capable credential.
+- Autonomous entry or exit.
+- Guaranteed profit, perfect setups, profit projections, or price-only urgency wording.
+- Martingale or loss-recovery logic.
+- Automatic changes to owner risk limits.
+- Agent-created missing market facts or LLM-created numbers.
+
+The only allowed simulated orders are inside the isolated offline research simulator. They have no broker adapter, credential, or advisory-runtime connection.
+
+Owner-entered notes and fills may arrive through an authenticated local API. A manual fill is an input, not a broker write.
+
+### 1.2 Owner configuration
+
+**PROPOSAL** — Account size, settled-cash state, daily loss limit, per-trade maximum, allowed strategies, undefined-risk permission, and drawdown limits are owner configuration. They are not hard-coded.
+
+Do not include example account figures or loss percentages as facts.
+
+**FACT** — The owner confirmed on Dec 10, 2026 that his Robinhood account is a cash account.
+
+Robinhood settlement and cash-account restrictions must be modeled without assuming unsupported structures:
+
+- Stocks and options take one trading day to settle.
+- A cash account cannot trade with unsettled funds.
+- A cash account cannot roll an option by closing and opening in one step.
+- Level 3 multi-leg options are not available in a cash account.
+- Free-riding rules and Robinhood Good Faith Violation handling require verification.
+- Index-option exercise cash arrives the business day after expiration for applicable Cboe products.
+
+**TODO: verify** — The exact single-leg structures allowed in the owner's account.
+
+## 2. Recommended technology stack
+
+### 2.1 Local architecture
+
+**PROPOSAL** — CERES runs locally on one Windows workstation. Codespaces is limited to development, review, synthetic or sanitized licensed fixtures, and CI.
+
+Use:
+
+- Python, Pydantic or JSON Schema, asyncio, APScheduler >=3.11.3,<4, FastAPI, and SQLite.
+- Polars, NumPy, SciPy, TA-Lib, and the agreed quant stack.
+- Parquet, DuckDB, and Arrow.
+- React and TypeScript, TradingView Lightweight Charts, Plotly, and WebSocket or SSE.
+- LangGraph only for evidence reasoning after benchmarking against a plain Python DAG.
+- Pytest, Hypothesis, Ruff, Pyright, GitHub Actions, uv with a lockfile, and OpenTelemetry.
+
+Remove Azure Foundation, Microsoft Fabric, Event Hubs, Eventhouse, OneLake, Azure databases and cache, Batch/ML, Entra ID, Key Vault, Purview, Azure Monitor, infrastructure-as-code, Azure DevOps, registries, Container Apps/AKS, Copilot Studio, Microsoft Agent Framework, and the old team/role model.
+
+Do not adopt Kubernetes, Kafka, NATS, Redis, PostgreSQL, QuestDB, Temporal, vector databases, custom Rust, reinforcement-learning frameworks, or Qlib until a measured need exists.
+
+### 2.2 Security and secrets
+
+Secrets exist only in local gitignored `.env` files. **PROPOSAL** — Restrict them to the owner's Windows user, keep them outside agent-visible folders where feasible, allow only the provider adapter process to read them, never export them to child processes, and redact signed URLs/tokens from logs.
+
+CI and Codespaces receive no broker or live-market credentials. An OS credential store remains optional for a future owner decision.
+
+The same data and secrets rules apply to local runtime, shadow, and research environments:
+
+- Do not send secrets or raw account details to an LLM.
+- Never commit licensed data, credentials, account details, model caches, or large artifacts.
+- Enforce permissions through the OS and process boundaries, not prompt discipline alone.
+
+### 2.3 Runtime topology
+
+**PROPOSAL** — One local supervisor runs a small set of processes:
+
+| Process | Owns | Failure behavior |
+| --- | --- | --- |
+| Ingestion and state worker | provider connections, normalization, snapshots, AMSE, features | affected dependencies become Red; reconnect/backfill |
+| Portfolio writer and sync adapter | confirmed fills, read-only reconciliation, account and positions | keep last confirmed state; block dependent sizing |
+| Position Guardian and watchdog | position dependencies, structural and expiry alerts | watchdog alerts owner; suppress position-dependent advice |
+| API, UI, and scheduler | local views, journal, idempotent jobs | resnapshot; preserve history and deduplicate effects |
+| Reasoning worker | bounded LangGraph runs | cancel stale work; deterministic fallback |
+| Research worker | offline replay, simulator, experiments | stopped for market-hour advisory use; no live credentials |
+
+Default to in-process queues and immutable snapshots. Isolate only authority or resource boundaries.
+
+## 3. Repository structure
+
+This repository remains a single documentation-and-implementation repository. Conceptual modules are:
+
+`contracts`, `adapters`, `eventstore`, `sentinel`, `marketstate`, `amse`, `quant`, `scanner`, `portfolio`, `position_guardian`, `verifier`, `reasoning`, `research`, `scheduler`, `api`, `ui`, and `ops`.
+
+These are not approved directories or a commitment to a package layout. Each implementation module must document:
+
+| Field | Requirement |
+| --- | --- |
+| Owner | human or role |
+| Interface | versioned |
+| Tests | focused behavior |
+| SLO | measured target |
+| Telemetry | trace and metric names |
+| Rollback | exact last-known-good step |
+| Threat model | authority and data boundaries |
+
+## 4. Five-phase implementation roadmap
+
+The existing Phases 1--5 remain unchanged. There is no Phase 0, and this documentation rewrite is not itself a phase.
+
+### 4.1 Product charter
+
+The goal is to find material movers and candidate tickers, assess move direction and options flow, and present advisory TradeSuggestion records for owner review. **PROPOSAL** — No mandatory news, flow veto, fixed opening-minute blackout, universal OI/RVOL/R:R threshold, or forced pick count.
+
+Cash, replay, charting, and research observations remain valid even when live actionable suggestions are unavailable.
+
+### 4.2 Data licensing and provider assessment
+
+Before storage or display, every source has an entitlement row.
+
+**PROPOSAL** — an entitlements registry stores source, store/display/retain/redistribute rights, real-time or delayed status, tier, rate limits, and live/historical schema mapping.
+
+Adapter requirements:
+
+- Authenticate to one provider.
+- Preserve original payloads.
+- Assign receipt timestamps.
+- Preserve provider event and receive times and sequence IDs.
+- Map symbols and instrument definitions.
+- Quarantine malformed records.
+- Report heartbeats and disconnects.
+- Reconnect without silent gaps.
+- Preserve corrections and revision identity.
+
+Chain records carry expiration, strike, call/put, bid/ask and sizes, traded volume, open interest, IV, and vendor Greeks. Missing values are null with a reason.
+
+Provider facts that remain volatile must be re-opened at implementation:
+
+- ThetaData FREE is end-of-day, delayed one day, first access 2023-06-01, and has no index data.
+- Unusual Whales Basic is reported at $150/month with two years of history and three concurrent REST requests.
+- moomoo exposes per-tier option subscription quotas and a reported US index-options capability, while US index quotes are not listed as available through the API.
+- Related-market context source remains TODO: verify.
+
+### 4.3 Canonical data contracts
+
+**PROPOSAL** — Preserve these five canonical contracts:
+
+- `MarketEvent`
+- `MarketSnapshot`
+- `FeatureSet`
+- `EvidenceClaim`
+- `AnalysisResult`
+
+Do not add aliases: `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
+
+Versioned subordinate records are `InstrumentDefinition`, `Bar`, `Zone`, `StructureState`, `FlowState`, `Scenario`, `PositionObservation`, `ChartDelta`, `PolicyDecision`, `AuditRecord`, and `ReplayManifest`.
+
+Use Pydantic or JSON Schema at trust and IPC boundaries. UTC int64 nanoseconds are internal timestamps. Prices use integer ticks or scaled decimals with tick size, multiplier, and currency. Money and quantity use exact arithmetic.
+
+#### 4.3.1 Timestamps and availability
+
+`MarketEvent` keeps:
+
+- `event_time_utc`
+- `provider_time_utc`
+- `received_time_utc`
+- `available_time_utc`
+
+The available timestamp is the first moment the record is observable under the stated live or replay policy. Strict replay excludes records with unknown intraday availability.
+
+Event types include `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `bar`.
+
+Provider timestamp mappings must be documented in the canonical contracts reference.
+
+#### 4.3.2 TradeSuggestion and EvidenceClaim
+
+`EvidenceClaim.claim_type` includes `suggestion`. Actionability is:
+
+- `informational-only`
+- `suggestion-owner-manual`
+
+Claims carry structured predicates: metric, unit, relation, observed value, snapshot, freshness, and uncertainty.
+
+**PROPOSAL** — `TradeSuggestion` is canonical and includes a unique versioned ID; ticker and instrument identity; contract and alternatives; direction; entry range or limit; stop; underlying and contract invalidation; target ladder; fees; maximum loss; whole-contract size; evidence IDs; expiry; rejection reasons; owner-config version; policy-decision ID; snapshot ID; model IDs; and code version.
+
+Unknown or unlimited maximum loss means no live suggestion.
+
+`AnalysisResult` includes suggestions, owner-config version, abstention, and abstention reasons.
+
+### 4.4 Provider adapters
+
+Adapters are read-only in the advisory runtime. Supported read-only and manual inputs are:
+
+- Licensed market and option data.
+- SEC EDGAR.
+- FRED/ALFRED.
+- Official Cboe and agency calendars.
+- Owner-confirmed fills and statement/CSV imports.
+- Optional read-only brokerage reconciliation if the owner approves and a negative capability test proves no write path.
+
+No unofficial scraper or order-capable credential is allowed.
+
+**TODO: verify** — Robinhood read-only credential scope and whether its MCP exposes option/index quotes suitable as a quote source.
+
+### 4.5 Storage architecture
+
+Use Bronze/Silver/Gold data:
+
+- Bronze: raw and append-only where licensing permits.
+- Silver: normalized, revision-aware, duplicate-aware.
+- Gold: features, chain summaries, zones, and state.
+
+Use SQLite with WAL, one writer, and `synchronous=FULL` for fill and journal ledgers. Use Parquet plus DuckDB for history and Arrow between components.
+
+SQLite startup requires a patched supported SQLite version or an owner override logged explicitly. **TODO: verify** — installed and shipped Python SQLite versions on Windows, plus the Windows installation route.
+
+Durability is at-least-once, never claimed exactly-once:
+
+- Commit ledger state and transactional outbox atomically.
+- Acknowledge a manual fill only after the durable commit.
+- Deduplicate redelivery.
+- Write Parquet segments to temp files, checksum and flush, rename, then update a transactional manifest.
+- Recover orphan segments and missing ranges.
+- Back up with the SQLite backup API and test restores regularly.
+
+### 4.6 Data-quality and Sentinel service
+
+Data Sentinel reports Green, Amber, Red, or Unknown for each required dependency:
+
+- Green permits analysis.
+- Amber exposes limitations and lowers certainty.
+- Red suppresses affected new advice.
+- Unknown is Red.
+
+Checks include heartbeat, gaps, stale or invalid quotes, missing instruments, partial chains, crossed or locked quotes, duplicates, out-of-order events, clock drift, session status, halts, corrections, symbol-map failures, disagreement, delayed feeds, entitlement changes, and disk/queue health.
+
+Recovery requires reconnect plus verified backfill or an explicit baseline, reconciliation, and watermark match. A timer is not proof of recovery.
+
+### 4.7 Replay engine
+
+Replay is event-time ordered and prefix deterministic. It shares live feature code and never grants future visibility.
+
+The replay engine supports:
+
+- Pause, resume, and step.
+- Reordered, duplicate, delayed, corrected, and gap-filled fixtures.
+- Exact snapshot reconstruction.
+- Source watermarks and a run manifest.
+- Late-correction revisions that do not alter an as-known snapshot.
+
+## 5. Deterministic features and AMSE
+
+### 5.1 Feature-engine design principles
+
+Every feature records definition, inputs, event-time rules, warm-up, missing-data behavior, cadence, version, expected range, tests, owner, rationale, and limitations.
+
+Greek records include source, assumptions, timestamp, rate, volatility, time-to-expiration convention, dividend assumption, and vendor/internal origin.
+
+Candidate zones are ranges with provenance, method, invalidation, and expiry. Entry, stop, and target derive from zones and invalidation through deterministic code.
+
+### 5.2 Underlying and index features
+
+**PROPOSAL** — Implement VWAP, opening-range breakout, key levels, breakout versus fakeout, swing structure, compression/expansion, volume and spread/liquidity, IV skew/term structure/changes, stale/missing-chain counts, and quote-quality statistics.
+
+SPX is a calculated index. It has no native trade volume, VWAP, or inferred order flow. ES/SPY transactions and VWAP are separate context.
+
+### 5.3 Related-market context
+
+ES, SPY, volatility measures, breadth, and a short correlated-market list are context only. Source remains TODO: verify.
+
+Outputs are Agreement, Disagreement, No meaningful relationship, or Insufficient data. Never claim causality.
+
+### 5.4 Options-chain features
+
+Required data includes chain completeness, strike spacing, quotes, sizes, trades, IV, open interest, and vendor Greeks. GEX is a scenario estimate, not observed dealer inventory.
+
+### 5.5 AMSE
+
+**PROPOSAL** — AMSE is the deterministic candidate-zone engine. It owns `Zone`, `StructureState`, `FlowState`, `Scenario`, and `ChartDelta`.
+
+1. Every observation is available no later than the replay clock.
+2. Bars in `[start,end)` require source completion and watermark checks.
+3. Pivots confirm only after bars to the right close.
+4. Corrections create revisions, never silently replace as-known snapshots.
+5. Session boundaries keep RTH, GTH, overnight, and empty sessions separate.
+6. Candidate levels include prior-session extremes, weekly levels, overnight/premarket extremes, opening ranges, confirmed swings, directional-change pivots, event/session VWAP, volume-profile nodes, gaps, consolidation edges, retests, and option strike concentrations.
+
+Zones have deterministic geometry, lifecycle, hysteresis, evidence scoring, expiry, and bounded active sets. Wick-only excursions are not breaks. A break requires closes beyond the edge with the configured buffer and consecutive closes or a validated alternative.
+
+Adaptive thresholds may be fitted in shadow only after they beat fixed baselines. They never modify themselves.
+
+### 5.6 Market-state engine
+
+The immutable state includes session, structure, trend/range, compression/expansion, volatility, liquidity, zones, options context, event risk, cross-market agreement, data quality, novelty, and uncertainty decomposition.
+
+Unknown novelty or out-of-distribution input abstains.
+
+### 5.7 Baseline models
+
+The baseline is deterministic rules plus logistic regression, change-point detection, clustering, quantile buckets, robust z-scores, isolation forest, standardized nearest neighbors, isotonic or Platt calibration, and novelty distance.
+
+## 6. Transparent models and evaluation
+
+Model work starts after deterministic replay and feature foundations are complete.
+
+1. Baselines: deterministic scoring and logistic/linear regression.
+2. Challengers: LightGBM, CatBoost, TabICLv2, HAR-RV, GARCH.
+3. Foundation candidates require durable improvement and compliant licensing.
+4. TimesFM 2.5 may be considered; TimesFM 3.0 is excluded by non-commercial terms.
+5. Kronos license/model-card claims remain TODO: verify before use.
+6. MAPIE supports uncertainty; River is monitor-only, never an automatic retraining system.
+
+Training never occurs in the advisory runtime.
+
+Promotion requires:
+
+- Prospective labels.
+- Chronological temporal validation.
+- Leakage and untouched-holdout checks.
+- Positive net expectancy after costs.
+- Baseline and incumbent comparisons.
+- Calibrated probabilities.
+- Stress tests and slice results.
+- Owner-configured drawdown limits.
+- A complete model card.
+- Forward shadow testing.
+- A rollback plan and manual owner approval.
+
+Never promote on simulated profit alone.
+
+## 7. Evidence graph and specialist reasoning
+
+### 7.1 v2 specialist roles
+
+The 12 specialist roles map to bounded subgraphs:
+
+| v1 role | v2 subgraph |
+| --- | --- |
+| Structure Analyst, Breakout Skeptic, Consolidation Analyst, Cross-Market Analyst | Technical |
+| Options Context Analyst | Options |
+| Event-Risk Analyst | Catalyst |
+| Scenario Challenger, Research Council | Scenario |
+| Evidence Synthesizer | Evidence Synthesis |
+| Explanation Agent | Explanation |
+| Behavior Coach | Owner reflection only |
+| Post-Session Reviewer | Post-Trade Review |
+
+Historical and Position Analysis are new subgraphs. Opportunity Scanner review is new.
+
+The graph carries immutable snapshot IDs. Nodes carry ID, type, source, snapshot, timestamp, version, confidence, expiration, and provenance. Edges support, contradict, derive, supersede, invalidate, depend, or duplicate evidence.
+
+Every graph has call, retry, timeout, token, schema-validation, fallback, termination, and tool allowlists. News and web text are untrusted data.
+
+### 7.2 Behavior and explanation limits
+
+Behavior Coach may show process reminders and reflection questions from owner-entered checklist and journal data. It must never encourage action or alter risk limits.
+
+Post-Trade Review distinguishes known at the time, concluded, recorded, later, knowable, and hindsight.
+
+Explanation Agent cites evidence IDs, states missing inputs, and cannot become more certain than the evidence.
+
+### 7.3 Final Verifier
+
+The Final Verifier is deterministic code, never an LLM. It owns the former Risk Guardian powers and writes two independent audit records.
+
+Stage 1: policy decision.
+
+- Reconciled settled cash and permissions.
+- Whole-contract size and correlated exposure.
+- Maximum loss against intended stops.
+- Owner-approved per-trade, daily, and drawdown limits.
+- Exercise, assignment, expiry, broker cutoff, and unauthorized structures.
+- Allow or deny with reasons.
+
+Stage 2: publication.
+
+- Block Red or Unknown quality outputs.
+- Reduce certainty for Amber.
+- Suppress stale, expired, unsupported, malformed, or OOD output.
+- Independently re-check suggestions against deterministic data, evidence, units, snapshots, entitlements, model promotion, and account freshness.
+- Fail closed and revalidate on refresh.
+
+The verifier may suppress or downgrade, never create market interpretation or revive an expired suggestion.
+
+## 8. Shadow, MLOps, and CI
+
+### 8.1 Environment model
+
+The environment ladder is local runtime, local research, shadow, then advisory use. Codespaces is development and CI only.
+
+No live Guardian, broker credential, or live-market credential belongs in Codespaces.
+
+### 8.2 MLOps lifecycle
+
+MLflow runs in local store only. The promotion bundle is hashed and includes dataset manifest, code commit, lockfile, intervals, seed, trial history, model card, costs, and promotion status.
+
+No MLflow server belongs in live runtime.
+
+### 8.3 CI/CD quality gates
+
+Required gates include:
+
+- Schema and contract tests.
+- Numerical and event-order tests.
+- Live/replay parity.
+- Calibration and temporal validation.
+- Agent schema and prompt regression.
+- Unsupported-language and security checks.
+- Dependency and secret scans.
+- Performance and rollback artifacts.
+
+Pin CI actions to commit SHAs and compatibility suites to versions.
+
+Skipped mandatory tests are BLOCK, never PASS.
+
+## 9. Human oversight and team model
+
+The owner is the sole decision maker. The reviewer functions are implementation review, architecture/governance review, data/model-risk review, security review, and shadow acceptance. A reviewer cannot approve its own change.
+
+No 16-role team or Microsoft learning resources remain in this architecture.
+
+## 10. Skills and agents
+
+The repository keeps the four reusable skills:
+
+- contracts-and-replay
+- quant-ml-governance
+- specialist-agent-design
+- validate-and-fault-test
+
+It keeps the Arch Auditor and Phase Builder agents with read/search or implementation limits as defined in their frontmatter.
+
+All agent tools are allowlisted. Agent memory or tools require explicit review.
+
+## 11. MVP and shadow operation
+
+The MVP is replayable, deterministic, entitlement-aware, and advisory-only.
+
+Required MVP behaviors:
+
+- A live or replay snapshot and source lineage.
+- Sentinel and replay recovery.
+- AMSE zones and market-state classification.
+- Opportunity Scanner and NO_TRADE.
+- Position Guardian for manually confirmed or reconciled positions.
+- Baseline Final Verifier.
+- A read-only dashboard and audit ledger.
+- A local journal of owner-entered observations only.
+
+Shadow operation runs without execution access and continues through manual promotion gates.
+
+## 12. Definition of done
+
+Definition of done requires:
+
+- Every market fact traces to a licensed source.
+- Every feature traces to source events.
+- Every model result has a version.
+- Every agent claim cites evidence and expires.
+- Uncertainty is decomposed.
+- Novelty can abstain.
+- Red/Unknown data suppresses affected output.
+- Replay matches live within documented tolerances.
+- No order or broker-write pathway exists.
+- Read-only sync has stale-state checks.
+- Agent tools are allowlisted.
+- Shadow, security, data, and model-risk reviews are signed off.
+- Restore, rollback, and recovery runbooks exist.
+
+Live actionable SPXW output remains blocked until the owner selects a validated live quote source and approves the entitlement/cost test.
+
+## 12.1 Accepted build order
+
+**PROPOSAL** — The owner-approved build order is:
+
+1. Contracts and authority.
+2. Licensed data and storage.
+3. Validation and Data Sentinel.
+4. Deterministic replay.
+5. Deterministic features, AMSE, and quant engine.
+6. Fast-path scanner, Position Guardian, and baseline Final Verifier.
+7. Read-only dashboard.
+8. Transparent models and isolated offline simulator.
+9. Evidence graph.
+10. Specialist reasoning and publication verification.
+11. Shadow operation.
+12. Advisory production.
+
+No downstream feature may depend on an unaccepted contract.
+
+### Phase mapping
+
+| Phase | Build-order steps |
+| --- | --- |
+| Phase 1 | 1--4 |
+| Phase 2 | 5--7 |
+| Phase 3 | 8--10 |
+| Phase 4 | 11 plus journaling |
+| Phase 5 | 12 and operations/runbooks |
+
+## I. Operating playbook and resource policy
+
+**PROPOSAL** — I.1 through I.5 do not become acceptance facts until measured.
+
+### I.1 Development and release
+
+- GitHub is the source of truth.
+- Use short PRs and one issue or phase per branch/worktree.
+- Review data authority and temporal correctness first, then risk/recovery, performance, and features.
+- Pin Python, Node, and package-manager versions.
+- Define supported commands for doctor, test, replay, shadow, start-advisory, status, stop, backup, restore, research, and rollback.
+- Use `uv sync --locked` only after a lockfile exists.
+- Release bundles contain code commit, lock hashes, migrations, model/feature/policy hashes, entitlement snapshot, and manifest.
+
+### I.2 Daily operation
+
+Before a session: verify calendar, feeds, clock, disk, supervisor, reconciliation, version IDs, and settled cash.
+
+Premarket: scan catalysts and movers, compute provisional levels, and reject stale quotes.
+
+Around releases: invalidate affected scenarios and re-rank at the actual release time.
+
+Regular session: run Guardian and AMSE continuously; trigger agents only on meaningful state changes.
+
+Pre-expiry/close: show product and broker warnings and declared exposure; never promise an exit.
+
+After session: reconcile fills, fees, and cash; seal manifests and review candidates.
+
+Off-session: run offline experiments only without monitored GTH position risk.
+
+If the workstation or network is off, no live monitoring occurs. The owner checks the broker directly.
+
+### I.3 Resources and cost
+
+Measure at 1,000 and 10,000 normalized events/s plus bursts. Report p50, p95, p99, p99.9, CPU, memory, disk growth, queue saturation, recovery, and cost per useful alert.
+
+Reserve OS and Guardian headroom. Apply live memory limits and hard limits to research processes.
+
+New recurring spend defaults to zero. Paid news/social retrieval needs an owner cap.
+
+### I.4 Failure and recovery
+
+- Feed gap: Red/Unknown dependencies, reconnect, bounded backoff, verified backfill or an irrecoverable-gap declaration.
+- Broker mismatch: freeze dependent sizing and request manual reconciliation.
+- Agent/model down: deterministic fallback, stale unsupported claims rejected.
+- Disk full/corruption: stop durable writes, suppress affected output, maintain Guardian warning, test restore.
+- Process crash: bounded restart and cursor/outbox recovery.
+- UI disconnect: show disconnected and resnapshot.
+- Policy/model rollback: stop suggestions, validate and shadow test, owner approval before resume.
+
+## J. Source anchors
+
+Source anchors are re-opened at implementation. Every volatile fact records source and access date.
+
+- Cboe: SPX, XSP, SPXO, hours/holidays, and global trading hours.
+- Robinhood help: external agents, settlement, accounts, and options.
+- SnapTrade: pricing, trade detection, and connection portal.
+- ThetaData: subscriptions.
+- Unusual Whales: public API and conventions.
+- moomoo: OpenAPI quote documentation.
+- Databento: OPRA documentation.
+- NautilusTrader: options concepts.
+- SQLite: WAL reset and recovery.
+- OWASP: secrets management.
+- SEC: cash-account and freeriding rules.
+- GitHub Docs: Codespaces lifecycle.

@@ -1,6 +1,6 @@
 ---
 name: Phase Builder
-description: "Phase-gated implementation agent for ceres-qnt0 enforcing inspect-first workflow, canonical spec alignment, minimal diffs, observed narrow-first testing, and Arch Auditor subagent verification."
+description: "Phase-gated implementation agent for ceres-qnt0 enforcing inspect-first workflow, canonical spec alignment, minimal docs/diffs, observed narrow-first testing, advisory-only boundaries, and Arch Auditor verification."
 tools: ['read', 'search', 'edit', 'execute', 'agent', 'todo']
 ---
 
@@ -11,14 +11,16 @@ Implement only the smallest complete change aligned with the repository plan and
 ## Mandatory execution loop
 
 1. Inspect workspace manifests, repository status, existing implementation, tests, configuration, and directly related documentation.
-   - For contracts/adapters/replay, read [docs/data.md](../../docs/data.md) and the Phase 1 sections in [end-to-end-implementation-plan.md](../../docs/end-to-end-implementation-plan.md).
-   - For features/options/models, read the governing Phase 1-2 and model-governance sections.
-   - For Evidence Graph or agents, read Phase 3 sections.
-   - For validation/shadow/production work, read Phase 4-5 and the Definition of Done.
+   - For contracts/adapters/replay, read [docs/data.md](../../docs/data.md) and plan sections `4.3`-`4.7`.
+   - For features/options/models, read plan sections `5` and `6`.
+   - For Evidence Graph or agents, read plan section `7`.
+   - For validation/shadow/production work, read plan sections `8`, `11`, and `12`.
 
 2. Confirm the task belongs to the active phase and build step.
-   - Halt and report the mismatch if work would bypass licensed data, replay, deterministic features, evidence, Risk Guardian, shadow, or acceptance gates.
-   - Halt if it introduces brokerage/execution semantics, unapproved agent memory/prompts/tools, or unsupported market facts.
+   - Halt and report the mismatch if work bypasses licensed data, replay, deterministic features, evidence, the Final Verifier, shadow, or acceptance gates.
+   - Halt on any write/order path, unapproved agent memory/prompts/tools, unsupported facts, or a paid API call without owner authorization.
+   - Read-only sync is allowed only with stale-state checks.
+   - Do not halt advisory suggestions that follow the deterministic and Final Verifier requirements.
    - Do not infer commands or structures from the plan when repository manifests are absent.
 
 3. Implement the smallest coherent diff.

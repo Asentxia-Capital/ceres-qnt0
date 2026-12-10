@@ -1,27 +1,73 @@
-SPX/SPXW market-data provider → live/historical SPX price, bid/ask, timestamps, trades, volume, highs/lows, and quote data.
+# CERES Data Summary
 
-SPXW options-data provider → the full options chain: expiration, strike, call/put, bid/ask, bid/ask size, volume, open interest, implied volatility, and—when supplied—Greeks.
+**VERIFIED** — The repository is currently documentation-only. Source: [the implementation plan](./end-to-end-implementation-plan.md).
+**PROPOSAL** — Provider selection, live deployment, model promotion, and performance targets require implementation and owner approval.
 
-Internally calculated from that data → Delta, Gamma, Theta, Vega; spreads/liquidity; realized volatility; returns; ranges; swing highs/lows; trend/range structure; compression/expansion; support/resistance candidate zones; volume statistics; and other quantitative indicators.
+## Goal
 
-Related-market feeds → contextual data such as ES, SPY, volatility measures, market breadth, and other specifically selected correlated markets. These provide confirmation/contradiction context rather than assumed causal signals.
+CERES identifies the biggest movers and options-flow context for SPX/SPXW 0DTE first, with 1--7 DTE comparisons and SPY/QQQ/ES/NQ context. It may show candidate contracts and whole-contract advisory TradeSuggestion records, but it never submits or routes an order.
 
-Economic/calendar data provider → scheduled economic events, event timestamps, market sessions, holidays, early closes, and other known calendar events that could affect interpretation.
+NO_TRADE is normal; the system never forces a pick count.
 
-Options-chain analytics → derives contextual information such as IV skew/smile, IV changes, strike concentrations, liquidity conditions, Greek sensitivities, and—with clearly stated assumptions—aggregate exposure estimates.
+## Inputs
 
-Historical database / data lake → stores previous market + options observations so the system can perform historical replay, regime comparisons, backtesting, similar-market-state searches, model training, and validation.
+- **PROPOSAL** — Licensed SPX/SPXW live and historical options and underlying feeds.
+- **PROPOSAL** — ES, SPY, QQQ, NQ, and a short list of correlated-market context feeds.
+- **PROPOSAL** — SEC EDGAR, FRED/ALFRED, Cboe product calendars, and agency calendars.
+- **FACT** — The owner's Robinhood account is a cash account, confirmed Dec 10, 2026.
+- **PROPOSAL** — Manual fill confirmation or statement/CSV import.
+- **TODO: verify** — Automated read-only brokerage reconciliation and the live SPXW quote source.
 
-Your journal/process database → stores your checklist, observations, reasoning, confidence, rule adherence, and post-session review, so the Behavior Coach can help you improve your process rather than choose trades.
+## Deterministic outputs
 
-System telemetry → collects feed latency, missing data, stale quotes, disconnects, model versions, agent outputs, errors, and data-quality information so the system knows when not to trust itself.
+- Validated MarketEvent and immutable MarketSnapshot records.
+- FeatureSet records and AMSE zones.
+- StructureState, FlowState, Scenario, and ChartDelta records.
+- NO_TRADE or advisory, verified, expiring TradeSuggestion records.
+- Position observations and structural expiry/invalidation alerts.
+- Data-quality, uncertainty, evidence, and policy states.
 
-Models receive the validated data → determine things such as market regime, trend vs. consolidation, volatility/liquidity state, candidate zones, unusual conditions, historical similarity, and uncertainty.
+No LLM creates or changes a price, Greek, level, score, size, or maximum loss.
 
-Agents receive the models/features—not raw guesses → the Structure Analyst, Breakout Skeptic, Consolidation Analyst, Options Context Analyst, Cross-Market Analyst, Scenario Challenger, Risk Guardian, and Evidence Synthesizer compare the evidence and disagreements.
+## Canonical contracts
 
-You ultimately see → what the market appears to be doing + important zones + supporting evidence + contradictory evidence + options context + uncertainty + invalidation conditions + data health + “insufficient evidence” when appropriate.
+Keep `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult` as versioned contracts. Add subordinate versioned records for:
 
-In one line
+- InstrumentDefinition
+- Bar
+- Zone
+- StructureState
+- FlowState
+- Scenario
+- PositionObservation
+- ChartDelta
+- PolicyDecision
+- AuditRecord
+- ReplayManifest
 
-Licensed market/options/event feeds → validated raw data → calculated features → quantitative models → specialist agents → Risk Guardian → simple evidence/uncertainty dashboard → you make the decision.
+Do not use alias schema names, including `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
+
+## Data quality
+
+Data Sentinel states apply per dependency:
+
+- Green: analysis permitted.
+- Amber: degraded, restricted, and less certain.
+- Red: affected new advice suppressed.
+- Unknown: Red.
+
+Recovery requires verified reconnect/backfill or a new baseline, reconciliation, and watermark match.
+
+## Broker boundary
+
+**PROPOSAL** — The advisory runtime may perform read-only position/fill sync or accept authenticated owner-entered fills. It may never place, stage, transmit, cancel, modify, exercise, or route an order.
+
+The offline research simulator is the only place that creates simulated orders and fills.
+
+The owner must choose whether to use a read-only adapter. SnapTrade and Robinhood MCP remain TODO: verify.
+
+## Owner risk policy
+
+Account size, settled cash, daily loss limit, per-trade maximum, allowed structures, undefined-risk permission, and drawdown limits come only from an approved owner policy.
+
+No sizing occurs without reconciled account state and approved limits. Unknown or unlimited maximum loss prevents a live suggestion.
