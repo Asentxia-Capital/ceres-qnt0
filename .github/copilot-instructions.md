@@ -36,7 +36,7 @@
 - The live runtime and secrets are local-only; keys live only in local gitignored `.env` files. Codespaces and CI hold no broker or live-market credentials.
 - Use one correlation ID from provider event through snapshot, feature, model, agent, evidence, API, and dashboard.
 - Use licensed, entitlement-aware data paths; never commit credentials or expose unrestricted payloads/journal content unnecessarily.
-- Label every fact or requirement `VERIFIED (with source link)`, `PROPOSAL`, or `TODO: verify`.
+- Label every fact or requirement `VERIFIED (with source link)`, `Owner-confirmed (date)`, `PROPOSAL`, or `TODO: verify`.
 
 ## Execution workflow
 

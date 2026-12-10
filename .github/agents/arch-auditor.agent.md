@@ -50,7 +50,7 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 - BLOCK secrets in the repository or agent context and order-capable credentials in the advisory runtime.
 - Verify secrets live only in local gitignored `.env` files and live-market/broker credentials are absent from Codespaces and CI.
 - Verify entitlements exist before storage/display and no raw OPRA is redistributed.
-- Verify every hard fact or requirement is labeled `VERIFIED` with a source link, `PROPOSAL`, or `TODO: verify`.
+- Verify every hard fact or requirement is labeled `VERIFIED` with a source link, `Owner-confirmed (date)`, `PROPOSAL`, or `TODO: verify`.
 - A required test that is skipped or not run is BLOCK for that capability.
 
 ## Required output
