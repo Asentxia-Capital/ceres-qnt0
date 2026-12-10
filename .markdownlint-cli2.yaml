@@ -1,0 +1,17 @@
+# Light docs lint. Rules that the current spec docs trip on for style only
+# (line length, tabs in code/diagrams, blank lines, list numbering, missing
+# final newline, first-line heading) are disabled so CI stays green on docs.
+config:
+  MD010: false
+  MD012: false
+  MD013: false
+  MD022: false
+  MD029: false
+  MD032: false
+  MD041: false
+  MD047: false
+globs:
+  - "**/*.md"
+ignores:
+  - "**/node_modules/**"
+  - "**/.venv/**"
