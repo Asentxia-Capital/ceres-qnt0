@@ -2,7 +2,7 @@
 
 **TODO: verify** — The owner has not decided whether to keep this repository 21-field template.
 
-The plan's governance requirements call for a model card or equivalent record containing the fields below. Count: 21 fields. The implementation plan does not print a separate field-by-field template, so this template preserves the repository's already-stated 21-field governance vocabulary; see the ambiguity note in the verification summary.
+**PROPOSAL** — The governance plan requires a complete model card or equivalent. This local template lists 21 proposed fields pending the owner's decision to retain it.
 
 ## Required fields
 

@@ -69,5 +69,5 @@ Use exact command text and concise observed evidence. Mark `NOT RUN` for unavail
 
 ## 7. Completion gate
 
-Do not mark advisory production ready unless live/replay parity, schema/contract tests, calibration, agent schema tests, unsupported-language tests, security/dependency/infrastructure checks, performance, and rollback artifacts relevant to the implementation have been observed or explicitly listed as not run.
+Do not mark advisory production ready unless live/replay parity, schema/contract tests, calibration, agent schema tests, unsupported-language tests, security/dependency/infrastructure checks, performance, and rollback artifacts relevant to the implementation have been observed. A skipped mandatory test, or one marked NOT RUN, is BLOCK. Only non-mandatory tests may be listed as not run.
 

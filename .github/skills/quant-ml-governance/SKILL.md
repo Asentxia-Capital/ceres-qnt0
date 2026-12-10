@@ -9,7 +9,7 @@ Use this workflow for feature definitions, options analytics, model baselines, t
 
 ## 1. Inspect and frame
 
-1. Read [docs/data.md](../../../docs/data.md), feature principles in `5.1`-`5.6`, model rules in `6.1`-`6.2`, and MLOps rules in `8.2`-`8.3`.
+1. Read [docs/data.md](../../../docs/data.md), feature principles in `5.1`-`5.9`, research and promotion rules in `6.1`-`6.2`, and MLOps rules in `8.2`-`8.3`.
 2. Inspect existing feature and model manifests, model registries, fixtures, and test runners.
 3. Define the research question, target, label availability time, intended use, baseline, metrics, and candidate scope.
 4. Halt if the repository has no implementation or if promotion would precede replay, deterministic feature, calibration, or shadow gates.

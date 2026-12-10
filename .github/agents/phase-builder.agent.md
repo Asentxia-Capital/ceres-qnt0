@@ -11,10 +11,10 @@ Implement only the smallest complete change aligned with the repository plan and
 ## Mandatory execution loop
 
 1. Inspect workspace manifests, repository status, existing implementation, tests, configuration, and directly related documentation.
-   - For contracts/adapters/replay, read [docs/data.md](../../docs/data.md) and plan sections `4.3`-`4.7`.
-   - For features/options/models, read plan sections `5` and `6`.
+   - For contracts/adapters/replay, read [docs/data.md](../../docs/data.md) and plan sections `4.3`-`4.8`.
+   - For features/options/models, read plan sections `5.1`-`5.9` and `6.1`-`6.2`.
    - For Evidence Graph or agents, read plan section `7`.
-   - For validation/shadow/production work, read plan sections `8`, `11`, and `12`.
+   - For validation/shadow/production work, read plan sections `8.3`, `11.1`, and `12` including the phase gates.
 
 2. Confirm the task belongs to the active phase and build step.
    - Halt and report the mismatch if work bypasses licensed data, replay, deterministic features, evidence, the Final Verifier, shadow, or acceptance gates.

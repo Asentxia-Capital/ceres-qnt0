@@ -1,6 +1,6 @@
 # 19 Fault-Injection Scenarios
 
-These scenarios are transcribed from the implementation plan's Phase 5 fault-injection section.
+Use the [validate-and-fault-test skill](./SKILL.md) and the implementation plan's [section 8.3 CI/CD quality gates](../../../docs/end-to-end-implementation-plan.md#83-cicd-quality-gates) when executing or assessing these scenarios.
 
 | # | Scenario | Required behavior |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ These scenarios are transcribed from the implementation plan's Phase 5 fault-inj
 | 9 | Stale model | Model is stale; novelty/degradation policy blocks or lowers affected output |
 | 10 | Model timeout | Model unavailable -> baseline fallback or abstention as policy defines |
 | 11 | Agent timeout | Agent unavailable -> deterministic explanation; bounded retry/timeout |
-| 12 | Malformed LLM output | Risk Guardian rejects output; no free-form bypass; fail closed |
+| 12 | Malformed LLM output | Final Verifier rejects output; no free-form bypass; fail closed |
 | 13 | Evidence-graph outage | Deterministic fallback or abstention; no unsupported claims |
 | 14 | SQLite/DuckDB failover or restart | Transaction/outbox recovery is durable; no lost correlation or source lineage |
 | 15 | SQLite/DuckDB cache or buffer failure | System recomputes or abstains; no stale snapshot presented as current |

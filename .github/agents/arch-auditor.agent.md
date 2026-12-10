@@ -17,9 +17,13 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 - Allow simulated orders only in the isolated offline research simulator.
 - Verify descriptive or research framing is preserved and the human retains the trading decision.
 - LLM text may explain validated facts but cannot create or change numbers.
+- Reject hard-coded account size or loss limits, including the prohibited example account figure and percentage; all such values are owner-configured.
+- Verify cash-account facts are respected: no spreads, no rolling an option in one step, T+1 settlement, and account-level single-leg permissions remain verified before sizing.
+- Verify market hours appear only in the versioned, effective-dated calendar configuration, not as code constants.
+- Verify the risk `PolicyDecision` is logged separately from the publication decision.
 
 ### 2. Canonical schemas and anti-aliasing
-- Verify `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult` remain versioned canonical contracts.
+- Verify `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, `AnalysisResult`, and `TradeSuggestion` remain versioned canonical contracts.
 - Verify no alias names replace them, including unapproved equivalents such as `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
 - Verify producer/consumer impact, backward/forward compatibility, schema tests, fixtures, replay impact, migration implications, and documentation updates for contract changes.
 - Verify source/canonical symbols, UTC timestamps, sequence/watermark, schema/feature/model versions, quality, entitlement, correlation, evidence, uncertainty, invalidation, and missing-data fields remain explicit.
@@ -38,6 +42,7 @@ Perform a read-only audit. Do not edit files or create application scaffolding. 
 
 ### 5. Phase gates and build order
 - Enforce the 12-step order: contracts/authority, licensed data/storage, Sentinel, replay, features/AMSE/quant, scanner/Guardian/baseline verifier, dashboard, models/offline simulator, evidence graph, specialist reasoning/extended verifier, shadow, advisory production.
+- Verify no Phase 0 exists and the 12 build steps are mapped only to Phases 1-5.
 - Flag work before the required replay and deterministic-feature gates.
 - Flag shadow-only, execution-adjacent, or production claims before acceptance gates, security/model-risk review, shadow testing, and an explicit no-conclusion state are complete.
 

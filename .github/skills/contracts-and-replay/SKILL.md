@@ -9,14 +9,14 @@ Use this workflow for provider adapters, canonical schemas, data quality, snapsh
 
 ## 1. Inspect before implementation
 
-1. Read [docs/data.md](../../../docs/data.md) and Phase 1 in [end-to-end-implementation-plan.md](../../../docs/end-to-end-implementation-plan.md).
+1. Read [docs/data.md](../../../docs/data.md) and plan sections `4.3`-`4.7` in [end-to-end-implementation-plan.md](../../../docs/end-to-end-implementation-plan.md).
 2. Inspect existing manifests, contracts, fixtures, adapters, storage, and replay code.
 3. Confirm licensing and entitlement policy are known before adding provider data or retention.
 4. Stop if the repository has no implementation but the task asks for application scaffolding; add only a dependency-first contract or explicitly requested milestone.
 
 ## 2. Design canonical contracts
 
-1. Reuse or version `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, and `AnalysisResult`.
+1. Reuse or version `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, `AnalysisResult`, and `TradeSuggestion`.
 2. Do not introduce aliases such as `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
 3. Keep provider payload extensions outside canonical fields unless an approved mapping strategy exists.
 4. Preserve event identity, source/canonical symbols, UTC event/provider/received times, sequence numbers, schema versions, quality flags, entitlement policy, and correlation ID.
@@ -24,7 +24,7 @@ Use this workflow for provider adapters, canonical schemas, data quality, snapsh
 6. Preserve `event_type`, `available_time_utc`, and source timestamp mappings.
 7. Use `informational-only` or `suggestion-owner-manual`; add `suggestion` to EvidenceClaim.claim_type.
 8. A live `TradeSuggestion` carries evidence IDs, expiry, invalidation, bounded maximum loss, policy decision, snapshot, model IDs, code version, and owner-config version.
-6. Record compatibility impact, required/optional/renamed/removed fields, affected producers and consumers, migrations, tests, fixtures, and replay implications.
+9. Record compatibility impact, required/optional/renamed/removed fields, affected producers and consumers, migrations, tests, fixtures, and replay implications.
 
 ## 3. Isolate provider adapters
 
@@ -70,6 +70,6 @@ Proceed only after:
 - every snapshot references source watermarks;
 - every required timestamp mapping is documented;
 - suggestion and policy schemas reject unknown/unbounded loss;
-- no broker integration exists;
+- no order, cancel, modify, or paper-routing path and no order-capable credential exists; any read-only sync passes the negative-capability test;
 - licensing review is approved.
 
