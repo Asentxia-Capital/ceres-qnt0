@@ -53,7 +53,7 @@
 | --- | --- |
 | Databento OPRA | ts_event is consolidator block time; ts_recv is NY4 capture; ts_in_delta is zero or unused |
 | OPRA definition expiration | date-only, normalized at UTC midnight; settlement timing follows Cboe rules |
-| Pre-2023-03-28 Databento | subsampled; reject ts_recv equal-event tick/delay tests and require F_BAD_TS_RECV visibility |
+| Pre-2023-03-28 Databento | subsampled; ts_recv equals event time, so do not use it for tick or delay tests; require F_BAD_TS_RECV visibility |
 | FRED/ALFRED | dates only; default research availability is 08:00 ET next business day, pending exact calendars |
 
 **PROPOSAL** — These mappings become active only after source-specific parsing and golden fixtures pass. Sources to verify: [Databento OPRA dataset docs](https://databento.com/docs/venues-and-datasets/opra-pillar), [FRED release documentation](https://fred.stlouisfed.org/docs/api/fred/releases.html), and [Cboe SPX specifications](https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications).
