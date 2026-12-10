@@ -328,6 +328,8 @@ The baseline is deterministic rules plus logistic regression, change-point detec
 
 ## 6. Transparent models and evaluation
 
+**TODO: verify** — The owner decision whether to keep the 21-field model card is open.
+
 Model work starts after deterministic replay and feature foundations are complete.
 
 1. Baselines: deterministic scoring and logistic/linear regression.
