@@ -8,6 +8,9 @@ version = "0.1.0"
 description = "Pydantic v2 contracts, authority boundary, and instrument registry for CERES"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "apsw>=3.51.3.0,<4",
+  "duckdb>=1.2,<2",
+  "pyarrow>=23,<24",
   "pydantic>=2.10,<3",
   "pyyaml>=6,<7",
   "tzdata>=2025.2",
@@ -49,6 +52,11 @@ markers = [
   "P1-CALENDAR-05: revision propagation and invalidation",
   "P1-CALENDAR-06: no hard-coded market-hours value in src",
   "P1-ADAPTER: pure-data synthetic provider adapter boundary",
+  "P1-STORAGE-01: entitlement-gated Bronze Silver Gold segments",
+  "P1-STORAGE-02: SQLite WAL ledger and transactional outbox",
+  "P1-STORAGE-03: backup integrity and restore round trip",
+  "P1-STORAGE-04: atomic Parquet manifest and crash recovery",
+  "P1-STORAGE-05: DuckDB Arrow synthetic historical read path",
 ]
 
 [tool.ruff]

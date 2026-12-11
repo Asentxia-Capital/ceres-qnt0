@@ -54,7 +54,8 @@ real-time/delayed status, tier, limits, and live/history schema consistency.
 Explicit `unknown` rights are fail-closed. The IBKR row records owner approval
 of the target source while keeping live storage and display unauthorized. Raw
 OPRA redistribution is rejected by schema. WP-4's synthetic adapter enforces
-the storage decision; WP-6 will enforce display and replay admission.
+the write-side storage decision; WP-6 now enforces storage, display, and
+strict-replay admission at the corresponding boundaries.
 
 **PROPOSAL** — `config/timestamp-contracts.yaml` records source/record-specific
 mappings to `event_time_utc`, `provider_time_utc`, `received_time_utc`, and
@@ -95,6 +96,57 @@ a provider sequence number, while the canonical `MarketEvent` currently
 requires `event_time_utc` and `sequence_number`. Resolving that live boundary
 without inventing source facts is deferred; the synthetic fixture fills both
 fields only with explicitly fictional values.
+
+## Storage and recovery
+
+- **Owner-confirmed (Dec 11, 2026)** — System42 runs Python 3.12.9 with
+  CPython-bundled SQLite 3.47.1, which is affected by the SQLite WAL-reset bug.
+  CERES therefore brings APSW with its own SQLite amalgamation rather than
+  using CPython's DLL.
+- **PROPOSAL** — WP-6 locks APSW 3.54.1.0 and its SQLite 3.54.1 build.
+  `require_safe_sqlite()` reads the APSW SQLite version, verifies the bundled
+  amalgamation flag, and raises a real `SQLiteGuardError` unless the build is at
+  least 3.51.3, or a documented 3.50.7+/3.44.6+ backport. A caller must pass the
+  explicit owner-override option for an unsafe or non-amalgamated build, and
+  that decision is logged as a warning.
+- **PROPOSAL** — Bronze, Silver, and Gold are separate immutable Parquet
+  layouts under a versioned transactional manifest. Each record explicitly
+  declares a `raw-*`, `normalized`, or `derived` classification and the layer
+  enforces the matching class. Bronze additionally requires provider-payload
+  storage permission. Silver records carry a revision and are indexed by
+  record ID/revision so duplicates fail instead of silently changing a prior
+  observation. Gold is derived state, not a substitute for raw/normalized
+  capture and not a persisted UI frame.
+- **PROPOSAL** — An APSW-backed single-writer database uses WAL and
+  `synchronous=FULL` for manual fills, positions, journal entries, scheduler
+  state, audit records, and a transactional outbox. A ledger row and outbox
+  message commit atomically; manual-fill acknowledgement is returned only
+  after that commit and carries a separately sampled, validated commit-boundary
+  time rather than the caller's record creation time. Schema upgrades are
+  versioned with `PRAGMA user_version`; the original segment record index is
+  transactionally rebuilt with a layer-scoped primary key.
+- **PROPOSAL** — Outbox processing is at-least-once. Consumers deduplicate by
+  `(message_id, consumer_id)` after commit; CERES never claims exactly-once
+  delivery. Durable SQLite backups use the SQLite backup API and are accepted
+  only after `PRAGMA integrity_check`.
+- **PROPOSAL** — Parquet segments are written through an exclusively created
+  temp descriptor, flushed/fsynced, checksummed, published with a no-clobber
+  hard link, temp-unlinked, and directory-synced before registration. Rollback
+  removes only the inode owned by the publication attempt.
+  Recovery validates row counts, identity, exact in-segment sequence
+  continuity, time bounds, and the record/revision index; it quarantines temp,
+  unlisted, checksum-mismatched, or malformed files and reports missing
+  segments plus sequence/time ranges.
+- **PROPOSAL** — DuckDB historical reads use only checksum-verified
+  manifest-listed local files, require current storage and display
+  entitlement, and require a strict timestamp contract for replay purpose.
+  Files are read and checksummed once as bytes, parsed through in-memory
+  PyArrow, and registered as an in-memory Arrow table before DuckDB queries;
+  storage path glob expansion is therefore not used. Every decoded row is
+  revalidated against its manifest, entitlement policy, layer, source, record
+  type, and classification before registration. Silver readers may opt into
+  latest-revision-only selection. DuckDB's `memory_limit` configures its
+  buffer manager only; it is not a process-wide memory cap.
 
 ## Deterministic outputs
 

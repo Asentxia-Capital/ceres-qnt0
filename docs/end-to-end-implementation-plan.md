@@ -284,24 +284,66 @@ adapter exposes no transport, network, credential, or broker-write surface.
 - Silver: normalized, revision-aware, duplicate-aware.
 - Gold: features, chain summaries, zones, and state.
 
-Use SQLite with WAL, one writer, and `synchronous=FULL` for fill and journal ledgers. Use Parquet plus DuckDB for history and Arrow between components.
+**PROPOSAL** — Bronze, Silver, and Gold use separate immutable Parquet roots.
+Every write is checked by the source `allows_storage()` decision at the
+effective UTC time. Record classification is explicit: Bronze is raw, Silver
+is normalized, and Gold is derived. Bronze additionally requires an allowed
+provider-payload right and a raw entitlement classification. Silver records
+carry record ID/revision in a transactional index, allowing later revisions
+while rejecting an exact duplicate. Gold stores derived state separately from
+capture; disposable UI frames are not durability records.
+
+**Owner-confirmed (Dec 11, 2026)** — System42 uses Python 3.12.9 with
+CPython-bundled SQLite 3.47.1, so CERES must not depend on that vulnerable DLL
+for WAL durability. WP-6 bundles APSW, including its own fixed SQLite
+amalgamation, rather than using the standard-library `sqlite3` module.
+
+Use the bundled APSW SQLite with WAL, one writer, and `synchronous=FULL` for
+manual-fill, position, journal, scheduler/job-state, and audit ledgers. Use
+Parquet plus DuckDB for local history and Arrow between components.
 
 **VERIFIED** — SQLite WAL documentation confirms a reset bug affecting versions 3.7.0 through 3.51.2 when two or more connections write concurrently; SQLite 3.51.3 is fixed, with backports 3.50.7 and 3.44.6. Source: [SQLite WAL documentation, section 11](https://sqlite.org/wal.html#the_wal_reset_bug), accessed Dec 10, 2026.
 
-**PROPOSAL** — Startup must raise an exception (never `assert`) unless `sqlite3.sqlite_version_info` is at least 3.51.3, or 3.50.x with x >= 7, or 3.44.x with x >= 6. A logged owner override is allowed for distro backports, but the owner accepts the risk. Document how to obtain patched SQLite on Windows before making this check fatal.
+**PROPOSAL** — Startup calls the bundled `apsw.sqlitelibversion()`, checks
+`apsw.using_amalgamation`, and raises `SQLiteGuardError` (never `assert`)
+unless SQLite is at least 3.51.3, or a 3.50.7+/3.44.6+ backport. The owner must
+explicitly pass the logged override for an unsafe or non-amalgamated build. CI
+runs the same guard on Ubuntu and Windows.
 
-**TODO: verify** — CPython Windows build scripts are reported to pin SQLite 3.49.1 for Python 3.12.x, 3.50.4 for Python 3.13.x and 3.14.x, and 3.53.4 for Python 3.15.x. This is build-script evidence, not proof of shipped python.org installer versions. Confirm installer versions and Windows deployment route. [CPython Windows build scripts](https://github.com/python/cpython/tree/main/PCbuild).
+**PROPOSAL** — WP-6 locks APSW 3.54.1.0 and uses SQLite 3.54.1 from its
+prebuilt wheel. CPython's SQLite version remains outside the storage path.
 
-**TODO: verify** — DuckDB's `memory_limit` is reported to apply only to its buffer manager, not as a process-wide memory cap. Confirm against [DuckDB memory management](https://duckdb.org/docs/stable/configuration/pragmas#memory_limit) before sizing worker limits.
+**PROPOSAL** — DuckDB's `memory_limit` configures only its buffer manager, not
+the Python or DuckDB process as a whole. CERES does not present this setting as
+a process-wide cap.
 
 Durability is at-least-once, never claimed exactly-once:
 
 - Commit ledger state and transactional outbox atomically.
-- Acknowledge a manual fill only after the durable commit.
-- Deduplicate redelivery.
-- Write Parquet segments to temp files, checksum and flush, rename, then update a transactional manifest.
-- Recover orphan segments and missing ranges.
-- Back up with the SQLite backup API and test restores regularly.
+- Acknowledge a manual fill only after the durable commit, with a separately
+  sampled commit-boundary timestamp.
+- Deduplicate consumer redelivery; at-least-once does not imply exactly-once.
+- Write Parquet segments through an exclusively created temp descriptor,
+  flush/fsync and checksum, publish with an atomic no-clobber hard link, remove
+  the temp link, directory-sync the completed name, then register the manifest
+  and record/revision index in one APSW transaction. Rollback removes only the
+  inode owned by that publication attempt.
+- Reject source records that are not unique and contiguous within a segment.
+- Read historical Parquet only through checksum-verified manifest entries after
+  reading each exact file into memory, hashing those bytes, and parsing the
+  same buffer through PyArrow; never pass storage paths through DuckDB glob
+  expansion. Require current storage/display entitlement and, for replay,
+  strict timestamp admission. Silver consumers may explicitly request
+  latest-revision-only rows.
+- Recover and quarantine orphan temp, unlisted, and checksum-mismatched
+  segments; validate rows and record/revision indexes, and report malformed
+  rows, internal gaps, missing files, and cross-segment sequence/time ranges.
+- Back up with the SQLite backup API, run `PRAGMA integrity_check`, and test
+  restore round trips regularly. Restores refuse an existing database or
+  sidecars unless replacement is explicit. The restore writer lock is acquired
+  before a second destination check. Replacement preserves the old database
+  and sidecars until the new main file and directory sync are durable, and
+  rolls them back on any pre-commit failure.
 
 ### 4.6 Data-quality and Sentinel service
 

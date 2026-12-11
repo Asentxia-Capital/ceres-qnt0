@@ -884,6 +884,116 @@
       "title": "InvalidationRule",
       "type": "object"
     },
+    "LedgerCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "acknowledged": {
+          "const": true,
+          "default": true,
+          "title": "Acknowledged",
+          "type": "boolean"
+        },
+        "committed_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Committed Time Utc",
+          "type": "integer"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "ledger_kind": {
+          "enum": [
+            "manual-fill",
+            "position",
+            "journal",
+            "scheduler-job",
+            "audit"
+          ],
+          "title": "Ledger Kind",
+          "type": "string"
+        },
+        "outbox_message_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Outbox Message Id",
+          "type": "string"
+        },
+        "record_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "record_id",
+        "ledger_kind",
+        "outbox_message_id",
+        "correlation_id",
+        "committed_time_utc"
+      ],
+      "title": "LedgerCommit",
+      "type": "object"
+    },
+    "LedgerRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "ledger_kind": {
+          "enum": [
+            "manual-fill",
+            "position",
+            "journal",
+            "scheduler-job",
+            "audit"
+          ],
+          "title": "Ledger Kind",
+          "type": "string"
+        },
+        "payload_json": {
+          "minLength": 2,
+          "title": "Payload Json",
+          "type": "string"
+        },
+        "record_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "ledger_kind",
+        "record_id",
+        "correlation_id",
+        "created_time_utc",
+        "payload_json"
+      ],
+      "title": "LedgerRecord",
+      "type": "object"
+    },
     "MarketEvent": {
       "additionalProperties": false,
       "properties": {
@@ -1176,6 +1286,109 @@
         "currency"
       ],
       "title": "MoneyValue",
+      "type": "object"
+    },
+    "OutboxDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "consumer_id": {
+          "minLength": 1,
+          "title": "Consumer Id",
+          "type": "string"
+        },
+        "delivered_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Delivered Time Utc",
+          "type": "integer"
+        },
+        "duplicate": {
+          "title": "Duplicate",
+          "type": "boolean"
+        },
+        "message_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "message_id",
+        "consumer_id",
+        "delivered_time_utc",
+        "duplicate"
+      ],
+      "title": "OutboxDelivery",
+      "type": "object"
+    },
+    "OutboxMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "delivery_attempts": {
+          "minimum": 0,
+          "title": "Delivery Attempts",
+          "type": "integer"
+        },
+        "ledger_kind": {
+          "enum": [
+            "manual-fill",
+            "position",
+            "journal",
+            "scheduler-job",
+            "audit"
+          ],
+          "title": "Ledger Kind",
+          "type": "string"
+        },
+        "message_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "payload_json": {
+          "minLength": 2,
+          "title": "Payload Json",
+          "type": "string"
+        },
+        "record_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "message_id",
+        "ledger_kind",
+        "record_id",
+        "correlation_id",
+        "payload_json",
+        "created_time_utc",
+        "delivery_attempts"
+      ],
+      "title": "OutboxMessage",
       "type": "object"
     },
     "PolicyDecision": {
@@ -1725,6 +1938,98 @@
       "title": "ProviderTimestampContract",
       "type": "object"
     },
+    "RecoveryIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "minLength": 1,
+          "title": "Detail",
+          "type": "string"
+        },
+        "issue_kind": {
+          "enum": [
+            "orphan-temp",
+            "unlisted-segment",
+            "checksum-mismatch",
+            "missing-segment",
+            "missing-sequence-range",
+            "overlapping-sequence-range",
+            "missing-time-range",
+            "internal-sequence-gap",
+            "segment-row-mismatch",
+            "segment-revision-mismatch"
+          ],
+          "title": "Issue Kind",
+          "type": "string"
+        },
+        "quarantined_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quarantined Path"
+        },
+        "relative_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relative Path"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "issue_kind",
+        "detail"
+      ],
+      "title": "RecoveryIssue",
+      "type": "object"
+    },
+    "RecoveryReport": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/RecoveryIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "recovered_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Recovered Time Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "recovered_time_utc",
+        "issues"
+      ],
+      "title": "RecoveryReport",
+      "type": "object"
+    },
     "ReplayManifest": {
       "additionalProperties": false,
       "properties": {
@@ -1863,6 +2168,165 @@
       "title": "Scenario",
       "type": "object"
     },
+    "SegmentManifestEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "authorization_time_utc": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authorization Time Utc"
+        },
+        "available_time_end_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Available Time End Utc",
+          "type": "integer"
+        },
+        "available_time_start_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Available Time Start Utc",
+          "type": "integer"
+        },
+        "byte_size": {
+          "exclusiveMinimum": 0,
+          "title": "Byte Size",
+          "type": "integer"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "entitlement_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entitlement Fingerprint"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "entitlement_snapshot_json": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entitlement Snapshot Json"
+        },
+        "event_time_end_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Event Time End Utc",
+          "type": "integer"
+        },
+        "event_time_start_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Event Time Start Utc",
+          "type": "integer"
+        },
+        "record_type": {
+          "minLength": 1,
+          "title": "Record Type",
+          "type": "string"
+        },
+        "relative_path": {
+          "pattern": "^(?:(bronze|silver|gold)/[a-z0-9]+(?:-[a-z0-9]+)*/[0-9a-f]{64}\\.parquet)(?![\\s\\S])",
+          "title": "Relative Path",
+          "type": "string"
+        },
+        "row_count": {
+          "exclusiveMinimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "segment_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Segment Id",
+          "type": "string"
+        },
+        "sequence_end": {
+          "minimum": 0,
+          "title": "Sequence End",
+          "type": "integer"
+        },
+        "sequence_start": {
+          "minimum": 0,
+          "title": "Sequence Start",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "storage_layer": {
+          "enum": [
+            "bronze",
+            "silver",
+            "gold"
+          ],
+          "title": "Storage Layer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "segment_id",
+        "storage_layer",
+        "relative_path",
+        "source",
+        "record_type",
+        "entitlement_policy",
+        "sequence_start",
+        "sequence_end",
+        "event_time_start_utc",
+        "event_time_end_utc",
+        "available_time_start_utc",
+        "available_time_end_utc",
+        "row_count",
+        "byte_size",
+        "sha256",
+        "created_time_utc"
+      ],
+      "title": "SegmentManifestEntry",
+      "type": "object"
+    },
     "SourceCapabilityMatrix": {
       "additionalProperties": false,
       "properties": {
@@ -1934,6 +2398,142 @@
         "expires_at_utc"
       ],
       "title": "SourceCapabilityRow",
+      "type": "object"
+    },
+    "StorageRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "available_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Available Time Utc",
+          "type": "integer"
+        },
+        "canonical_symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Canonical Symbol"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "data_classification": {
+          "enum": [
+            "raw-provider",
+            "raw-opra",
+            "normalized",
+            "derived"
+          ],
+          "title": "Data Classification",
+          "type": "string"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "event_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Event Time Utc",
+          "type": "integer"
+        },
+        "payload_json": {
+          "minLength": 2,
+          "title": "Payload Json",
+          "type": "string"
+        },
+        "provider_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Provider Time Utc",
+          "type": "integer"
+        },
+        "received_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Received Time Utc",
+          "type": "integer"
+        },
+        "record_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "record_type": {
+          "minLength": 1,
+          "title": "Record Type",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sequence_number": {
+          "minimum": 0,
+          "title": "Sequence Number",
+          "type": "integer"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "source_symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Symbol"
+        },
+        "storage_layer": {
+          "enum": [
+            "bronze",
+            "silver",
+            "gold"
+          ],
+          "title": "Storage Layer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "storage_layer",
+        "data_classification",
+        "source",
+        "record_type",
+        "record_id",
+        "correlation_id",
+        "sequence_number",
+        "revision",
+        "event_time_utc",
+        "provider_time_utc",
+        "received_time_utc",
+        "available_time_utc",
+        "entitlement_policy",
+        "payload_json"
+      ],
+      "title": "StorageRecord",
       "type": "object"
     },
     "StructureState": {
@@ -2461,5 +3061,5 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CERES contracts, provider governance, and adapter boundary"
+  "title": "CERES contracts, governance, adapter, and storage records"
 }

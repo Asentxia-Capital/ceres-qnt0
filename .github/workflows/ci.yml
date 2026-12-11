@@ -48,9 +48,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: SQLite guard (Windows, report-only)
-        if: runner.os == 'Windows'
-        continue-on-error: true
+      - name: Bundled SQLite guard
         run: uv run python -m ceres_contracts.sqlite_guard
 
       - name: Ruff (lint)

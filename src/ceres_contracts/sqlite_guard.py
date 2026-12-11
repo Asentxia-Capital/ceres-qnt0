@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-import sqlite3
 from collections.abc import Sequence
+
+import apsw
 
 LOGGER = logging.getLogger(__name__)
 
@@ -29,11 +30,23 @@ def require_safe_sqlite(
     version: Sequence[int] | None = None,
     *,
     owner_override: bool = False,
+    using_amalgamation: bool | None = None,
 ) -> tuple[int, int, int]:
     """Require a safe SQLite build unless an owner explicitly overrides."""
-    current = tuple(sqlite3.sqlite_version_info if version is None else version)
+    current = (
+        tuple(int(part) for part in apsw.sqlitelibversion().split("."))
+        if version is None
+        else tuple(version)
+    )
     if len(current) != 3:
         raise SQLiteGuardError("SQLite version must contain major, minor, and patch")
+    bundled = (
+        apsw.using_amalgamation if using_amalgamation is None else (using_amalgamation)
+    )
+    if not isinstance(bundled, bool):
+        raise SQLiteGuardError("APSW amalgamation status must be boolean")
+    if not bundled and not owner_override:
+        raise SQLiteGuardError("CERES requires APSW's bundled SQLite amalgamation")
     if not is_safe_sqlite_version(current):
         if not owner_override:
             raise SQLiteGuardError(
@@ -43,6 +56,8 @@ def require_safe_sqlite(
             "Owner override accepted for unsafe SQLite version %s",
             ".".join(str(part) for part in current),
         )
+    if not bundled:
+        LOGGER.warning("Owner override accepted for non-amalgamated APSW SQLite")
     return current[0], current[1], current[2]
 
 
@@ -52,7 +67,7 @@ def _main() -> int:
     except SQLiteGuardError as error:
         print(error)
         return 1
-    print(f"SQLite guard passed: {sqlite3.sqlite_version}")
+    print(f"Bundled APSW SQLite guard passed: {apsw.sqlitelibversion()}")
     return 0
 
 
