@@ -27,12 +27,20 @@ P1_AUTH_03 = pytest.mark.__getattr__("P1-AUTH-03")
 P1_SQLITE = pytest.mark.__getattr__("P1-SQLITE")
 
 SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "ceres_contracts"
+SENTINEL_SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "ceres_sentinel"
 FORBIDDEN_CAPABILITY_TOKENS = (
     "transmit",
     "stage",
     "place_order",
     "submit_order",
     "cancel_order",
+    "modify_order",
+    "exercise",
+    "route_order",
+    "paper_brokerage",
+    "paper_order",
+    "broker_write_endpoint",
+    "broker_write_call",
 )
 FORBIDDEN_BROKER_MODULES = (
     "alpaca",
@@ -148,6 +156,7 @@ def test_explicit_read_only_and_system_lists_are_configured() -> None:
 @P1_AUTH_01
 def test_negative_capability_scan() -> None:
     scan_source_tree(SOURCE_DIR)
+    scan_source_tree(SENTINEL_SOURCE_DIR)
 
 
 def scan_source_tree(source_dir: Path) -> None:
@@ -198,6 +207,11 @@ def scan_source_tree(source_dir: Path) -> None:
         "placeOrder",
         "submitOrder",
         "cancelOrder",
+        "modifyOrder",
+        "exerciseOption",
+        "routeOrder",
+        "paperBrokerage",
+        "brokerWriteEndpoint",
         "adapters/ibkr_client.py",
         "empty_broker_directory",
         "import ib_async",
@@ -224,6 +238,11 @@ def test_negative_capability_scan_probes_fail(
             "placeOrder": "def placeOrder(): pass",
             "submitOrder": "def submitOrder(): pass",
             "cancelOrder": "def cancelOrder(): pass",
+            "modifyOrder": "def modifyOrder(): pass",
+            "exerciseOption": "def exerciseOption(): pass",
+            "routeOrder": "def routeOrder(): pass",
+            "paperBrokerage": "PAPER_BROKERAGE = True",
+            "brokerWriteEndpoint": "def brokerWriteEndpoint(): pass",
             "import ib_async": "import ib_async",
             "from ibapi.client import EClient": ("from ibapi.client import EClient"),
         }

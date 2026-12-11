@@ -163,6 +163,23 @@ fields only with explicitly fictional values.
 
 **PROPOSAL** — Keep `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, `AnalysisResult`, and `TradeSuggestion` as the six versioned canonical contracts. Add subordinate versioned records for `InstrumentDefinition`, `Bar`, `Zone`, `StructureState`, `FlowState`, `Scenario`, `PositionObservation`, `ChartDelta`, `PolicyDecision`, `AuditRecord`, and `ReplayManifest`.
 
+**PROPOSAL** — WP-7 adds versioned `SentinelReason`,
+`DependencyRequirement`, `SentinelThresholds`, `SentinelConfiguration`,
+`FeedObservation`, `ReferenceQuote`, `FeedDependencySignal`,
+`EntitlementDependencySignal`, `SessionDependencySignal`,
+`StorageDependencySignal`, `RecoveryEvidence`, `DependencyHealth`,
+`SentinelTransition`, `SuppressionDecision`, `SentinelGate`,
+`SentinelEvaluationRequest`, and `SentinelEvaluation` wire records. They are
+additive subordinate records and do not rename canonical contracts. `1.0.0`
+producers can adopt them without rewriting existing canonical payloads;
+consumers that predate these additive schemas abstain rather than interpret
+unknown Sentinel behavior, while strict consumers reject unknown fields.
+Synthetic round-trip, JSON Schema, state-transition, and fault fixtures are
+required before replay or advisory consumers trust them. Replay/recovery
+manifests must preserve the Sentinel evaluation/correlation IDs, source
+watermarks, registry revisions, and recovery evidence; no elapsed-clock
+baseline may substitute for that lineage.
+
 **PROPOSAL** — Do not use alias schema names, including `MarketData`, `CurrentMarket`, `SnapshotData`, or `MarketContext`.
 
 ## Data quality
@@ -175,6 +192,24 @@ fields only with explicitly fictional values.
 - Unknown: Red.
 
 Recovery requires verified reconnect/backfill or a new baseline, reconciliation, and watermark match.
+
+**PROPOSAL** — WP-7's pure `ceres_sentinel` service evaluates heartbeat,
+bounded staleness, sequence/time continuity, duplicate and out-of-order
+events, invalid quotes, chain completeness, symbol mapping, source
+disagreement, clock drift, delay, corrections, effective-dated WP-5 session
+status/halt facts, WP-3 entitlement state, and WP-6 recovery/disk/queue
+health. Every dependency evaluation records UTC nanosecond source/evaluation
+times, watermarks, structured reason codes, evidence references, and an
+effective fail-closed action. The aggregate exposes Amber limitations and an
+exact Decimal certainty multiplier while Red/Unknown emits a suppression
+decision.
+
+**PROPOSAL** — Recovery cannot be inferred from elapsed time. A
+Red/Unknown-to-Green transition requires reconnect evidence, verified
+backfill or an explicit owner/system baseline, reconciliation, and an exact
+watermark match. Missing proof leaves the dependency Red. All WP-7 fixtures
+are synthetic; the service has no transport, network, credential, broker,
+ordering, or persistence path.
 
 ## Broker boundary
 

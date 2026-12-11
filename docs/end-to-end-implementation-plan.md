@@ -358,6 +358,29 @@ Checks include heartbeat, gaps, stale or invalid quotes, missing instruments, pa
 
 Recovery requires reconnect plus verified backfill or an explicit baseline, reconciliation, and watermark match. A timer is not proof of recovery.
 
+**PROPOSAL** — WP-7 implements this gate as the pure `ceres_sentinel`
+package. Strict contracts keep source and evaluation nanosecond UTC times,
+dependency identity, source watermarks, structured reason evidence,
+transitions, and suppression decisions. Thresholds have finite int64-safe
+upper bounds; exact Decimal values remain strings on the wire. Missing
+signals/configuration, unverified registry gaps, and unknown entitlement or
+storage state cannot silently authorize analysis.
+
+**PROPOSAL** — WP-7 consumes WP-3 `EntitlementRegistry`, WP-5
+`ceres_registry.Registry.session_at()`, and WP-6 `RecoveryReport` values
+through narrow translations. It does not copy provider rights, market hours,
+or storage recovery rules. The session translation therefore follows
+effective-dated registry revisions and treats `todo-verify` calendar facts
+as fail-closed Unknown. Storage translation combines WP-6 recovery,
+quarantine, and gap evidence with explicit disk/queue observations.
+
+**PROPOSAL** — A state moving from Red/Unknown to Green must carry reconnect
+evidence, a verified backfill or explicit owner/system baseline,
+reconciliation completion, and matching observed/expected/current
+watermarks. The gate stays Red while any proof is absent, even if the clock
+advances. Synthetic tests cover the negative timer-only case and every
+recovery proof independently.
+
 ### 4.7 Replay engine
 
 **PROPOSAL** — Replay is event-time ordered and prefix deterministic. It shares live feature code and never grants future visibility.

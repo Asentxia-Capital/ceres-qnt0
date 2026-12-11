@@ -24,7 +24,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ceres_contracts", "src/ceres_registry"]
+packages = ["src/ceres_contracts", "src/ceres_registry", "src/ceres_sentinel"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
@@ -57,6 +57,7 @@ markers = [
   "P1-STORAGE-03: backup integrity and restore round trip",
   "P1-STORAGE-04: atomic Parquet manifest and crash recovery",
   "P1-STORAGE-05: DuckDB Arrow synthetic historical read path",
+  "P1-SENTINEL: deterministic fail-closed dependency health and recovery",
 ]
 
 [tool.ruff]

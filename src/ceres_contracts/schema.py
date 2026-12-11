@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pydantic.json_schema import models_json_schema
 
+from ceres_sentinel.models import SENTINEL_MODELS
+
 from .contracts import MODEL_TYPES
 from .provider_boundary import PROVIDER_ADAPTER_MODELS
 from .provider_governance import PROVIDER_GOVERNANCE_MODELS
@@ -28,12 +30,15 @@ def render_schema() -> str:
                 + PROVIDER_GOVERNANCE_MODELS
                 + PROVIDER_ADAPTER_MODELS
                 + STORAGE_MODELS
+                + SENTINEL_MODELS
             )
         ],
         ref_template="#/$defs/{model}",
     )
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    schema["title"] = "CERES contracts, governance, adapter, and storage records"
+    schema["title"] = (
+        "CERES contracts, governance, adapter, storage, and Sentinel records"
+    )
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"
 
 
