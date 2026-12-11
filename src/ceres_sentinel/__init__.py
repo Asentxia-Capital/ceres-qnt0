@@ -20,7 +20,7 @@ from .models import (
     StorageDependencySignal,
     SuppressionDecision,
 )
-from .service import evaluate_sentinel
+from .service import compute_recovery_fingerprint, evaluate_sentinel
 
 __all__ = [
     "DependencyHealth",
@@ -41,6 +41,7 @@ __all__ = [
     "StorageDependencySignal",
     "SuppressionDecision",
     "entitlement_signal",
+    "compute_recovery_fingerprint",
     "evaluate_sentinel",
     "session_signal",
     "storage_signal",

@@ -460,6 +460,21 @@
           "title": "Certainty Multiplier",
           "type": "string"
         },
+        "code_version": {
+          "pattern": "^(?:[0-9a-f]{40})(?![\\s\\S])",
+          "title": "Code Version",
+          "type": "string"
+        },
+        "configuration_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Configuration Id",
+          "type": "string"
+        },
+        "continuity_token": {
+          "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
+          "title": "Continuity Token",
+          "type": "string"
+        },
         "dependency_fingerprint": {
           "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
           "title": "Dependency Fingerprint",
@@ -477,6 +492,11 @@
             "RED"
           ],
           "title": "Effective Status",
+          "type": "string"
+        },
+        "evaluation_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Evaluation Id",
           "type": "string"
         },
         "evaluation_time_utc": {
@@ -559,6 +579,9 @@
       },
       "required": [
         "schema_version",
+        "evaluation_id",
+        "configuration_id",
+        "code_version",
         "dependency_id",
         "kind",
         "source",
@@ -573,7 +596,8 @@
         "source_watermarks",
         "reason_codes",
         "limitations",
-        "evidence_refs"
+        "evidence_refs",
+        "continuity_token"
       ],
       "title": "DependencyHealth",
       "type": "object"
@@ -602,6 +626,11 @@
           ],
           "default": null,
           "title": "Canonical Symbol"
+        },
+        "complete_chain_required": {
+          "default": false,
+          "title": "Complete Chain Required",
+          "type": "boolean"
         },
         "data_classification": {
           "anyOf": [
@@ -647,6 +676,50 @@
           },
           "title": "Evidence Refs",
           "type": "array"
+        },
+        "expected_contract_symbols": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Expected Contract Symbols",
+          "type": "array"
+        },
+        "expected_source_symbols": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Expected Source Symbols",
+          "type": "array"
+        },
+        "expected_watermark": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Watermark"
+        },
+        "expected_watermark_source": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Watermark Source"
         },
         "kind": {
           "enum": [
@@ -1038,37 +1111,6 @@
           },
           "title": "Evidence Refs",
           "type": "array"
-        },
-        "expected_contract_symbols": {
-          "default": [],
-          "items": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "title": "Expected Contract Symbols",
-          "type": "array"
-        },
-        "expected_source_symbols": {
-          "default": [],
-          "items": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "title": "Expected Source Symbols",
-          "type": "array"
-        },
-        "expected_watermark": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Expected Watermark"
         },
         "last_heartbeat_time_utc": {
           "anyOf": [
@@ -2847,11 +2889,17 @@
           "minLength": 1,
           "title": "Source",
           "type": "string"
+        },
+        "source_symbol": {
+          "minLength": 1,
+          "title": "Source Symbol",
+          "type": "string"
         }
       },
       "required": [
         "schema_version",
         "source",
+        "source_symbol",
         "canonical_symbol",
         "event_time_utc",
         "mid_price"
@@ -3160,6 +3208,8 @@
       "additionalProperties": false,
       "properties": {
         "amber_certainty_multiplier": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
           "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
           "title": "Amber Certainty Multiplier",
           "type": "string"
@@ -3309,11 +3359,8 @@
         },
         "previous_health": {
           "default": [],
-          "items": {
-            "$ref": "#/$defs/DependencyHealth"
-          },
-          "title": "Previous Health",
-          "type": "array"
+          "description": "Untrusted prior-history wire input; malformed members, duplicates, and incompatible records are quarantined before strict DependencyHealth validation.",
+          "title": "Previous Health"
         },
         "recovery_evidence": {
           "default": [],
@@ -3503,6 +3550,7 @@
           "type": "integer"
         },
         "cross_source_disagreement_limit": {
+          "exclusiveMinimum": 0,
           "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
           "title": "Cross Source Disagreement Limit",
           "type": "string"
@@ -3549,7 +3597,7 @@
           "type": "string"
         },
         "sequence_gap_limit": {
-          "maximum": 1000000,
+          "maximum": 100,
           "minimum": 0,
           "title": "Sequence Gap Limit",
           "type": "integer"
@@ -3927,11 +3975,6 @@
           "title": "Evidence Refs",
           "type": "array"
         },
-        "expected_watermark": {
-          "minimum": 0,
-          "title": "Expected Watermark",
-          "type": "integer"
-        },
         "queue_depth": {
           "anyOf": [
             {
@@ -3990,8 +4033,7 @@
         "source_time_utc",
         "evaluation_time_utc",
         "recovery",
-        "source_watermark",
-        "expected_watermark"
+        "source_watermark"
       ],
       "title": "StorageDependencySignal",
       "type": "object"

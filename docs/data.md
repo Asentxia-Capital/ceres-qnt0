@@ -194,7 +194,7 @@ baseline may substitute for that lineage.
 Recovery requires verified reconnect/backfill or a new baseline, reconciliation, and watermark match.
 
 **PROPOSAL** — WP-7's pure `ceres_sentinel` service evaluates heartbeat,
-bounded staleness, sequence/time continuity, duplicate and out-of-order
+bounded per-symbol staleness from latest event time, sequence/time continuity, duplicate and out-of-order
 events, invalid quotes, chain completeness, symbol mapping, source
 disagreement, clock drift, delay, corrections, effective-dated WP-5 session
 status/halt facts, WP-3 entitlement state, and WP-6 recovery/disk/queue
@@ -210,6 +210,24 @@ backfill or an explicit owner/system baseline, reconciliation, and an exact
 watermark match. Missing proof leaves the dependency Red. All WP-7 fixtures
 are synthetic; the service has no transport, network, credential, broker,
 ordering, or persistence path.
+
+**PROPOSAL** — Required instruments, complete-chain contracts, and expected
+watermark identity/value are configuration on `DependencyRequirement`, and
+the evaluator revalidates wire input at entry. Previous health is used as
+continuity evidence only while its dependency identity and bounded age are
+valid and its deterministic continuity token matches; otherwise it requires
+cold-start recovery proofs. Expected watermarks are configuration only for
+provider-feed and storage dependencies. Recovery
+reconciliation and watermark fingerprints are bound to the current
+dependency fingerprint, and cold-start reconnect age is bounded.
+Raw-OPRA access requires verified entitlement, while a bounded 100-record
+Amber sequence-gap window prevents oversized gaps from being treated as
+degraded-only. Reference quote freshness and midpoint disagreement are
+evaluated per source symbol. Malformed prior-history members are quarantined
+individually, all duplicate dependency IDs are discarded, and AMBER history
+from another certainty configuration is unusable; accepted records remain
+strictly validated and any absent/invalid continuity state requires the full
+four-proof recovery path.
 
 ## Broker boundary
 

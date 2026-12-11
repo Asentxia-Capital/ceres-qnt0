@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import (
+    Field,
+    StringConstraints,
+    ValidationError,
+    WithJsonSchema,
+    model_validator,
+)
 
 from ceres_contracts.contracts import (
+    EXACT_DECIMAL_PATTERN,
     CeresBaseModel,
     CodeVersion,
     EntitlementPolicy,
@@ -15,6 +22,7 @@ from ceres_contracts.contracts import (
     NonNegativeInteger,
     VersionedIdentifier,
     absolute_end_json_schema,
+    parse_exact_decimal,
 )
 from ceres_contracts.provider_governance import EntitlementRegistry
 from ceres_contracts.storage_contracts import RecoveryReport, Sha256Checksum
@@ -24,7 +32,7 @@ MAX_QUOTE_STALENESS_NS = 300_000_000_000
 MAX_CLOCK_DRIFT_NS = 600_000_000_000
 MAX_FEED_DELAY_NS = 86_400_000_000_000
 MAX_EVENT_TIME_GAP_NS = 86_400_000_000_000
-MAX_SEQUENCE_GAP = 1_000_000
+MAX_SEQUENCE_GAP = 100
 MAX_QUEUE_DEPTH = 10_000_000
 
 NonEmpty = Annotated[
@@ -48,6 +56,29 @@ DataClassification = Literal[
     "normalized",
     "derived",
     "reference",
+]
+PositiveExactDecimal = Annotated[
+    ExactDecimal,
+    Field(gt=0),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": EXACT_DECIMAL_PATTERN.pattern,
+            "exclusiveMinimum": 0,
+        }
+    ),
+]
+OpenUnitExactDecimal = Annotated[
+    ExactDecimal,
+    Field(gt=0, lt=1),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": EXACT_DECIMAL_PATTERN.pattern,
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 1,
+        }
+    ),
 ]
 
 
@@ -75,6 +106,11 @@ class DependencyRequirement(CeresBaseModel):
     data_classification: DataClassification | None = None
     required_right: Literal["storage", "display"] | None = None
     allowed_open_sessions: tuple[NonEmpty, ...] = ()
+    expected_source_symbols: tuple[NonEmpty, ...] = ()
+    expected_contract_symbols: tuple[NonEmpty, ...] = ()
+    complete_chain_required: bool = Field(default=False, strict=True)
+    expected_watermark_source: NonEmpty | None = None
+    expected_watermark: NonNegativeInteger | None = None
     evidence_refs: tuple[NonEmpty, ...]
 
     @model_validator(mode="after")
@@ -90,6 +126,25 @@ class DependencyRequirement(CeresBaseModel):
                 raise ValueError("entitlement dependencies require policy and rights")
         if self.kind == "session" and not self.allowed_open_sessions:
             raise ValueError("session dependencies require allowed_open_sessions")
+        if len(self.expected_source_symbols) != len(set(self.expected_source_symbols)):
+            raise ValueError("expected source symbols must be unique")
+        if len(self.expected_contract_symbols) != len(
+            set(self.expected_contract_symbols)
+        ):
+            raise ValueError("expected contract symbols must be unique")
+        if (self.expected_watermark is None) != (
+            self.expected_watermark_source is None
+        ):
+            raise ValueError(
+                "expected_watermark and expected_watermark_source are paired"
+            )
+        if (
+            self.kind not in {"provider-feed", "storage"}
+            and self.expected_watermark is not None
+        ):
+            raise ValueError(
+                "expected watermarks apply only to provider-feed and storage"
+            )
         return self
 
 
@@ -124,7 +179,7 @@ class SentinelThresholds(CeresBaseModel):
         ge=0,
         le=MAX_SEQUENCE_GAP,
     )
-    cross_source_disagreement_limit: ExactDecimal
+    cross_source_disagreement_limit: PositiveExactDecimal
     queue_depth_limit: int = Field(
         strict=True,
         ge=0,
@@ -147,7 +202,7 @@ class SentinelConfiguration(CeresBaseModel):
     configuration_id: VersionedIdentifier
     required_dependencies: tuple[DependencyRequirement, ...] = Field(min_length=1)
     thresholds: SentinelThresholds
-    amber_certainty_multiplier: ExactDecimal
+    amber_certainty_multiplier: OpenUnitExactDecimal
 
     @model_validator(mode="after")
     def validate_configuration(self) -> SentinelConfiguration:
@@ -182,6 +237,7 @@ class FeedObservation(CeresBaseModel):
 
 class ReferenceQuote(CeresBaseModel):
     source: NonEmpty
+    source_symbol: NonEmpty
     canonical_symbol: NonEmpty
     event_time_utc: NanosecondTimestamp
     mid_price: ExactDecimal
@@ -197,10 +253,7 @@ class FeedDependencySignal(CeresBaseModel):
     connection_state: Literal["connected", "disconnected", "unknown"]
     last_heartbeat_time_utc: NanosecondTimestamp | None = None
     source_watermark: NonNegativeInteger | None = None
-    expected_watermark: NonNegativeInteger | None = None
     observations: tuple[FeedObservation, ...] = ()
-    expected_source_symbols: tuple[NonEmpty, ...] = ()
-    expected_contract_symbols: tuple[NonEmpty, ...] = ()
     reference_quotes: tuple[ReferenceQuote, ...] = ()
     symbol_map_failure: NonEmpty | None = None
     evidence_refs: tuple[NonEmpty, ...] = ()
@@ -250,7 +303,6 @@ class StorageDependencySignal(CeresBaseModel):
         le=MAX_QUEUE_DEPTH,
     )
     source_watermark: NonNegativeInteger
-    expected_watermark: NonNegativeInteger
     evidence_refs: tuple[NonEmpty, ...] = ()
 
 
@@ -278,6 +330,9 @@ class RecoveryEvidence(CeresBaseModel):
 
 
 class DependencyHealth(CeresBaseModel):
+    evaluation_id: VersionedIdentifier
+    configuration_id: VersionedIdentifier
+    code_version: CodeVersion
     dependency_id: VersionedIdentifier
     kind: DependencyKind
     source: NonEmpty
@@ -293,6 +348,47 @@ class DependencyHealth(CeresBaseModel):
     reason_codes: tuple[SentinelReason, ...]
     limitations: tuple[NonEmpty, ...]
     evidence_refs: tuple[NonEmpty, ...]
+    continuity_token: Sha256Checksum
+
+    @model_validator(mode="after")
+    def validate_health_state(self) -> DependencyHealth:
+        if self.source_time_utc > self.evaluation_time_utc:
+            raise ValueError("source_time_utc cannot follow evaluation_time_utc")
+        expected_effective = "RED" if self.status == "UNKNOWN" else self.status
+        if self.effective_status != expected_effective:
+            raise ValueError("effective_status disagrees with status")
+        if self.status == "GREEN":
+            expected = ("ALLOW", False, 1)
+        elif self.status == "AMBER":
+            expected = ("LIMIT", False, None)
+        else:
+            expected = ("SUPPRESS", True, 0)
+        if self.action != expected[0] or self.suppress_new_advice != expected[1]:
+            raise ValueError("publication action disagrees with dependency status")
+        if expected[2] is not None and self.certainty_multiplier != expected[2]:
+            raise ValueError("certainty disagrees with dependency status")
+        if self.status == "AMBER" and not 0 < self.certainty_multiplier < 1:
+            raise ValueError("AMBER certainty must be strictly between zero and one")
+        rank = {"GREEN": 0, "AMBER": 1, "RED": 2, "UNKNOWN": 3}
+        reason_status = max(
+            (reason.status for reason in self.reason_codes),
+            key=lambda item: rank[item],
+            default="GREEN",
+        )
+        if self.status != reason_status:
+            raise ValueError("health status disagrees with structured reason states")
+        expected_limitations = tuple(
+            sorted(
+                {
+                    reason.reason_code
+                    for reason in self.reason_codes
+                    if reason.status in {"AMBER", "RED", "UNKNOWN"}
+                }
+            )
+        )
+        if self.limitations != expected_limitations:
+            raise ValueError("limitations disagree with structured reason states")
+        return self
 
 
 class SentinelTransition(CeresBaseModel):
@@ -343,8 +439,72 @@ class SentinelEvaluationRequest(CeresBaseModel):
     entitlement_signals: tuple[EntitlementDependencySignal, ...] = ()
     session_signals: tuple[SessionDependencySignal, ...] = ()
     storage_signals: tuple[StorageDependencySignal, ...] = ()
-    previous_health: tuple[DependencyHealth, ...] = ()
+    previous_health: Annotated[
+        tuple[DependencyHealth, ...],
+        WithJsonSchema(
+            {
+                "default": [],
+                "description": (
+                    "Untrusted prior-history wire input; malformed members, "
+                    "duplicates, and incompatible records are quarantined "
+                    "before strict DependencyHealth validation."
+                ),
+            }
+        ),
+    ] = ()
     recovery_evidence: tuple[RecoveryEvidence, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def quarantine_previous_health(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        raw_history = payload.get("previous_health", ())
+        if not isinstance(raw_history, (list, tuple)):
+            payload["previous_health"] = ()
+            return payload
+
+        valid: list[DependencyHealth] = []
+        for raw_health in raw_history:
+            candidate = (
+                raw_health.model_dump()
+                if isinstance(raw_health, DependencyHealth)
+                else raw_health
+            )
+            try:
+                valid.append(DependencyHealth.model_validate(candidate))
+            except (ValidationError, TypeError, ValueError):
+                continue
+
+        counts = {
+            dependency_id: sum(
+                health.dependency_id == dependency_id for health in valid
+            )
+            for dependency_id in {health.dependency_id for health in valid}
+        }
+        valid = [health for health in valid if counts[health.dependency_id] == 1]
+        raw_configuration = payload.get("configuration")
+        if isinstance(raw_configuration, SentinelConfiguration):
+            amber_multiplier = raw_configuration.amber_certainty_multiplier
+        elif isinstance(raw_configuration, dict):
+            try:
+                amber_multiplier = parse_exact_decimal(
+                    raw_configuration.get("amber_certainty_multiplier")
+                )
+            except (TypeError, ValueError):
+                amber_multiplier = None
+        else:
+            amber_multiplier = None
+        if amber_multiplier is not None:
+            valid = [
+                health
+                for health in valid
+                if health.status != "AMBER"
+                or health.certainty_multiplier == amber_multiplier
+            ]
+        payload["previous_health"] = tuple(valid)
+        return payload
 
     @model_validator(mode="after")
     def validate_unique_signals(self) -> SentinelEvaluationRequest:
@@ -357,9 +517,6 @@ class SentinelEvaluationRequest(CeresBaseModel):
         all_ids = [signal.dependency_id for group in signal_groups for signal in group]
         if len(all_ids) != len(set(all_ids)):
             raise ValueError("dependency signals must have unique IDs")
-        prior_ids = [health.dependency_id for health in self.previous_health]
-        if len(prior_ids) != len(set(prior_ids)):
-            raise ValueError("previous health records must have unique IDs")
         recovery_ids = [item.dependency_id for item in self.recovery_evidence]
         if len(recovery_ids) != len(set(recovery_ids)):
             raise ValueError("recovery evidence records must have unique IDs")

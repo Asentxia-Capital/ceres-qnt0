@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
+import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -31,6 +32,7 @@ from ceres_sentinel import (
     SentinelConfiguration,
     SentinelEvaluationRequest,
     SentinelThresholds,
+    compute_recovery_fingerprint,
     entitlement_signal,
     evaluate_sentinel,
     session_signal,
@@ -67,6 +69,7 @@ def requirement(
     dependency_id: str | None = None,
     source: str = "synthetic",
     evidence_refs: tuple[str, ...] = ("requirement:synthetic",),
+    **updates: object,
 ) -> DependencyRequirement:
     payload: dict[str, object] = {
         "schema_version": "1.0.0",
@@ -82,7 +85,12 @@ def requirement(
         "evidence_refs": evidence_refs,
     }
     if kind == "provider-feed":
-        payload["canonical_symbol"] = "SYNTHETIC"
+        payload.update(
+            canonical_symbol="SYNTHETIC",
+            expected_source_symbols=("SPXW-SYNTHETIC-CALL",),
+            expected_watermark_source="provider",
+            expected_watermark=10,
+        )
     elif kind == "entitlement":
         payload.update(
             entitlement_policy="entitlement:synthetic",
@@ -94,6 +102,12 @@ def requirement(
             canonical_symbol="SPXW",
             allowed_open_sessions=("rth", "gth", "curb"),
         )
+    elif kind == "storage":
+        payload.update(
+            expected_watermark_source="storage",
+            expected_watermark=42,
+        )
+    payload.update(updates)
     return DependencyRequirement.model_validate(payload)
 
 
@@ -139,10 +153,7 @@ def feed_signal(
         "connection_state": "connected",
         "last_heartbeat_time_utc": evaluation_time_utc - 1,
         "source_watermark": 10,
-        "expected_watermark": 10,
         "observations": observations if observations is not None else (observation(),),
-        "expected_source_symbols": (),
-        "expected_contract_symbols": (),
         "reference_quotes": (),
         "symbol_map_failure": None,
         "evidence_refs": ("fixture:feed",),
@@ -244,7 +255,6 @@ def storage_dependency(
         "queue_operational": True,
         "queue_depth": 0,
         "source_watermark": 42,
-        "expected_watermark": 42,
         "evidence_refs": ("fixture:storage",),
     }
     values.update(updates)
@@ -262,7 +272,49 @@ def evaluation_request(
     storage: tuple[Any, ...] = (),
     previous: tuple[Any, ...] = (),
     recovery: tuple[RecoveryEvidence, ...] = (),
+    auto_bind_recovery: bool = True,
 ) -> SentinelEvaluationRequest:
+    if auto_bind_recovery:
+        dependencies = {
+            signal.dependency_id: signal
+            for group in (feeds, entitlements, sessions, storage)
+            for signal in group
+        }
+        bound_recovery: list[RecoveryEvidence] = []
+        for proof in recovery:
+            dependency = dependencies.get(proof.dependency_id)
+            if dependency is None:
+                bound_recovery.append(proof)
+                continue
+            fingerprint_input = (
+                dependency.registry.model_dump_json()
+                if isinstance(dependency, EntitlementDependencySignal)
+                else dependency.model_dump_json()
+            )
+            dependency_fingerprint = hashlib.sha256(
+                fingerprint_input.encode()
+            ).hexdigest()
+            bound_recovery.append(
+                proof.model_copy(
+                    update={
+                        "reconciliation_fingerprint": (
+                            compute_recovery_fingerprint(
+                                proof.dependency_id,
+                                "reconciliation",
+                                proof.observed_watermark,
+                                dependency_fingerprint,
+                            )
+                        ),
+                        "watermark_fingerprint": compute_recovery_fingerprint(
+                            proof.dependency_id,
+                            "watermark",
+                            proof.observed_watermark,
+                            dependency_fingerprint,
+                        ),
+                    }
+                )
+            )
+        recovery = tuple(bound_recovery)
     return SentinelEvaluationRequest(
         schema_version="1.0.0",
         evaluation_id=f"evaluation:{evaluation_time_utc}",
@@ -639,18 +691,25 @@ def test_clock_drift_and_delayed_feed_are_distinct_failures() -> None:
 def test_required_instruments_partial_chains_and_symbol_failures() -> None:
     cases = (
         (
-            feed_signal(expected_source_symbols=("SPXW-SYNTHETIC-PUT",)),
+            requirement(expected_source_symbols=("SPXW-SYNTHETIC-PUT",)),
+            feed_signal(),
             "required-instrument-missing",
         ),
         (
-            feed_signal(expected_contract_symbols=("SPXW-SYNTHETIC-PUT",)),
+            requirement(
+                complete_chain_required=True,
+                expected_contract_symbols=("SPXW-SYNTHETIC-PUT",),
+            ),
+            feed_signal(),
             "option-chain-partial",
         ),
         (
+            requirement(),
             feed_signal(symbol_map_failure="symbol registry rejected source"),
             "symbol-map-failure",
         ),
         (
+            requirement(),
             feed_signal(
                 observations=(
                     copy_observation(
@@ -662,10 +721,10 @@ def test_required_instruments_partial_chains_and_symbol_failures() -> None:
             "symbol-map-missing",
         ),
     )
-    for signal, expected in cases:
+    for required, signal, expected in cases:
         result = evaluate_sentinel(
             evaluation_request(
-                (requirement(),),
+                (required,),
                 feeds=(signal,),
             )
         )
@@ -677,6 +736,7 @@ def test_cross_source_disagreement_fails_closed() -> None:
     reference = ReferenceQuote(
         schema_version="1.0.0",
         source="reference",
+        source_symbol="SPXW-SYNTHETIC-CALL",
         canonical_symbol="SYNTHETIC",
         event_time_utc=EVALUATION_TIME - 2,
         mid_price="10.50",
@@ -718,6 +778,7 @@ def test_reference_quotes_cannot_supply_future_or_invalid_facts(
     payload: dict[str, object] = {
         "schema_version": "1.0.0",
         "source": "reference",
+        "source_symbol": "SPXW-SYNTHETIC-CALL",
         "canonical_symbol": "SYNTHETIC",
         "event_time_utc": EVALUATION_TIME - 2,
         "mid_price": "10.05",
@@ -734,6 +795,101 @@ def test_reference_quotes_cannot_supply_future_or_invalid_facts(
 
     assert result.gate.status == "RED"
     assert expected in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_reference_quotes_are_fresh_and_compared_per_source_symbol() -> None:
+    call = observation(
+        event_id="event:call",
+        event_time_utc=EVALUATION_TIME - 6,
+        provider_time_utc=EVALUATION_TIME - 5,
+        received_time_utc=EVALUATION_TIME - 4,
+        available_time_utc=EVALUATION_TIME - 3,
+    )
+    put = observation(
+        event_id="event:put",
+        source_symbol="SPXW-SYNTHETIC-PUT",
+        event_time_utc=EVALUATION_TIME - 5,
+        provider_time_utc=EVALUATION_TIME - 4,
+        received_time_utc=EVALUATION_TIME - 3,
+        available_time_utc=EVALUATION_TIME - 2,
+        sequence_number=11,
+        source_watermark=11,
+        bid="20.00",
+        ask="20.10",
+    )
+    call_reference = ReferenceQuote(
+        schema_version="1.0.0",
+        source="reference",
+        source_symbol="SPXW-SYNTHETIC-CALL",
+        canonical_symbol="SYNTHETIC",
+        event_time_utc=EVALUATION_TIME - 2,
+        mid_price="10.05",
+        evidence_refs=("fixture:call-reference",),
+    )
+    put_reference = ReferenceQuote(
+        schema_version="1.0.0",
+        source="reference",
+        source_symbol="SPXW-SYNTHETIC-PUT",
+        canonical_symbol="SYNTHETIC",
+        event_time_utc=EVALUATION_TIME - 2,
+        mid_price="20.05",
+        evidence_refs=("fixture:put-reference",),
+    )
+    required = requirement(
+        expected_source_symbols=(
+            "SPXW-SYNTHETIC-CALL",
+            "SPXW-SYNTHETIC-PUT",
+        ),
+        expected_watermark=11,
+    )
+    signal = feed_signal(
+        observations=(call, put),
+        reference_quotes=(call_reference, put_reference),
+        source_watermark=11,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (required,),
+            feeds=(signal,),
+            recovery=(
+                recovery_proof(
+                    "dependency:feed",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=11,
+                ),
+            ),
+        )
+    )
+
+    assert result.gate.status == "GREEN"
+    stale_reference = call_reference.model_copy(
+        update={"event_time_utc": EVALUATION_TIME - 21}
+    )
+    stale = evaluate_sentinel(
+        evaluation_request(
+            (required,),
+            feeds=(
+                signal.model_copy(
+                    update={"reference_quotes": (stale_reference, put_reference)}
+                ),
+            ),
+        )
+    )
+    assert "reference-quote-stale" in reason_codes(stale)
+
+
+@P1_SENTINEL
+def test_chain_dependency_without_contract_expectations_fails_closed() -> None:
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(complete_chain_required=True),),
+            feeds=(feed_signal(),),
+        )
+    )
+
+    assert result.gate.status == "RED"
+    assert "expected-chain-contracts-missing" in reason_codes(result)
 
 
 @P1_SENTINEL
@@ -771,12 +927,11 @@ def test_observation_and_signal_watermarks_reconcile() -> None:
     )
     out_of_order = evaluate_sentinel(
         evaluation_request(
-            (requirement(),),
+            (requirement(expected_watermark=8),),
             feeds=(
                 feed_signal(
                     observations=(observation(), second),
                     source_watermark=8,
-                    expected_watermark=8,
                 ),
             ),
         )
@@ -800,12 +955,11 @@ def test_valid_correction_is_visible_amber_and_invalid_lineage_is_red() -> None:
     )
     valid = evaluate_sentinel(
         evaluation_request(
-            (requirement(),),
+            (requirement(expected_watermark=11),),
             feeds=(
                 feed_signal(
                     observations=(observation(), corrected),
                     source_watermark=11,
-                    expected_watermark=11,
                 ),
             ),
             recovery=(
@@ -867,6 +1021,29 @@ def test_entitlement_revocation_expiry_and_mismatch_fail_closed(
 
     assert result.gate.effective_status == "RED"
     assert expected in reason_codes(result, "dependency:entitlement")
+
+
+@P1_SENTINEL
+def test_raw_opra_storage_requires_verified_entitlement() -> None:
+    registry = entitlement_registry(
+        data_classification="raw-opra",
+        verification_status="owner-confirmed",
+    )
+    required = requirement("entitlement").model_copy(
+        update={"data_classification": "raw-opra"}
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (required,),
+            entitlements=(entitlement_dependency(registry=registry),),
+        )
+    )
+
+    assert result.gate.status == "RED"
+    assert "entitlement-raw-opra-unverified" in reason_codes(
+        result,
+        "dependency:entitlement",
+    )
 
 
 @P1_SENTINEL
@@ -1161,7 +1338,7 @@ def test_recovery_requires_all_proofs_not_elapsed_time() -> None:
 
     assert recovered.gate.status == "GREEN"
     assert "recovery-proof-complete" in reason_codes(recovered)
-    assert recovered.transitions[-1].from_status == "RED"
+    assert recovered.transitions[-1].from_status == "UNKNOWN"
     assert recovered.transitions[-1].to_status == "GREEN"
 
 
@@ -1227,11 +1404,47 @@ def test_each_missing_recovery_proof_keeps_dependency_red(
             feeds=(later,),
             previous=previous_result.dependency_health,
             recovery=(proof,),
+            auto_bind_recovery=False,
         )
     )
 
     assert result.gate.status == "RED"
     assert "recovery-proof-incomplete" in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_cold_start_reconnect_and_proof_fingerprints_are_bounded() -> None:
+    stale_reconnect = recovery_proof(
+        "dependency:feed",
+        evaluation_time_utc=EVALUATION_TIME,
+        watermark=10,
+    ).model_copy(update={"reconnect_time_utc": EVALUATION_TIME - 21})
+    stale = evaluate_sentinel(
+        evaluation_request(
+            (requirement(),),
+            feeds=(feed_signal(),),
+            recovery=(stale_reconnect,),
+        )
+    )
+    assert stale.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(stale)
+
+    forged = evaluate_sentinel(
+        evaluation_request(
+            (requirement(),),
+            feeds=(feed_signal(),),
+            recovery=(
+                recovery_proof(
+                    "dependency:feed",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=10,
+                ),
+            ),
+            auto_bind_recovery=False,
+        )
+    )
+    assert forged.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(forged)
 
 
 @P1_SENTINEL
@@ -1252,7 +1465,7 @@ def test_transition_and_suppression_records_are_auditable() -> None:
         assert record.source_watermarks == {"provider": 10}
         assert record.evidence_refs
         assert record.reason_codes
-    assert transition.to_status == "RED"
+    assert transition.to_status == "UNKNOWN"
     assert suppression.suppressed is True
     assert "provider-disconnected" in suppression.reason_codes
 
@@ -1309,6 +1522,12 @@ def test_thresholds_are_finite_and_bounded(field: str) -> None:
 
 
 @P1_SENTINEL
+def test_sequence_gap_amber_window_is_explicitly_bounded() -> None:
+    with pytest.raises(ValidationError):
+        thresholds(sequence_gap_limit=101)
+
+
+@P1_SENTINEL
 def test_models_forbid_extra_fields_and_empty_configuration() -> None:
     payload = thresholds().model_dump()
     payload["unexpected"] = True
@@ -1327,6 +1546,19 @@ def test_models_forbid_extra_fields_and_empty_configuration() -> None:
 
 
 @P1_SENTINEL
+@pytest.mark.parametrize("kind", ["entitlement", "session"])
+def test_expected_watermarks_are_rejected_for_unsupported_dependencies(
+    kind: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        requirement(
+            kind,
+            expected_watermark_source="unsupported",
+            expected_watermark=1,
+        )
+
+
+@P1_SENTINEL
 def test_sentinel_models_have_json_schema_parity() -> None:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     value = evaluation_request(
@@ -1339,6 +1571,12 @@ def test_sentinel_models_have_json_schema_parity() -> None:
     }
 
     jsonschema.validate(value, definition)
+    quarantine_value = value | {
+        "previous_health": {
+            "malformed-history": True,
+        }
+    }
+    jsonschema.validate(quarantine_value, definition)
     value["unexpected"] = True
     with pytest.raises(jsonschema.exceptions.ValidationError):
         jsonschema.validate(value, definition)
@@ -1370,6 +1608,17 @@ def test_sentinel_models_have_json_schema_parity() -> None:
                 "$defs": schema["$defs"],
             },
         )
+    assert (
+        schema["$defs"]["SentinelThresholds"]["properties"][
+            "cross_source_disagreement_limit"
+        ]["exclusiveMinimum"]
+        == 0
+    )
+    certainty_schema = schema["$defs"]["SentinelConfiguration"]["properties"][
+        "amber_certainty_multiplier"
+    ]
+    assert certainty_schema["exclusiveMinimum"] == 0
+    assert certainty_schema["exclusiveMaximum"] == 1
 
 
 @P1_SENTINEL
@@ -1535,3 +1784,345 @@ def test_sentinel_source_has_no_broker_network_or_order_capability() -> None:
                 assert not modules & forbidden_modules
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".", 1)[0] not in forbidden_modules
+
+
+@P1_SENTINEL
+def test_staleness_is_evaluated_for_each_source_symbol() -> None:
+    stale_call = observation(
+        event_id="event:stale-call",
+        source_symbol="SPXW-SYNTHETIC-CALL",
+        event_time_utc=EVALUATION_TIME - 30,
+        provider_time_utc=EVALUATION_TIME - 29,
+        received_time_utc=EVALUATION_TIME - 28,
+        available_time_utc=EVALUATION_TIME - 27,
+        sequence_number=10,
+    )
+    fresh_put = observation(
+        event_id="event:fresh-put",
+        source_symbol="SPXW-SYNTHETIC-PUT",
+        event_time_utc=EVALUATION_TIME - 6,
+        provider_time_utc=EVALUATION_TIME - 5,
+        received_time_utc=EVALUATION_TIME - 4,
+        available_time_utc=EVALUATION_TIME - 3,
+        sequence_number=11,
+        source_watermark=11,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (
+                requirement(
+                    expected_source_symbols=(
+                        "SPXW-SYNTHETIC-CALL",
+                        "SPXW-SYNTHETIC-PUT",
+                    ),
+                    expected_watermark=11,
+                ),
+            ),
+            feeds=(
+                feed_signal(
+                    observations=(stale_call, fresh_put),
+                    source_watermark=11,
+                ),
+            ),
+            recovery=(
+                recovery_proof(
+                    "dependency:feed",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=11,
+                ),
+            ),
+        )
+    )
+
+    assert "quote-stale" in reason_codes(result)
+    assert result.gate.status == "RED"
+
+
+@P1_SENTINEL
+def test_quote_staleness_uses_event_time_not_provider_time() -> None:
+    delayed_provider = observation(
+        event_id="event:old-event-fresh-provider",
+        event_time_utc=EVALUATION_TIME - 30,
+        provider_time_utc=EVALUATION_TIME - 2,
+        received_time_utc=EVALUATION_TIME - 1,
+        available_time_utc=EVALUATION_TIME,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(),),
+            sentinel_thresholds=thresholds(feed_delay_limit_ns=100),
+            feeds=(feed_signal(observations=(delayed_provider,)),),
+            recovery=(
+                recovery_proof(
+                    "dependency:feed",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=10,
+                ),
+            ),
+        )
+    )
+
+    assert "quote-stale" in reason_codes(result)
+    assert result.gate.status == "RED"
+
+
+def healthy_evaluation_request() -> SentinelEvaluationRequest:
+    return evaluation_request(
+        (requirement(),),
+        feeds=(feed_signal(),),
+        recovery=(
+            recovery_proof(
+                "dependency:feed",
+                evaluation_time_utc=EVALUATION_TIME,
+                watermark=10,
+            ),
+        ),
+    )
+
+
+def assert_unusable_previous_requires_recovery(
+    previous: Any,
+) -> None:
+    valid_request = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(
+            feed_signal(
+                observations=(
+                    observation(
+                        event_time_utc=EVALUATION_TIME - 5,
+                        provider_time_utc=EVALUATION_TIME - 4,
+                        received_time_utc=EVALUATION_TIME - 3,
+                        available_time_utc=EVALUATION_TIME - 2,
+                    ),
+                ),
+                evaluation_time_utc=EVALUATION_TIME + 1,
+            ),
+        ),
+        previous=(previous,),
+    )
+    result = evaluate_sentinel(valid_request)
+
+    assert result.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_old_or_future_previous_health_requires_recovery() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"source_time_utc": 0, "evaluation_time_utc": 0})
+    )
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"evaluation_time_utc": EVALUATION_TIME + 100})
+    )
+
+
+@P1_SENTINEL
+def test_mismatched_previous_health_is_treated_as_absent() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"kind": "storage"})
+    )
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"source": "other-source"})
+    )
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"dependency_id": "dependency:other"})
+    )
+    assert_unusable_previous_requires_recovery(
+        previous.model_copy(update={"continuity_token": "f" * 64})
+    )
+
+
+@P1_SENTINEL
+def test_dependency_health_rejects_self_contradictory_state() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    payload = previous.model_dump()
+    payload.update(
+        effective_status="RED",
+        action="SUPPRESS",
+        suppress_new_advice=True,
+        certainty_multiplier="0",
+    )
+
+    with pytest.raises(ValidationError):
+        previous.__class__.model_validate(payload)
+
+
+@P1_SENTINEL
+def test_invalid_previous_health_is_discarded_and_requires_recovery() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    invalid_previous = previous.model_copy(
+        update={
+            "effective_status": "RED",
+            "action": "SUPPRESS",
+            "suppress_new_advice": True,
+            "certainty_multiplier": "0",
+        }
+    )
+    request_payload = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(
+            feed_signal(
+                observations=(
+                    observation(
+                        event_time_utc=EVALUATION_TIME - 5,
+                        provider_time_utc=EVALUATION_TIME - 4,
+                        received_time_utc=EVALUATION_TIME - 3,
+                        available_time_utc=EVALUATION_TIME - 2,
+                    ),
+                ),
+                evaluation_time_utc=EVALUATION_TIME + 1,
+            ),
+        ),
+    ).model_dump()
+    request_payload["previous_health"] = (invalid_previous.model_dump(),)
+    request = SentinelEvaluationRequest.model_validate(request_payload)
+    assert request.previous_health == ()
+
+    result = evaluate_sentinel(request)
+    assert result.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(result)
+
+    recovered_payload = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+        recovery=(
+            recovery_proof(
+                "dependency:feed",
+                evaluation_time_utc=EVALUATION_TIME + 1,
+                watermark=10,
+            ),
+        ),
+    ).model_dump()
+    recovered_payload["previous_health"] = (invalid_previous.model_dump(),)
+    recovered = evaluate_sentinel(
+        SentinelEvaluationRequest.model_validate(recovered_payload)
+    )
+    assert recovered.gate.status == "GREEN"
+
+
+@P1_SENTINEL
+def test_request_boundary_quarantines_malformed_and_duplicate_history() -> None:
+    valid = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    base = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+    ).model_dump()
+
+    mixed = base | {
+        "previous_health": (
+            valid.model_dump(),
+            {"malformed": True},
+            "not-a-health-record",
+        )
+    }
+    quarantined = SentinelEvaluationRequest.model_validate(mixed)
+    assert quarantined.previous_health == (valid,)
+
+    duplicate = base | {"previous_health": (valid.model_dump(), valid.model_dump())}
+    assert SentinelEvaluationRequest.model_validate(duplicate).previous_health == ()
+
+    malformed_collection = base | {"previous_health": {"not": "a collection"}}
+    assert (
+        SentinelEvaluationRequest.model_validate(malformed_collection).previous_health
+        == ()
+    )
+
+
+@P1_SENTINEL
+def test_duplicate_previous_health_is_discarded_as_continuity() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(),),
+            evaluation_time_utc=EVALUATION_TIME + 1,
+            feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+            previous=(previous, previous),
+        )
+    )
+
+    assert result.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_previous_amber_multiplier_must_match_current_configuration() -> None:
+    delayed = entitlement_registry(delivery_mode="delayed", delay_seconds=30)
+    initial = evaluate_sentinel(
+        evaluation_request(
+            (requirement("entitlement"),),
+            entitlements=(entitlement_dependency(registry=delayed),),
+            recovery=(
+                recovery_proof(
+                    "dependency:entitlement",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=EVALUATION_TIME - 100,
+                ),
+            ),
+        )
+    )
+    assert initial.gate.status == "AMBER"
+    stale_previous = initial.dependency_health[0].model_copy(
+        update={"certainty_multiplier": Decimal("0.4")}
+    )
+    later_time = EVALUATION_TIME + 1
+    later_registry = entitlement_registry(
+        evaluation_time_utc=later_time,
+        delivery_mode="delayed",
+        delay_seconds=30,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement("entitlement"),),
+            evaluation_time_utc=later_time,
+            entitlements=(
+                entitlement_dependency(
+                    registry=later_registry,
+                    evaluation_time_utc=later_time,
+                ),
+            ),
+            previous=(stale_previous,),
+        )
+    )
+
+    assert result.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(
+        result,
+        "dependency:entitlement",
+    )
+
+
+@P1_SENTINEL
+def test_evaluation_revalidates_model_copy_threshold_bypass() -> None:
+    valid = healthy_evaluation_request()
+    threshold = valid.configuration.thresholds.model_copy(
+        update={"quote_staleness_ns": 9_000_000_000_000_000_000}
+    )
+    configuration = valid.configuration.model_copy(update={"thresholds": threshold})
+    invalid = valid.model_copy(update={"configuration": configuration})
+
+    with pytest.raises(ValidationError):
+        evaluate_sentinel(invalid)
+
+
+@P1_SENTINEL
+@pytest.mark.parametrize("construction", ["copy", "construct"])
+def test_evaluation_revalidates_connection_state_bypass(
+    construction: str,
+) -> None:
+    valid = healthy_evaluation_request()
+    feed = valid.feed_signals[0].model_copy(update={"connection_state": "bogus"})
+    if construction == "copy":
+        invalid = valid.model_copy(update={"feed_signals": (feed,)})
+    else:
+        values = dict(valid.__dict__)
+        values["feed_signals"] = (feed,)
+        invalid = SentinelEvaluationRequest.model_construct(**values)
+
+    with pytest.raises(ValidationError):
+        evaluate_sentinel(invalid)

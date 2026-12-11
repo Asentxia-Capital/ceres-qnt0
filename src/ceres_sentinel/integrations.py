@@ -132,7 +132,6 @@ def storage_signal(
     queue_operational: bool | None,
     queue_depth: int | None,
     source_watermark: int,
-    expected_watermark: int,
     evidence_refs: tuple[str, ...] = (),
 ) -> StorageDependencySignal:
     """Reuse WP-6 recovery/quarantine/gap output with current I/O observations."""
@@ -151,6 +150,5 @@ def storage_signal(
         queue_operational=queue_operational,
         queue_depth=queue_depth,
         source_watermark=source_watermark,
-        expected_watermark=expected_watermark,
         evidence_refs=evidence_refs,
     )

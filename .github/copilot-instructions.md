@@ -4,7 +4,8 @@
 
 - [Implementation plan](../docs/end-to-end-implementation-plan.md) is the architecture and delivery source of truth.
 - [Data summary](../docs/data.md) summarizes feeds, features, models, agents, and human-facing output.
-- This repository currently contains planning documents, not an implemented application.
+- This repository contains Phase 1 contracts, governance, registry, storage,
+  adapter, and Sentinel packages plus planning documents for later phases.
 - Before proposing or changing a schema or contract, read plan sections `4.3`-`4.8` and [docs/data.md](../docs/data.md).
 - Before proposing or changing a deterministic feature or provider adapter, read `4.2`, `4.4`, `5.1`-`5.9`, and [docs/data.md](../docs/data.md).
 - Before proposing or changing a model, temporal split, calibration, or model card, read `6.1`-`6.2`, `8.2`-`8.3`, and [docs/data.md](../docs/data.md).

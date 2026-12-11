@@ -43,6 +43,7 @@ class _EvaluationParts:
 
 def evaluate_sentinel(request: SentinelEvaluationRequest) -> SentinelEvaluation:
     """Evaluate all configured dependencies without transport or persistence."""
+    request = SentinelEvaluationRequest.model_validate(request.model_dump())
     signal_by_id: dict[str, object] = {}
     for group in (
         request.feed_signals,
@@ -68,12 +69,19 @@ def evaluate_sentinel(request: SentinelEvaluationRequest) -> SentinelEvaluation:
             requirement,
             signal,
         )
-        previous = previous_by_id.get(requirement.dependency_id)
+        previous = _usable_previous(
+            previous_by_id.get(requirement.dependency_id),
+            requirement,
+            request,
+            request.evaluation_time_utc,
+            request.configuration.thresholds.heartbeat_timeout_ns,
+        )
         parts = _apply_recovery_gate(
             parts,
             previous,
             recovery_by_id.get(requirement.dependency_id),
             request.evaluation_time_utc,
+            request.configuration.thresholds.heartbeat_timeout_ns,
         )
         health = _health_from_parts(parts, request)
         health_records.append(health)
@@ -245,10 +253,20 @@ def _evaluate_feed(
             )
         )
 
-    if signal.connection_state == "unknown":
-        reasons.append(_reason("connection-state-unknown", "feed", "UNKNOWN", evidence))
-    elif signal.connection_state == "disconnected":
-        reasons.append(_reason("provider-disconnected", "feed", "RED", evidence))
+    if signal.connection_state != "connected":
+        reason_code = (
+            "provider-disconnected"
+            if signal.connection_state == "disconnected"
+            else "connection-state-unknown"
+        )
+        reasons.append(
+            _reason(
+                reason_code,
+                "feed",
+                "UNKNOWN",
+                evidence,
+            )
+        )
 
     heartbeat = signal.last_heartbeat_time_utc
     if heartbeat is None:
@@ -261,28 +279,14 @@ def _evaluate_feed(
     observations = signal.observations
     if not observations:
         reasons.append(_reason("quotes-missing", "feed", "RED", evidence))
-    latest_provider_time = max(
-        (
-            max(observation.event_time_utc, observation.provider_time_utc)
-            for observation in observations
-        ),
-        default=signal.source_time_utc,
-    )
-    if (
-        observations
-        and request.evaluation_time_utc >= latest_provider_time
-        and request.evaluation_time_utc - latest_provider_time
-        > limits.quote_staleness_ns
-    ):
-        reasons.append(_reason("quote-stale", "feed", "RED", evidence))
-
     seen_event_ids: set[str] = set()
     seen_sequences: set[int] = set()
     observed_source_symbols: set[str] = set()
     mapped_symbols: set[str] = set()
     previous = None
     previous_observation_watermark: int | None = None
-    latest_mid: Decimal | None = None
+    latest_event_by_symbol: dict[str, int] = {}
+    latest_mid_by_symbol: dict[str, tuple[int, Decimal]] = {}
     for observation in observations:
         observation_evidence = _merge_evidence(
             evidence,
@@ -412,6 +416,10 @@ def _evaluate_feed(
             )
 
         observed_source_symbols.add(observation.source_symbol)
+        latest_event_by_symbol[observation.source_symbol] = max(
+            latest_event_by_symbol.get(observation.source_symbol, 0),
+            observation.event_time_utc,
+        )
         if (
             observation.bid is not None
             and observation.ask is not None
@@ -419,14 +427,30 @@ def _evaluate_feed(
             and observation.ask > ZERO
             and observation.bid <= observation.ask
         ):
-            latest_mid = (observation.bid + observation.ask) / 2
+            midpoint = (observation.bid + observation.ask) / 2
+            latest_mid = latest_mid_by_symbol.get(observation.source_symbol)
+            if latest_mid is None or observation.event_time_utc >= latest_mid[0]:
+                latest_mid_by_symbol[observation.source_symbol] = (
+                    observation.event_time_utc,
+                    midpoint,
+                )
         seen_event_ids.add(observation.event_id)
         seen_sequences.add(observation.sequence_number)
         previous_observation_watermark = observation.source_watermark
         previous = observation
         evidence = observation_evidence
 
-    for expected in signal.expected_source_symbols:
+    expected_symbols = requirement.expected_source_symbols
+    if not expected_symbols:
+        reasons.append(
+            _reason(
+                "expected-instruments-missing",
+                "configuration",
+                "UNKNOWN",
+                evidence,
+            )
+        )
+    for expected in expected_symbols:
         if expected not in observed_source_symbols:
             reasons.append(
                 _reason(
@@ -437,7 +461,19 @@ def _evaluate_feed(
                     f"missing instrument {expected}",
                 )
             )
-    for expected in signal.expected_contract_symbols:
+    if (
+        requirement.complete_chain_required
+        and not requirement.expected_contract_symbols
+    ):
+        reasons.append(
+            _reason(
+                "expected-chain-contracts-missing",
+                "configuration",
+                "RED",
+                evidence,
+            )
+        )
+    for expected in requirement.expected_contract_symbols:
         if expected not in observed_source_symbols:
             reasons.append(
                 _reason(
@@ -461,9 +497,33 @@ def _evaluate_feed(
     if not mapped_symbols and observations:
         reasons.append(_reason("symbol-map-unresolved", "feed", "RED", evidence))
 
-    if signal.source_watermark is None or signal.expected_watermark is None:
+    staleness_symbols = set(latest_event_by_symbol) | set(expected_symbols)
+    for source_symbol in sorted(staleness_symbols):
+        latest_event_time = latest_event_by_symbol.get(source_symbol)
+        if latest_event_time is None:
+            continue
+        if (
+            request.evaluation_time_utc >= latest_event_time
+            and request.evaluation_time_utc - latest_event_time
+            > limits.quote_staleness_ns
+        ):
+            reasons.append(
+                _reason(
+                    "quote-stale",
+                    "feed",
+                    "RED",
+                    evidence,
+                    f"source symbol {source_symbol} exceeded quote staleness",
+                )
+            )
+
+    if (
+        signal.source_watermark is None
+        or requirement.expected_watermark is None
+        or requirement.expected_watermark_source is None
+    ):
         reasons.append(_reason("source-watermark-unknown", "feed", "UNKNOWN", evidence))
-    elif signal.source_watermark != signal.expected_watermark:
+    elif signal.source_watermark != requirement.expected_watermark:
         reasons.append(_reason("source-watermark-mismatch", "feed", "RED", evidence))
     if (
         observations
@@ -474,58 +534,86 @@ def _evaluate_feed(
             _reason("source-watermark-observation-mismatch", "feed", "RED", evidence)
         )
 
-    if latest_mid is not None:
-        for reference in signal.reference_quotes:
-            if reference.canonical_symbol != signal.canonical_symbol:
-                reasons.append(
-                    _reason(
-                        "reference-symbol-mismatch",
-                        "feed",
-                        "RED",
-                        _merge_evidence(evidence, reference.evidence_refs),
-                    )
+    for reference in signal.reference_quotes:
+        if reference.canonical_symbol != signal.canonical_symbol:
+            reasons.append(
+                _reason(
+                    "reference-symbol-mismatch",
+                    "feed",
+                    "RED",
+                    _merge_evidence(evidence, reference.evidence_refs),
                 )
-                continue
-            reference_evidence = _merge_evidence(evidence, reference.evidence_refs)
-            if reference.event_time_utc > request.evaluation_time_utc:
-                reasons.append(
-                    _reason(
-                        "reference-time-after-evaluation",
-                        "feed",
-                        "RED",
-                        reference_evidence,
-                    )
+            )
+            continue
+        reference_evidence = _merge_evidence(evidence, reference.evidence_refs)
+        if reference.event_time_utc > request.evaluation_time_utc:
+            reasons.append(
+                _reason(
+                    "reference-time-after-evaluation",
+                    "feed",
+                    "RED",
+                    reference_evidence,
                 )
-            if reference.mid_price <= ZERO:
-                reasons.append(
-                    _reason(
-                        "reference-price-nonpositive",
-                        "feed",
-                        "RED",
-                        reference_evidence,
-                    )
+            )
+        if (
+            reference.event_time_utc <= request.evaluation_time_utc
+            and request.evaluation_time_utc - reference.event_time_utc
+            > limits.quote_staleness_ns
+        ):
+            reasons.append(
+                _reason(
+                    "reference-quote-stale",
+                    "feed",
+                    "RED",
+                    reference_evidence,
+                    f"source symbol {reference.source_symbol} exceeded staleness",
                 )
-            if (
-                abs(reference.mid_price - latest_mid)
-                > limits.cross_source_disagreement_limit
-            ):
-                reasons.append(
-                    _reason(
-                        "cross-source-disagreement",
-                        "feed",
-                        "RED",
-                        reference_evidence,
-                        (
-                            f"reference source {reference.source} exceeds "
-                            "disagreement limit"
-                        ),
-                    )
+            )
+        if reference.mid_price <= ZERO:
+            reasons.append(
+                _reason(
+                    "reference-price-nonpositive",
+                    "feed",
+                    "RED",
+                    reference_evidence,
                 )
+            )
+        observed_mid = latest_mid_by_symbol.get(reference.source_symbol)
+        if observed_mid is None:
+            reasons.append(
+                _reason(
+                    "reference-instrument-missing",
+                    "feed",
+                    "RED",
+                    reference_evidence,
+                    f"reference symbol {reference.source_symbol} is not observed",
+                )
+            )
+            continue
+        if (
+            abs(reference.mid_price - observed_mid[1])
+            > limits.cross_source_disagreement_limit
+        ):
+            reasons.append(
+                _reason(
+                    "cross-source-disagreement",
+                    "feed",
+                    "RED",
+                    reference_evidence,
+                    (
+                        f"reference source {reference.source} for "
+                        f"{reference.source_symbol} exceeds disagreement limit"
+                    ),
+                )
+            )
     return _parts(
         requirement,
         signal.source_time_utc,
         signal.evaluation_time_utc,
-        _watermarks("provider", signal.source_watermark),
+        _watermarks(
+            requirement.expected_watermark_source or "provider",
+            signal.source_watermark,
+        ),
         reasons,
         evidence,
         signal.model_dump_json(),
@@ -608,9 +696,33 @@ def _evaluate_entitlement(
         request.evaluation_time_utc,
         evidence,
     )
-    matches = [
+    source_matches = [
         record for record in signal.registry.records if record.source == signal.source
     ]
+    matches = [
+        record
+        for record in source_matches
+        if record.entitlement_policy == requirement.entitlement_policy
+    ]
+    if not matches and source_matches:
+        reasons.append(
+            _reason(
+                "entitlement-policy-mismatch",
+                "entitlement",
+                "RED",
+                evidence,
+                "registry policy does not match the configured source policy",
+            )
+        )
+        return _parts(
+            requirement,
+            signal.source_time_utc,
+            signal.evaluation_time_utc,
+            {},
+            reasons,
+            evidence,
+            signal.model_dump_json(),
+        )
     if not matches:
         reasons.append(
             _reason("entitlement-missing", "entitlement", "UNKNOWN", evidence)
@@ -649,6 +761,18 @@ def _evaluate_entitlement(
     if entitlement.verification_status not in {"verified", "owner-confirmed"}:
         reasons.append(
             _reason("entitlement-unverified", "entitlement", "RED", evidence)
+        )
+    if (
+        entitlement.data_classification == "raw-opra"
+        and entitlement.verification_status != "verified"
+    ):
+        reasons.append(
+            _reason(
+                "entitlement-raw-opra-unverified",
+                "entitlement",
+                "RED",
+                evidence,
+            )
         )
     if requirement.required_right == "storage":
         right = entitlement.storage_right
@@ -806,7 +930,14 @@ def _evaluate_storage(
         reasons.append(_reason("queue-depth-unknown", "storage", "UNKNOWN", evidence))
     elif signal.queue_depth > request.configuration.thresholds.queue_depth_limit:
         reasons.append(_reason("queue-depth-excessive", "storage", "RED", evidence))
-    if signal.source_watermark != signal.expected_watermark:
+    if (
+        requirement.expected_watermark is None
+        or requirement.expected_watermark_source is None
+    ):
+        reasons.append(
+            _reason("storage-watermark-unknown", "storage", "UNKNOWN", evidence)
+        )
+    elif signal.source_watermark != requirement.expected_watermark:
         reasons.append(
             _reason("storage-watermark-mismatch", "storage", "RED", evidence)
         )
@@ -814,7 +945,10 @@ def _evaluate_storage(
         requirement,
         signal.source_time_utc,
         signal.evaluation_time_utc,
-        {"storage": signal.source_watermark},
+        _watermarks(
+            requirement.expected_watermark_source or "storage",
+            signal.source_watermark,
+        ),
         reasons,
         evidence,
         signal.model_dump_json(),
@@ -850,8 +984,42 @@ def _check_signal_identity(
                 "configuration",
                 "RED",
                 evidence,
+                f"reported source time {source_time_utc} follows evaluation",
             )
         )
+
+
+def _usable_previous(
+    previous: DependencyHealth | None,
+    requirement: DependencyRequirement,
+    request: SentinelEvaluationRequest,
+    evaluation_time_utc: int,
+    continuity_window_ns: int,
+) -> DependencyHealth | None:
+    if previous is None:
+        return None
+    if (
+        previous.dependency_id != requirement.dependency_id
+        or previous.kind != requirement.kind
+        or previous.source != requirement.source
+        or previous.evaluation_id == request.evaluation_id
+        or previous.configuration_id != request.configuration.configuration_id
+        or previous.code_version != request.code_version
+        or (
+            previous.status == "AMBER"
+            and previous.certainty_multiplier
+            != request.configuration.amber_certainty_multiplier
+        )
+        or previous.evaluation_time_utc >= evaluation_time_utc
+        or evaluation_time_utc - previous.evaluation_time_utc > continuity_window_ns
+        or previous.continuity_token
+        != _dependency_continuity_token(
+            previous,
+            requirement,
+        )
+    ):
+        return None
+    return previous
 
 
 def _apply_recovery_gate(
@@ -859,6 +1027,7 @@ def _apply_recovery_gate(
     previous: DependencyHealth | None,
     evidence: RecoveryEvidence | None,
     evaluation_time_utc: int,
+    heartbeat_timeout_ns: int,
 ) -> _EvaluationParts:
     entitlement_changed = (
         parts.requirement.kind == "entitlement"
@@ -872,7 +1041,13 @@ def _apply_recovery_gate(
         return parts
     if parts.status in {"RED", "UNKNOWN"}:
         return parts
-    failures = _recovery_failures(parts, previous, evidence, evaluation_time_utc)
+    failures = _recovery_failures(
+        parts,
+        previous,
+        evidence,
+        evaluation_time_utc,
+        heartbeat_timeout_ns,
+    )
     reasons = list(parts.reasons)
     if failures:
         reason_codes = ", ".join(failures)
@@ -925,6 +1100,7 @@ def _recovery_failures(
     previous: DependencyHealth | None,
     evidence: RecoveryEvidence | None,
     evaluation_time_utc: int,
+    heartbeat_timeout_ns: int,
 ) -> tuple[str, ...]:
     if evidence is None:
         return ("missing-recovery-evidence",)
@@ -934,6 +1110,7 @@ def _recovery_failures(
         reconnect is None
         or (previous is not None and reconnect < previous.evaluation_time_utc)
         or reconnect > evaluation_time_utc
+        or evaluation_time_utc - reconnect > heartbeat_timeout_ns
         or not evidence.reconnect_evidence_refs
     ):
         failures.append("reconnect-signal")
@@ -943,14 +1120,21 @@ def _recovery_failures(
         or not evidence.baseline_evidence_refs
     ):
         failures.append("verified-backfill-or-baseline")
+    observed = evidence.observed_watermark
+    expected = evidence.expected_watermark
     if (
         not evidence.reconciliation_complete
         or not evidence.reconciliation_evidence_refs
         or evidence.reconciliation_fingerprint is None
+        or evidence.reconciliation_fingerprint
+        != compute_recovery_fingerprint(
+            evidence.dependency_id,
+            "reconciliation",
+            observed,
+            parts.fingerprint,
+        )
     ):
         failures.append("reconciliation-proof")
-    observed = evidence.observed_watermark
-    expected = evidence.expected_watermark
     if (
         observed is None
         or expected is None
@@ -959,6 +1143,13 @@ def _recovery_failures(
         or observed not in parts.watermarks.values()
         or not evidence.watermark_evidence_refs
         or evidence.watermark_fingerprint is None
+        or evidence.watermark_fingerprint
+        != compute_recovery_fingerprint(
+            evidence.dependency_id,
+            "watermark",
+            observed,
+            parts.fingerprint,
+        )
     ):
         failures.append("watermark-match")
     return tuple(failures)
@@ -1002,8 +1193,12 @@ def _health_from_parts(
             }
         )
     )
-    return DependencyHealth(
+    source_time_utc = min(parts.source_time_utc, parts.evaluation_time_utc)
+    health = DependencyHealth.model_construct(
         schema_version="1.0.0",
+        evaluation_id=request.evaluation_id,
+        configuration_id=request.configuration.configuration_id,
+        code_version=request.code_version,
         dependency_id=parts.requirement.dependency_id,
         kind=parts.requirement.kind,
         source=parts.requirement.source,
@@ -1013,13 +1208,23 @@ def _health_from_parts(
         suppress_new_advice=effective == "RED",
         certainty_multiplier=certainty,
         dependency_fingerprint=parts.fingerprint,
-        source_time_utc=parts.source_time_utc,
+        source_time_utc=source_time_utc,
         evaluation_time_utc=parts.evaluation_time_utc,
         source_watermarks=parts.watermarks,
         reason_codes=parts.reasons,
         limitations=limitations,
         evidence_refs=parts.evidence_refs,
+        continuity_token="0" * 64,
     )
+    health = health.model_copy(
+        update={
+            "continuity_token": _dependency_continuity_token(
+                health,
+                parts.requirement,
+            )
+        }
+    )
+    return DependencyHealth.model_validate(health.model_dump())
 
 
 def _aggregate_gate(
@@ -1140,6 +1345,34 @@ def _reason_codes(reasons: tuple[SentinelReason, ...]) -> tuple[str, ...]:
 
 def _fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def compute_recovery_fingerprint(
+    dependency_id: str,
+    purpose: Literal["reconciliation", "watermark"],
+    watermark: int | None,
+    dependency_fingerprint: str,
+) -> str:
+    """Bind one recovery proof to a dependency state and source watermark."""
+    return hashlib.sha256(
+        f"{purpose}:{dependency_id}:{watermark}:{dependency_fingerprint}".encode()
+    ).hexdigest()
+
+
+def _dependency_continuity_token(
+    health: DependencyHealth,
+    requirement: DependencyRequirement,
+) -> str:
+    requirement_fingerprint = _fingerprint(requirement.model_dump_json())
+    provenance = (
+        f"{health.evaluation_id}:{health.configuration_id}:{health.code_version}:"
+        f"{health.dependency_id}:{health.kind}:{health.source}:{health.status}:"
+        f"{health.effective_status}:{health.action}:{health.suppress_new_advice}:"
+        f"{health.certainty_multiplier}:{health.dependency_fingerprint}:"
+        f"{health.source_time_utc}:{health.evaluation_time_utc}:"
+        f"{requirement_fingerprint}"
+    )
+    return hashlib.sha256(provenance.encode()).hexdigest()
 
 
 def _without_green_reasons(
