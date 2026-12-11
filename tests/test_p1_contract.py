@@ -14,6 +14,7 @@ from ceres_contracts.contracts import (
     CANONICAL_CONTRACT_MODELS,
     CANONICAL_CONTRACT_NAMES,
     FORBIDDEN_ALIAS_NAMES,
+    SUBORDINATE_RECORD_MODELS,
     AnalysisResult,
     AuditRecord,
     CodeVersion,
@@ -35,6 +36,15 @@ from ceres_contracts.contracts import (
 from ceres_contracts.schema import SCHEMA_PATH, render_schema
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+P1_CONTRACT_01 = pytest.mark.__getattr__("P1-CONTRACT-01")
+P1_CONTRACT_02 = pytest.mark.__getattr__("P1-CONTRACT-02")
+P1_CONTRACT_03 = pytest.mark.__getattr__("P1-CONTRACT-03")
+P1_CONTRACT_04 = pytest.mark.__getattr__("P1-CONTRACT-04")
+P1_CONTRACT_05 = pytest.mark.__getattr__("P1-CONTRACT-05")
+P1_CONTRACT_06 = pytest.mark.__getattr__("P1-CONTRACT-06")
+P1_CONTRACT_07 = pytest.mark.__getattr__("P1-CONTRACT-07")
+P1_CONTRACT_08 = pytest.mark.__getattr__("P1-CONTRACT-08")
 
 
 def load_fixture(name: str) -> dict[str, object]:
@@ -60,6 +70,79 @@ def assert_validation_parity(
     assert pydantic_valid is json_schema_valid is expected
 
 
+def iter_exact_decimal_property_schemas(
+    schema: dict[str, object],
+) -> list[dict[str, object]]:
+    exact_pattern = schema["$defs"]["PriceValue"]["properties"]["value"]["pattern"]
+    matches: list[dict[str, object]] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            if value.get("type") == "string" and value.get("pattern") == exact_pattern:
+                matches.append(value)
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(schema)
+    return matches
+
+
+def iter_pattern_property_cases(
+    schema: dict[str, object],
+) -> list[tuple[TypeAdapter, dict[str, object], str, str]]:
+    pattern_cases = {
+        schema["$defs"]["MarketEvent"]["properties"]["event_id"]["pattern"]: (
+            TypeAdapter(VersionedIdentifier),
+            "market-event:1",
+            "market-event:1\n",
+        ),
+        schema["$defs"]["PolicyDecision"]["properties"]["owner_config_version"][
+            "pattern"
+        ]: (
+            TypeAdapter(OwnerConfigReference),
+            "owner-config:1",
+            "owner-config:1\n",
+        ),
+        schema["$defs"]["AuditRecord"]["properties"]["code_version"]["pattern"]: (
+            TypeAdapter(CodeVersion),
+            "0" * 40,
+            "0" * 40 + "\n",
+        ),
+        schema["$defs"]["PolicyDecision"]["properties"]["policy_version"]["pattern"]: (
+            TypeAdapter(PolicyVersion),
+            "policy:1",
+            "policy:1\n",
+        ),
+        schema["$defs"]["FeatureSet"]["properties"]["feature_version"]["pattern"]: (
+            TypeAdapter(FeatureVersion),
+            "feature:1",
+            "feature:1\n",
+        ),
+        schema["$defs"]["MarketEvent"]["properties"]["entitlement_policy"]["pattern"]: (
+            TypeAdapter(EntitlementPolicy),
+            "entitlement:synthetic",
+            "entitlement:synthetic\n",
+        ),
+    }
+    cases: list[tuple[TypeAdapter, dict[str, object], str, str]] = []
+    for model_definition in schema["$defs"].values():
+        for property_schema in model_definition.get("properties", {}).values():
+            pattern_case = pattern_cases.get(property_schema.get("pattern"))
+            if pattern_case is not None:
+                adapter, valid, invalid = pattern_case
+                cases.append((adapter, property_schema, valid, invalid))
+    return cases
+
+
+SCHEMA = json.loads(SCHEMA_PATH.read_text())
+EXACT_DECIMAL_PROPERTY_SCHEMAS = iter_exact_decimal_property_schemas(SCHEMA)
+PATTERN_FIELD_CASES = iter_pattern_property_cases(SCHEMA)
+
+
+@P1_CONTRACT_01
 @pytest.mark.parametrize(
     ("fixture", "model"),
     [
@@ -78,11 +161,41 @@ def test_synthetic_fixtures_validate(fixture: str, model: type) -> None:
     assert instance.schema_version == "1.0.0"
 
 
+@P1_CONTRACT_02
+def test_subordinate_record_models_are_versioned() -> None:
+    assert set(SUBORDINATE_RECORD_MODELS)
+    for model in SUBORDINATE_RECORD_MODELS.values():
+        assert model.model_fields["schema_version"].is_required()
+        assert model.model_json_schema()["title"]
+
+
+@P1_CONTRACT_03
 def test_canonical_names_and_aliases() -> None:
-    assert tuple(CANONICAL_CONTRACT_MODELS) == CANONICAL_CONTRACT_NAMES
-    assert set(FORBIDDEN_ALIAS_NAMES).isdisjoint(CANONICAL_CONTRACT_MODELS)
+    assert list(CANONICAL_CONTRACT_MODELS) == [
+        "MarketEvent",
+        "MarketSnapshot",
+        "FeatureSet",
+        "EvidenceClaim",
+        "AnalysisResult",
+        "TradeSuggestion",
+    ]
+    assert CANONICAL_CONTRACT_NAMES == (
+        "MarketEvent",
+        "MarketSnapshot",
+        "FeatureSet",
+        "EvidenceClaim",
+        "AnalysisResult",
+        "TradeSuggestion",
+    )
+    assert FORBIDDEN_ALIAS_NAMES == (
+        "MarketData",
+        "CurrentMarket",
+        "SnapshotData",
+        "MarketContext",
+    )
 
 
+@P1_CONTRACT_04
 def test_market_event_timestamp_ordering_is_exact() -> None:
     fixture = load_fixture("market_event.json")
     fixture["available_time_utc"] = fixture["event_time_utc"] - 1
@@ -90,6 +203,15 @@ def test_market_event_timestamp_ordering_is_exact() -> None:
         MarketEvent.model_validate(fixture)
 
 
+@P1_CONTRACT_05
+def test_evidence_claim_suggestion_actionability() -> None:
+    fixture = load_fixture("evidence_claim.json")
+    fixture["actionability"] = "informational-only"
+    with pytest.raises(ValidationError):
+        EvidenceClaim.model_validate(fixture)
+
+
+@P1_CONTRACT_04
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -102,27 +224,53 @@ def test_market_event_timestamp_ordering_is_exact() -> None:
         (" 100", False),
         ("-0", True),
         ("", False),
+        ("NaN", False),
+        ("Infinity", False),
+        ("-Infinity", False),
+        ("+1", True),
+        ("9e308", True),
+        ("1.8e308", True),
+        ("1" * 29, False),
+        ("1" * 310, False),
+        ("1" * 5000, False),
     ],
 )
-def test_exact_decimal_wire_parity(value: object, expected: bool) -> None:
-    schema = json.loads(SCHEMA_PATH.read_text())
-    payload = {
-        "schema_version": "1.0.0",
-        "value": value,
-        "tick_size": "0.05",
-        "multiplier": "100",
-        "currency": "USD",
-    }
+@pytest.mark.parametrize(
+    "property_schema",
+    EXACT_DECIMAL_PROPERTY_SCHEMAS,
+    ids=[
+        f"decimal-property-{index}"
+        for index in range(len(EXACT_DECIMAL_PROPERTY_SCHEMAS))
+    ],
+)
+def test_exact_decimal_wire_parity(
+    value: object,
+    expected: bool,
+    property_schema: dict[str, object],
+) -> None:
+    adapter = TypeAdapter(ExactDecimal)
     assert_validation_parity(
-        pydantic_call=lambda: PriceValue.model_validate(payload),
-        json_schema_call=lambda: jsonschema.validate(
-            payload,
-            schema["$defs"]["PriceValue"],
-        ),
+        pydantic_call=lambda: adapter.validate_python(value),
+        json_schema_call=lambda: jsonschema.validate(value, property_schema),
         expected=expected,
     )
 
 
+@P1_CONTRACT_04
+def test_raw_invalid_operation_is_converted_to_validation_error() -> None:
+    with pytest.raises(ValidationError):
+        PriceValue.model_validate(
+            {
+                "schema_version": "1.0.0",
+                "value": "1" * 29,
+                "tick_size": "0.05",
+                "multiplier": "100",
+                "currency": "USD",
+            }
+        )
+
+
+@P1_CONTRACT_04
 def test_decimal_object_is_accepted_from_python() -> None:
     price = PriceValue.model_validate(
         {
@@ -136,85 +284,67 @@ def test_decimal_object_is_accepted_from_python() -> None:
     assert price.value == Decimal("100")
 
 
+@P1_CONTRACT_04
 @pytest.mark.parametrize(
     ("adapter", "property_schema", "valid", "invalid"),
-    [
-        (
-            TypeAdapter(ExactDecimal),
-            ("PriceValue", "value"),
-            "100",
-            "100\n",
-        ),
-        (
-            TypeAdapter(ExactDecimal),
-            ("PriceValue", "value"),
-            "1e308",
-            "1e309",
-        ),
-        (
-            TypeAdapter(ExactDecimal),
-            ("PriceValue", "value"),
-            "1e-999999999999999999",
-            "1e-9999999999999999999",
-        ),
-        (
-            TypeAdapter(VersionedIdentifier),
-            ("MarketEvent", "event_id"),
-            "market-event:1",
-            "market-event:1\n",
-        ),
-        (
-            TypeAdapter(OwnerConfigReference),
-            ("PolicyDecision", "owner_config_version"),
-            "owner-config:1",
-            "owner-config:1\n",
-        ),
-        (
-            TypeAdapter(CodeVersion),
-            ("AuditRecord", "code_version"),
-            "0" * 40,
-            "0" * 40 + "\n",
-        ),
-        (
-            TypeAdapter(PolicyVersion),
-            ("PolicyDecision", "policy_version"),
-            "policy:1",
-            "policy:1\n",
-        ),
-        (
-            TypeAdapter(FeatureVersion),
-            ("FeatureSet", "feature_version"),
-            "feature:1",
-            "feature:1\n",
-        ),
-        (
-            TypeAdapter(EntitlementPolicy),
-            ("MarketEvent", "entitlement_policy"),
-            "entitlement:synthetic",
-            "entitlement:synthetic\n",
-        ),
-    ],
+    PATTERN_FIELD_CASES,
 )
 def test_pattern_field_parity(
     adapter: TypeAdapter,
-    property_schema: tuple[str, str],
+    property_schema: dict[str, object],
     valid: str,
     invalid: str,
 ) -> None:
-    schema = json.loads(SCHEMA_PATH.read_text())
-    model_name, field_name = property_schema
-    property_definition = schema["$defs"][model_name]["properties"][field_name]
     for value, expected in ((valid, True), (invalid, False)):
         assert_validation_parity(
             pydantic_call=lambda value=value: adapter.validate_python(value),
             json_schema_call=lambda value=value: jsonschema.validate(
                 value,
-                property_definition,
+                property_schema,
             ),
             expected=expected,
         )
 
 
+@P1_CONTRACT_07
+def test_malformed_policy_publication_lineage_is_rejected() -> None:
+    fixture = load_fixture("trade_suggestion.json")
+    fixture.pop("policy_decision_id")
+    with pytest.raises(ValidationError):
+        TradeSuggestion.model_validate(fixture)
+
+
+@P1_CONTRACT_08
+def test_policy_decision_and_publication_audit_are_separate() -> None:
+    policy_fixture = load_fixture("policy_decision.json")
+    policy_fixture["publication_action"] = "published"
+    with pytest.raises(ValidationError):
+        PolicyDecision.model_validate(policy_fixture)
+
+    audit_fixture = load_fixture("audit_record.json")
+    audit_fixture["decision"] = "allow"
+    with pytest.raises(ValidationError):
+        AuditRecord.model_validate(audit_fixture)
+
+
+@P1_CONTRACT_08
+def test_trade_suggestion_rejects_transmit_and_audit_rejects_decision() -> None:
+    suggestion_fixture = load_fixture("trade_suggestion.json")
+    suggestion_fixture["transmit"] = True
+    with pytest.raises(ValidationError):
+        TradeSuggestion.model_validate(suggestion_fixture)
+
+    audit_fixture = load_fixture("audit_record.json")
+    audit_fixture["bounded_maximum_loss"] = {
+        "schema_version": "1.0.0",
+        "amount": "250.00",
+        "currency": "USD",
+    }
+    with pytest.raises(ValidationError):
+        AuditRecord.model_validate(audit_fixture)
+
+
+@P1_CONTRACT_01
 def test_schema_version_is_required() -> None:
     fixture = load_fixture("market_event.json")
     fixture.pop("schema_version")
@@ -222,6 +352,7 @@ def test_schema_version_is_required() -> None:
         MarketEvent.model_validate(fixture)
 
 
+@P1_CONTRACT_04
 @pytest.mark.parametrize(
     "source_watermarks",
     [
@@ -238,6 +369,7 @@ def test_market_snapshot_watermarks_are_strict_non_negative(
         MarketSnapshot.model_validate(fixture)
 
 
+@P1_CONTRACT_04
 @pytest.mark.parametrize(
     "source_watermarks",
     [
@@ -263,6 +395,7 @@ def test_replay_manifest_watermarks_are_strict_non_negative(
         )
 
 
+@P1_CONTRACT_04
 def test_unknown_snapshot_quality_is_not_rejected() -> None:
     fixture = load_fixture("market_snapshot.json")
     fixture["quality_state"] = "unknown"
@@ -271,6 +404,7 @@ def test_unknown_snapshot_quality_is_not_rejected() -> None:
     assert snapshot.quality_state == "unknown"
 
 
+@P1_CONTRACT_06
 def test_unbounded_trade_suggestion_is_rejected() -> None:
     fixture = load_fixture("trade_suggestion.json")
     fixture["maximum_loss"]["amount"] = "0"
@@ -278,5 +412,6 @@ def test_unbounded_trade_suggestion_is_rejected() -> None:
         TradeSuggestion.model_validate(fixture)
 
 
+@P1_CONTRACT_01
 def test_schema_is_checked_in() -> None:
     assert SCHEMA_PATH.read_text() == render_schema()

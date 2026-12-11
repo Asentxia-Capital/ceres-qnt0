@@ -8,9 +8,9 @@ from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
+    PlainValidator,
     WithJsonSchema,
     model_validator,
 )
@@ -18,15 +18,18 @@ from pydantic import (
 SCHEMA_VERSION = "1.0.0"
 MAX_INT64 = 2**63 - 1
 EXACT_DECIMAL_PATTERN = re.compile(
+    r"^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\s\S])))"
     r"[+-]?[0-9]+(?:\.[0-9]+)?"
     r"(?:[eE](?:\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])"
-    r"|-[0-9]{1,18}))?"
+    r"|-[0-9]{1,18}))?(?![\s\S])"
 )
 
 
 def parse_exact_decimal(value: object) -> Decimal:
     """Accept Decimal objects and canonical decimal strings."""
     if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("exact decimal must be finite")
         return value
     if isinstance(value, str):
         if EXACT_DECIMAL_PATTERN.fullmatch(value) is None:
@@ -51,12 +54,11 @@ def absolute_end_json_schema(pattern: str) -> WithJsonSchema:
 
 ExactDecimal = Annotated[
     Decimal,
-    BeforeValidator(parse_exact_decimal),
-    Field(allow_inf_nan=False),
+    PlainValidator(parse_exact_decimal),
     WithJsonSchema(
         {
             "type": "string",
-            "pattern": rf"^(?:{EXACT_DECIMAL_PATTERN.pattern})(?![\s\S])",
+            "pattern": EXACT_DECIMAL_PATTERN.pattern,
         }
     ),
 ]

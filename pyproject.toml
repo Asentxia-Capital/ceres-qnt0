@@ -24,6 +24,19 @@ packages = ["src/ceres_contracts"]
 [tool.pytest.ini_options]
 addopts = "-ra"
 testpaths = ["tests"]
+markers = [
+  "P1-CONTRACT-01: canonical contract round-trip and schema drift",
+  "P1-CONTRACT-02: subordinate contract round-trip",
+  "P1-CONTRACT-03: canonical names and anti-aliasing",
+  "P1-CONTRACT-04: timestamp, pattern, and exact-decimal parity",
+  "P1-CONTRACT-05: EvidenceClaim actionability",
+  "P1-CONTRACT-06: bounded TradeSuggestion loss",
+  "P1-CONTRACT-07: malformed policy/publication lineage",
+  "P1-CONTRACT-08: separate PolicyDecision and AuditRecord",
+  "P1-AUTH-01: negative execution-capability scan",
+  "P1-AUTH-02: no order-capable credential",
+  "P1-AUTH-03: no broker adapter or simulator import path",
+]
 
 [tool.ruff]
 target-version = "py312"
