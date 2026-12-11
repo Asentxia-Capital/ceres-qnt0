@@ -1,0 +1,3 @@
+schema_version: "1.0.0"
+# PROPOSAL: No source may store or display data until an approved row is added.
+records: []

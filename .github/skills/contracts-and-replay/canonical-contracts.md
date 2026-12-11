@@ -2,7 +2,8 @@
 
 ## VERIFICATION STATUS
 
-- **PROPOSAL** — Pydantic/JSON Schema representations and storage mappings below require implementation.
+- **PROPOSAL** — The canonical and provider-governance Pydantic/JSON Schema
+  representations are implemented; storage mappings remain future work.
 - **PROPOSAL** — Use the canonical vocabulary defined in [implementation plan section 4.3](../../../docs/end-to-end-implementation-plan.md#43-canonical-data-contracts).
 
 ## Canonical contracts
@@ -32,6 +33,41 @@
 - AuditRecord
 - ReplayManifest
 
+## Provider governance records
+
+**PROPOSAL** — Provider rights and readiness are represented separately from
+canonical market records:
+
+- `ProviderEntitlement` and `EntitlementRegistry`
+- `CapabilityAssessment`, `SourceCapabilityRow`, and `SourceCapabilityMatrix`
+- `TimestampMapping`, `ProviderTimestampContract`, and `TimestampContractRegistry`
+
+**PROPOSAL** — Entitlements use explicit `allowed`, `denied`, or `unknown`
+rights. Unknown is fail-closed: it never permits storage or display. An empty
+registry is valid and means that no source is authorized. Raw OPRA
+redistribution is schema-invalid.
+
+**PROPOSAL** — Every capability row covers live index and option NBBO, RTH/GTH,
+timestamp semantics, chain completeness, trade/size, expiration reference,
+history, local latency, quotas, license/redistribution, and monthly/one-time
+cost. Missing dimensions or duplicate dimensions are schema-invalid.
+
+**PROPOSAL** — Operational documents are
+`config/entitlements.yaml`, `config/source-capabilities.yaml`, and
+`config/timestamp-contracts.yaml`. Their initial empty registries intentionally
+authorize no data source or strict-replay input. PyYAML is required in WP-3
+only to strictly parse and validate these owner-controlled YAML documents with
+`SafeLoader`; provider/network code remains out of scope.
+
+**PROPOSAL** — Quote all YAML strings. The loader deliberately follows YAML 1.1
+compatibility behavior, so unquoted `yes`, `no`, and date-like values may be
+coerced instead of parsed as strings.
+
+**TODO: verify** — Runtime storage/display boundaries and strict-replay
+admission are not implemented in WP-3. Their consumers will enforce these
+decisions in WP-4 and WP-6; WP-3 provides only Pydantic validation and
+cross-document bundle checks.
+
 ## MarketEvent timestamps
 
 | Field | Meaning |
@@ -44,6 +80,11 @@
 **PROPOSAL** — Strict replay uses `available_time_utc`; an intraday record with unknown availability is excluded.
 
 **PROPOSAL** — Additional event types: `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `bar`.
+
+**PROPOSAL** — Each `ProviderTimestampContract` maps all four canonical
+timestamps. Unknown intraday availability is always
+`exclude-from-strict-replay`; an unavailable mapping cannot claim strict
+replay eligibility. Mappings are source-record-specific and versioned.
 
 ## Provider timestamp rules
 

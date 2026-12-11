@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0.0",
+  "contract_id": "timestamp:synthetic-options",
+  "source": "synthetic-provider",
+  "record_type": "option-quote",
+  "mappings": [
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "event_time_utc",
+      "mapping_kind": "source-field",
+      "source_field": "ts_event",
+      "meaning": "Synthetic venue event timestamp.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "provider_time_utc",
+      "mapping_kind": "source-field",
+      "source_field": "ts_publish",
+      "meaning": "Synthetic provider publication timestamp.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "received_time_utc",
+      "mapping_kind": "system-receipt",
+      "source_field": null,
+      "meaning": "System monotonic boundary mapped to UTC receipt time.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "available_time_utc",
+      "mapping_kind": "source-field",
+      "source_field": "ts_publish",
+      "meaning": "Observable after provider publication.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    }
+  ],
+  "strict_replay_eligible": true,
+  "unknown_intraday_availability": "exclude-from-strict-replay",
+  "verification_status": "owner-confirmed",
+  "evidence_refs": [],
+  "reviewed_at_utc": 1704067200000000000,
+  "expires_at_utc": 4102444800000000000
+}

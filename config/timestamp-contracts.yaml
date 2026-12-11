@@ -1,0 +1,3 @@
+schema_version: "1.0.0"
+# PROPOSAL: Provider records are strict-replay ineligible until mapped here.
+contracts: []

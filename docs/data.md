@@ -37,9 +37,23 @@
 
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, its exact delays/coverage, all provider entitlements, history, and costs.
 
-**PROPOSAL** — Record a source capability matrix before purchase: live index and option NBBO; RTH/GTH; timestamp meanings; chain completeness; trade/size data; expiration reference; history depth; license/redistribution; local latency; quotas; monthly and one-off cost. Run identical coverage/cost tests for each authorized source. New recurring spend defaults to zero. Live actionable SPXW suggestions stay blocked until the owner selects and approves a validated source. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness.
+**PROPOSAL** — Record a source capability matrix before purchase: live index and option NBBO; RTH/GTH; timestamp meanings; chain completeness; trade/size data; expiration reference; history depth; license/redistribution; local latency; quotas; monthly and one-off cost. Run identical coverage/cost tests for each authorized source. New recurring spend defaults to zero. Live actionable SPXW suggestions stay blocked until the owner selects and approves a validated source. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness. The strict matrix schema requires every dimension and is empty by default in `config/source-capabilities.yaml`.
 
-**PROPOSAL** — `entitlements.yaml` is required before storage or display. It records storage, display, retention, redistribution, real-time/delayed status, tier, limits, and live/history schema consistency. Raw OPRA is not redistributed.
+**PROPOSAL** — `config/entitlements.yaml` is required before storage or display. It records storage, display, retention, redistribution, real-time/delayed status, tier, limits, and live/history schema consistency. Explicit `unknown` rights are fail-closed, and an empty default registry authorizes no source. Raw OPRA redistribution is rejected by schema. WP-4 storage and WP-6 display/replay consumers will enforce these rights at their boundaries; WP-3 does not implement those consumers.
+
+**PROPOSAL** — `config/timestamp-contracts.yaml` records source/record-specific mappings to `event_time_utc`, `provider_time_utc`, `received_time_utc`, and `available_time_utc`. Its initial empty registry makes all provider intraday records strict-replay ineligible. Unknown intraday availability is excluded, never inferred.
+
+**PROPOSAL** — WP-3 uses PyYAML's `SafeLoader` subclass to reject duplicate YAML
+keys and Pydantic-validate the three local governance documents. This is
+configuration parsing only; no provider adapter is added. Quote every YAML
+string because YAML 1.1-compatible values such as `yes`, `no`, and dates can
+otherwise be coerced to booleans or date objects.
+
+**TODO: verify** — Databento remains inactive at the documented TODO/$0
+baseline. WP-3 schemas reject Databento storage, display, and strict-replay
+eligibility; a future owner decision and provider-specific evidence remain
+required. Provider adapters, storage admission, display admission, and replay
+admission are deferred to WP-4 and WP-6.
 
 ## Deterministic outputs
 

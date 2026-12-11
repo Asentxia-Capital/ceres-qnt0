@@ -9,6 +9,7 @@ description = "Pydantic v2 contracts and authority boundary for CERES"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "pydantic>=2.10,<3",
+  "pyyaml>=6,<7",
 ]
 
 [dependency-groups]
@@ -37,6 +38,9 @@ markers = [
   "P1-AUTH-02: no order-capable credential",
   "P1-AUTH-03: no broker adapter or simulator path",
   "P1-SQLITE: SQLite version guard and owner override",
+  "P1-ENTITLEMENTS: fail-closed provider entitlements",
+  "P1-CAPABILITIES: complete source capability matrix",
+  "P1-TIMESTAMPS: provider timestamp mappings and replay availability",
 ]
 
 [tool.ruff]

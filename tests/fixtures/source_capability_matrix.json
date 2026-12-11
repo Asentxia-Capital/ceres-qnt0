@@ -1,0 +1,140 @@
+{
+  "schema_version": "1.0.0",
+  "rows": [
+    {
+      "schema_version": "1.0.0",
+      "source": "synthetic-provider",
+      "entitlement_policy": "entitlement:synthetic-options",
+      "evaluated_at_utc": 1704067200000000000,
+      "expires_at_utc": 4102444800000000000,
+      "assessments": [
+        {
+          "schema_version": "1.0.0",
+          "dimension": "live-index-nbbo",
+          "result": "supported",
+          "observed_value": "synthetic fixture",
+          "notes": "Synthetic coverage for contract validation.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "live-option-nbbo",
+          "result": "supported",
+          "observed_value": "synthetic fixture",
+          "notes": "Synthetic coverage for contract validation.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "rth-coverage",
+          "result": "supported",
+          "observed_value": "complete",
+          "notes": "Synthetic coverage for contract validation.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "gth-coverage",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No synthetic assertion; remains unknown.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "timestamp-semantics",
+          "result": "supported",
+          "observed_value": "contract mapped",
+          "notes": "Synthetic timestamp contract is present.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "chain-completeness",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No synthetic assertion; remains unknown.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "trade-and-size",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No synthetic assertion; remains unknown.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "expiration-reference",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No synthetic assertion; remains unknown.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "history-depth",
+          "result": "supported",
+          "observed_value": "synthetic range",
+          "notes": "Synthetic history metadata is present.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "local-latency",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No synthetic assertion; remains unknown.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "quotas",
+          "result": "supported",
+          "observed_value": "fixture-only",
+          "notes": "Synthetic quota label is present.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "license-and-redistribution",
+          "result": "unknown",
+          "observed_value": null,
+          "notes": "No licensing assertion is made by this fixture.",
+          "verification_status": "todo-verify",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "monthly-cost",
+          "result": "supported",
+          "observed_value": "0 USD synthetic",
+          "notes": "Fixture-only value, not a provider claim.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        },
+        {
+          "schema_version": "1.0.0",
+          "dimension": "one-time-cost",
+          "result": "supported",
+          "observed_value": "0 USD synthetic",
+          "notes": "Fixture-only value, not a provider claim.",
+          "verification_status": "proposal",
+          "evidence_refs": []
+        }
+      ]
+    }
+  ]
+}
