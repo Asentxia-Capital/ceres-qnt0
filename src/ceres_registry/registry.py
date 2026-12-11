@@ -37,7 +37,7 @@ from .resolve import (
     is_session_open,
     last_trading_end_utc,
 )
-from .timeutil import local_to_utc_ns, parse_iso_date
+from .timeutil import _require_ns, local_to_utc_ns, parse_iso_date
 
 _DATA_DIR = Path(__file__).resolve().parent / "data"
 _ALLOWED_HOSTS = frozenset({"www.cboe.com", "cdn.cboe.com", "www.cmegroup.com"})
@@ -68,6 +68,7 @@ class Registry:
         self._calendars = _group(calendars)
         self._instruments = _group(instruments)
         self._symbols: dict[str, str] = {}
+        _assert_unique_ids(self._calendars, self._instruments)
         for series_id, revisions in self._instruments.items():
             symbol = revisions[0].document.canonical_symbol
             if symbol in self._symbols:
@@ -92,6 +93,7 @@ class Registry:
         return tuple(sorted(self._symbols))
 
     def select_instrument(self, symbol: str, as_of_utc_ns: int) -> ResolvedInstrument:
+        _require_ns(as_of_utc_ns)
         series_id = self._symbols.get(symbol)
         if series_id is None:
             for candidate, revisions in self._instruments.items():
@@ -103,20 +105,24 @@ class Registry:
         return _select(self._instruments[series_id], as_of_utc_ns, symbol)
 
     def select_calendar(self, series_id: str, as_of_utc_ns: int) -> ResolvedCalendar:
+        _require_ns(as_of_utc_ns)
         revisions = self._calendars.get(series_id)
         if revisions is None:
             raise DefinitionNotEffective(f"no calendar {series_id}")
         return _select(revisions, as_of_utc_ns, series_id)
 
     def session_at(self, symbol: str, as_of_utc_ns: int) -> str:
+        _require_ns(as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)
         return classify_session(calendar.document, as_of_utc_ns)
 
     def is_session_open(self, symbol: str, kind: str, as_of_utc_ns: int) -> bool:
+        _require_ns(as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)
         return is_session_open(calendar.document, kind, as_of_utc_ns)
 
     def multiplier(self, symbol: str, as_of_utc_ns: int) -> Decimal:
+        _require_ns(as_of_utc_ns)
         fact = self.select_instrument(symbol, as_of_utc_ns).document.multiplier
         if fact.status != "verified" or fact.value is None:
             raise UnverifiedFactError(
@@ -130,6 +136,9 @@ class Registry:
         as_of_utc_ns: int,
         premium: Decimal | None = None,
     ) -> Decimal:
+        _require_ns(as_of_utc_ns)
+        if premium is not None:
+            _require_premium(premium)
         schedule = self.select_instrument(symbol, as_of_utc_ns).document.tick_schedule
         if schedule.status != "verified":
             raise UnverifiedFactError(
@@ -138,6 +147,7 @@ class Registry:
         return _tick_for_premium(schedule, premium)
 
     def settlement_timing(self, symbol: str, as_of_utc_ns: int) -> str:
+        _require_ns(as_of_utc_ns)
         spec = self._settlement(symbol, as_of_utc_ns)
         if spec.timing is not None:
             return spec.timing
@@ -150,12 +160,14 @@ class Registry:
         raise UnverifiedFactError(spec.fact_id, "settlement timing is not verified")
 
     def settlement_value_reference(self, symbol: str, as_of_utc_ns: int) -> str:
+        _require_ns(as_of_utc_ns)
         spec = self._settlement(symbol, as_of_utc_ns)
         if spec.value_reference is None:
             raise UnverifiedFactError(spec.fact_id, "settlement value is not verified")
         return spec.value_reference
 
     def require_rounding_mode(self, symbol: str, as_of_utc_ns: int) -> str:
+        _require_ns(as_of_utc_ns)
         spec = self._settlement(symbol, as_of_utc_ns)
         rounding = spec.rounding
         if rounding is None or rounding.status != "verified" or rounding.value is None:
@@ -165,6 +177,7 @@ class Registry:
         return rounding.value
 
     def is_expiration(self, symbol: str, as_of_utc_ns: int, day: dt.date) -> bool:
+        _require_ns(as_of_utc_ns)
         instrument = self.select_instrument(symbol, as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)
         return is_expiration_date(instrument.document, calendar.document, day)
@@ -175,6 +188,7 @@ class Registry:
         as_of_utc_ns: int,
         expiration: dt.date,
     ) -> int:
+        _require_ns(as_of_utc_ns)
         instrument = self.select_instrument(symbol, as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)
         return last_trading_end_utc(instrument.document, calendar.document, expiration)
@@ -185,6 +199,9 @@ class Registry:
         as_of_utc_ns: int,
         premium: Decimal | None = None,
     ) -> InstrumentDefinition:
+        _require_ns(as_of_utc_ns)
+        if premium is not None:
+            _require_premium(premium)
         resolved = self.select_instrument(symbol, as_of_utc_ns)
         if resolved.effective_to_utc is None:
             raise OpenValidityError(
@@ -271,6 +288,7 @@ def _group[T: ResolvedCalendar | ResolvedInstrument](
 def _link[T: ResolvedCalendar | ResolvedInstrument](
     revisions: list[T],
 ) -> tuple[T, ...]:
+    _assert_series_identity(revisions)
     ordered = sorted(revisions, key=lambda item: item.effective_from_utc)
     linked: list[T] = []
     for index, item in enumerate(ordered):
@@ -374,7 +392,15 @@ def _validate_instrument_document(document: InstrumentDocument) -> None:
     raise RegistryError("tick tiers must partition every premium")
 
 
+def _require_premium(premium: object) -> Decimal:
+    if not isinstance(premium, Decimal) or not premium.is_finite():
+        raise RegistryError("premium must be a finite Decimal")
+    return premium
+
+
 def _tick_for_premium(schedule: TickSchedule, premium: Decimal | None) -> Decimal:
+    if premium is not None:
+        premium = _require_premium(premium)
     if len(schedule.tiers) == 1 and schedule.tiers[0].relation == "all":
         return parse_exact_decimal(schedule.tiers[0].tick)
     if premium is None:
@@ -419,9 +445,12 @@ def _load_models[T: BaseModel](directory: Path, model: type[T]) -> tuple[T, ...]
     loaded: list[T] = []
     for path in sorted(directory.glob("*.json")):
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(
+                path.read_text(encoding="utf-8"),
+                object_pairs_hook=_reject_duplicate_keys,
+            )
             loaded.append(model.model_validate(payload))
-        except (OSError, json.JSONDecodeError, ValidationError) as error:
+        except (OSError, json.JSONDecodeError, ValidationError, ValueError) as error:
             raise RegistryError(f"invalid registry file {path.name}") from error
     if not loaded:
         raise RegistryError(f"no registry documents in {directory}")
@@ -447,6 +476,57 @@ def _collect_unverified(value: object, found: list[str]) -> None:
     elif isinstance(value, (list, tuple)):
         for item in value:
             _collect_unverified(item, found)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise ValueError(f"duplicate JSON key {key}")
+        payload[key] = value
+    return payload
+
+
+def _assert_series_identity(
+    revisions: list[ResolvedCalendar | ResolvedInstrument],
+) -> None:
+    revision_ids = [item.document.revision_id for item in revisions]
+    if len(revision_ids) != len(set(revision_ids)):
+        raise RevisionError("duplicate revision_id in a series")
+    first = revisions[0].document
+    if not isinstance(first, InstrumentDocument):
+        return
+    instrument_ids = [item.document.instrument_id for item in revisions]
+    if len(instrument_ids) != len(set(instrument_ids)):
+        raise RevisionError("duplicate instrument_id in a series")
+    for item in revisions[1:]:
+        other = item.document
+        if not isinstance(other, InstrumentDocument):
+            continue
+        if (
+            other.canonical_symbol != first.canonical_symbol
+            or other.source_symbol != first.source_symbol
+            or other.product_type != first.product_type
+        ):
+            raise RevisionError("instrument identity drifts across revisions")
+
+
+def _assert_unique_ids(
+    calendars: dict[str, tuple[ResolvedCalendar, ...]],
+    instruments: dict[str, tuple[ResolvedInstrument, ...]],
+) -> None:
+    revision_ids: list[str] = []
+    instrument_ids: list[str] = []
+    for revisions in calendars.values():
+        revision_ids.extend(item.document.revision_id for item in revisions)
+    for revisions in instruments.values():
+        for item in revisions:
+            revision_ids.append(item.document.revision_id)
+            instrument_ids.append(item.document.instrument_id)
+    if len(revision_ids) != len(set(revision_ids)):
+        raise RevisionError("duplicate revision_id")
+    if len(instrument_ids) != len(set(instrument_ids)):
+        raise RevisionError("duplicate instrument_id")
 
 
 def load_registry(root: Path | None = None) -> Registry:

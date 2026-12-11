@@ -1,5 +1,6 @@
 {
   "registry_version": "1",
+  "evidence_note": "effective_from_local is the evidence start for this revision of the cited specifications. It is not a confirmed product-launch date.",
   "series_id": "spxw",
   "revision_id": "spxw:2024-03-19",
   "instrument_id": "spxw:2024-03-19",
@@ -124,14 +125,19 @@
     "local_time": "16:00",
     "timezone": "America/New_York",
     "half_day": {
-      "status": "verified",
+      "status": "todo-verify",
       "fact_id": "spxw.last-trading.half-day",
-      "local_time": "13:00",
+      "note": "The SPX specifications page says trading in SPXW ceases at 1:00 pm ET on a half-day holiday. The 24/5 FAQ says expiring PM-settled options cease at 4:00 p.m. ET on expiration day and does not state a half-day cutoff. The half-day last-trade clock is not applied.",
       "citations": [
         {
           "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
           "accessed": "2026-12-11",
           "quote": "Trading in SPXW options will ordinarily cease on the day of expiration, 4:00 pm ET, and at 1:00 pm ET for any half day holiday."
+        },
+        {
+          "url": "https://www.cboe.com/document/tech-spec/content/technical-specifications/cboe-options-exchange-245-faq/",
+          "accessed": "2026-12-11",
+          "quote": "Trading for expiring PM settled options ceases at 4:00 p.m. ET on their expiration day."
         }
       ]
     },

@@ -1,5 +1,6 @@
 {
   "registry_version": "1",
+  "evidence_note": "effective_from_local is the evidence start for this revision of the cited specifications. It is not a confirmed product-launch date.",
   "series_id": "spx",
   "revision_id": "spx:2024-03-19",
   "instrument_id": "spx:2024-03-19",

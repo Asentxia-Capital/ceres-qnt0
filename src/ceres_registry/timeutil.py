@@ -12,6 +12,17 @@ from .errors import RegistryError
 
 _NS_PER_SECOND = 1_000_000_000
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63
+
+
+def _require_ns(value: object) -> int:
+    """Accept only a strict int64 nanosecond count. Reject bool and float."""
+    if type(value) is not int:
+        raise RegistryError("timestamp must be an int64 nanosecond count")
+    if value < _INT64_MIN or value >= _INT64_MAX:
+        raise RegistryError("timestamp is outside int64 nanoseconds")
+    return value
 
 
 def parse_hhmm(value: str) -> tuple[int, int]:

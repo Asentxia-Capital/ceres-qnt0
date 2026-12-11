@@ -1,5 +1,6 @@
 {
   "registry_version": "1",
+  "evidence_note": "effective_from_local is the effective trade date in notice 61537, the stated start of SPXO trading, not only a snapshot date.",
   "series_id": "spxo",
   "revision_id": "spxo:2026-11-09",
   "instrument_id": "spxo:2026-11-09",
@@ -110,9 +111,14 @@
         "url": "https://www.cboe.com/notices/content/?id=61537",
         "accessed": "2026-12-11",
         "quote": "On the final trading day prior to an SPXO series' AM settlement (expiration), trading in that series will cease at 4:00pm on regular trading days and will not resume for that evening's GTH session."
+      },
+      {
+        "url": "https://www.cboe.com/insights/posts/cboe-introduces-am-settled-weekly-options-on-the-s-p-500-index/",
+        "accessed": "2026-12-11",
+        "quote": "On the last trading day before an SPXO series expires, trading ends at 5:00 p.m. ET and does not resume for that evening's GTH session."
       }
     ],
-    "note": "Notice 61537 says trading ceases at 4:00pm and does not resume that evening's GTH session, but it does not state the timezone."
+    "note": "Notice 61537 says trading ceases at 4:00pm and does not state the timezone. The November 9, 2026 Cboe post says trading ends at 5:00 p.m. ET. The two clocks disagree, so neither is applied."
   },
   "exercise_style": {
     "status": "verified",

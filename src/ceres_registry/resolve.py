@@ -20,6 +20,7 @@ from .models import (
     SessionSpec,
 )
 from .timeutil import (
+    _require_ns,
     local_day_bounds,
     local_to_utc_ns,
     parse_iso_date,
@@ -60,6 +61,7 @@ def zone_of(calendar: CalendarDocument) -> ZoneInfo:
 
 def classify_session(calendar: CalendarDocument, timestamp_ns: int) -> str:
     """Return the single verified session kind, or closed."""
+    _require_ns(timestamp_ns)
     _require_holiday_calendar(calendar)
     intervals, unresolved = _intervals_near(calendar, timestamp_ns)
     open_kinds = sorted(
@@ -84,6 +86,7 @@ def is_session_open(
     kind: str,
     timestamp_ns: int,
 ) -> bool:
+    _require_ns(timestamp_ns)
     spec = _spec(calendar, kind)
     if spec.status == "todo-verify":
         raise UnverifiedFactError(spec.fact_id, spec.note or "session is not verified")
@@ -111,6 +114,8 @@ def exchange_open(calendar: CalendarDocument, day: dt.date) -> bool:
     holiday = _holiday_on(calendar, day)
     if holiday is not None:
         if holiday.rth.status == "todo-verify":
+            if holiday.early_close:
+                return True
             raise UnverifiedFactError(
                 holiday.rth.fact_id,
                 holiday.rth.note or "holiday RTH is not verified",
@@ -139,13 +144,21 @@ def is_expiration_date(
         raise UnverifiedFactError(
             listing.fact_id, listing.note or "expiration unverified"
         )
+    _require_coverage(calendar, day)
     if listing.listing_type == "explicit-dates":
         return day.isoformat() in listing.dates
-    for offset in range(-10, 11):
+    # Adjustment walks at most _BUSINESS_DAY_WALK days. Raw dates outside
+    # coverage belong to another revision and are skipped. An in-coverage
+    # candidate whose adjusted date leaves coverage cannot land on `day`.
+    for offset in range(-_BUSINESS_DAY_WALK, _BUSINESS_DAY_WALK + 1):
         raw = day + dt.timedelta(days=offset)
-        if not _is_raw_candidate(listing, raw):
+        if not _in_coverage(calendar, raw) or not _is_raw_candidate(listing, raw):
             continue
-        if _adjust(listing, calendar, raw) == day:
+        try:
+            adjusted = _adjust(listing, calendar, raw)
+        except CalendarCoverageError:
+            continue
+        if adjusted == day:
             return True
     return False
 
@@ -197,10 +210,17 @@ def _require_holiday_calendar(calendar: CalendarDocument) -> None:
         )
 
 
-def _require_coverage(calendar: CalendarDocument, day: dt.date) -> None:
+_BUSINESS_DAY_WALK = 12
+
+
+def _in_coverage(calendar: CalendarDocument, day: dt.date) -> bool:
     start = parse_iso_date(calendar.coverage_start)
     end = parse_iso_date(calendar.coverage_end)
-    if day < start or day >= end:
+    return start <= day < end
+
+
+def _require_coverage(calendar: CalendarDocument, day: dt.date) -> None:
+    if not _in_coverage(calendar, day):
         raise CalendarCoverageError(
             f"{day.isoformat()} is outside {calendar.calendar_id} coverage"
         )
@@ -421,7 +441,7 @@ def _nth_weekday(
 
 def _previous_open(calendar: CalendarDocument, day: dt.date) -> dt.date:
     cursor = day - dt.timedelta(days=1)
-    for _ in range(12):
+    for _ in range(_BUSINESS_DAY_WALK):
         if exchange_open(calendar, cursor):
             return cursor
         cursor -= dt.timedelta(days=1)
@@ -430,7 +450,7 @@ def _previous_open(calendar: CalendarDocument, day: dt.date) -> dt.date:
 
 def _next_open(calendar: CalendarDocument, day: dt.date) -> dt.date:
     cursor = day + dt.timedelta(days=1)
-    for _ in range(12):
+    for _ in range(_BUSINESS_DAY_WALK):
         if exchange_open(calendar, cursor):
             return cursor
         cursor += dt.timedelta(days=1)

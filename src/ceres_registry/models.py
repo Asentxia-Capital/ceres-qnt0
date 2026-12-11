@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -12,7 +13,15 @@ from ceres_contracts.contracts import VersionedIdentifier, parse_exact_decimal
 from .errors import RegistryError
 
 FactStatus = Literal["verified", "todo-verify", "verified-not-listed"]
-SessionKind = Literal["rth", "gth", "curb", "overnight", "globex", "maintenance"]
+SessionKind = Literal[
+    "rth",
+    "gth",
+    "curb",
+    "overnight",
+    "globex",
+    "maintenance",
+    "midday-halt",
+]
 _VERSIONED_ID = TypeAdapter(VersionedIdentifier)
 _ALLOWED_HOSTS = frozenset({"www.cboe.com", "cdn.cboe.com", "www.cmegroup.com"})
 
@@ -98,6 +107,22 @@ class Holiday(RegistryModel):
     source_text: str = Field(min_length=1)
     citations: tuple[Citation, ...]
 
+    @model_validator(mode="after")
+    def validate_holiday(self) -> Holiday:
+        try:
+            day = dt.date.fromisoformat(self.date)
+        except ValueError as error:
+            raise ValueError("holiday date must be YYYY-MM-DD") from error
+        if day.weekday() >= 5:
+            raise ValueError("holiday date falls on a weekend")
+        verified_window = self.rth.status == "verified" and bool(self.rth.windows)
+        end_unverified = self.rth.status == "todo-verify"
+        if self.early_close != (verified_window or end_unverified):
+            raise ValueError(
+                "early_close must match a verified RTH window or an unverified end"
+            )
+        return self
+
 
 class CalendarDocument(RegistryModel):
     registry_version: Literal["1"]
@@ -117,6 +142,7 @@ class CalendarDocument(RegistryModel):
     sessions: tuple[SessionSpec, ...]
     holidays: tuple[Holiday, ...] = ()
     citations: tuple[Citation, ...]
+    evidence_note: str | None = None
 
     @model_validator(mode="after")
     def validate_calendar(self) -> CalendarDocument:
@@ -318,6 +344,7 @@ class InstrumentDocument(RegistryModel):
     invalidated_by: str | None = None
     source: str | None = None
     citations: tuple[Citation, ...] = ()
+    evidence_note: str | None = None
 
     @model_validator(mode="after")
     def validate_instrument(self) -> InstrumentDocument:

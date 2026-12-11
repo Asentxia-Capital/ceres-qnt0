@@ -17,6 +17,7 @@
   "holiday_calendar_status": "todo-verify",
   "holiday_fact_id": "cme.holiday-calendar",
   "holiday_note": "No official CME holiday calendar was confirmed for this registry, so Globex hours are not applied to a date.",
+  "evidence_note": "effective_from_local is the date the cited Globex pages were checked. It is not the start of Globex trading.",
   "sessions": [
     {
       "kind": "globex",
@@ -136,6 +137,25 @@
       "citations": [],
       "kind": "overnight",
       "fact_id": "cme.session.overnight"
+    },
+    {
+      "kind": "midday-halt",
+      "status": "todo-verify",
+      "fact_id": "cme.session.midday-halt",
+      "windows": [],
+      "note": "The E-mini S&P 500 and Nasdaq-100 futures page describes a 4:00 p.m.-5:00 p.m. CT halt only. CME equity-index FAQ pages still describe a 4:15 p.m.-4:30 p.m. ET halt. Neither halt is applied.",
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday – Friday 5:00 p.m. – 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. – 5:00 p.m. CT."
+        },
+        {
+          "url": "https://www.cmegroup.com/articles/faqs/micro-e-mini-equity-index-futures-frequently-asked-questions.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday – Friday 6:00 p.m. – 5:00 p.m. ET with a trading halt from 4:15 p.m. – 4:30 p.m. ET"
+        }
+      ]
     }
   ],
   "holidays": [],
