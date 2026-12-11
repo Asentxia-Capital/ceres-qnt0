@@ -84,6 +84,18 @@ licensing, storage/display boundaries, and strict-replay admission remain
 outside this synthetic-only WP-4 slice. Databento remains inactive at the
 documented TODO/$0 baseline.
 
+**TODO: verify** — Live IBKR disconnect/recovery codes (`1100`, `1101`, `1102`,
+`2103`, and `2104`), the historical request 100-line cap, and stateful
+duplicate/out-of-order detection are deferred follow-ups. The WP-4 synthetic
+boundary models only an envelope connection state and per-record order fields;
+it does not claim live recovery or continuity semantics.
+
+**TODO: verify** — Live IBKR option quotes lack an exchange event timestamp and
+a provider sequence number, while the canonical `MarketEvent` currently
+requires `event_time_utc` and `sequence_number`. Resolving that live boundary
+without inventing source facts is deferred; the synthetic fixture fills both
+fields only with explicitly fictional values.
+
 ## Deterministic outputs
 
 - Validated `MarketEvent` and immutable `MarketSnapshot` records.

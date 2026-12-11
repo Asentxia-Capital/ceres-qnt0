@@ -1412,6 +1412,20 @@
         "reason_codes": {
           "default": [],
           "items": {
+            "enum": [
+              "entitlement-storage-not-allowed",
+              "timestamp-contract-not-effective",
+              "event-time-after-provider-time",
+              "event-after-receipt",
+              "provider-time-after-receipt",
+              "receipt-after-as-of",
+              "provider-disconnected",
+              "heartbeat-after-as-of",
+              "heartbeat-stale",
+              "provider-stale",
+              "source-quality-red",
+              "source-quality-unknown"
+            ],
             "type": "string"
           },
           "title": "Reason Codes",
@@ -2067,6 +2081,7 @@
         },
         "stale_after_ns": {
           "exclusiveMinimum": 0,
+          "maximum": 60000000000,
           "title": "Stale After Ns",
           "type": "integer"
         }

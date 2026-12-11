@@ -21,6 +21,22 @@ SyntheticSourceSymbol = Annotated[
     Field(pattern=r"^SPXW-SYNTHETIC-[A-Za-z0-9._-]+\z"),
     absolute_end_json_schema(r"^SPXW-SYNTHETIC-[A-Za-z0-9._-]+\z"),
 ]
+SYNTHETIC_ENTITLEMENT_POLICY = "entitlement:ibkr-synthetic-fixture"
+MAX_STALE_AFTER_NS = 60_000_000_000
+ProviderAdapterReasonCode = Literal[
+    "entitlement-storage-not-allowed",
+    "timestamp-contract-not-effective",
+    "event-time-after-provider-time",
+    "event-after-receipt",
+    "provider-time-after-receipt",
+    "receipt-after-as-of",
+    "provider-disconnected",
+    "heartbeat-after-as-of",
+    "heartbeat-stale",
+    "provider-stale",
+    "source-quality-red",
+    "source-quality-unknown",
+]
 
 
 class SyntheticIbkrOptionQuote(CeresBaseModel):
@@ -35,7 +51,7 @@ class SyntheticIbkrOptionQuote(CeresBaseModel):
     fixture_provider_time_utc: NanosecondTimestamp
     last_heartbeat_time_utc: NanosecondTimestamp
     sequence_number: int = Field(strict=True, ge=0)
-    stale_after_ns: int = Field(strict=True, gt=0)
+    stale_after_ns: int = Field(strict=True, gt=0, le=MAX_STALE_AFTER_NS)
     connection_state: Literal["connected", "disconnected"]
     quality_state: Literal["green", "amber", "red", "unknown"]
 
@@ -44,7 +60,7 @@ class ProviderAdapterResult(CeresBaseModel):
     market_event: MarketEvent | None
     quality_state: Literal["green", "amber", "red", "unknown"]
     strict_replay_eligible: Literal[False] = False
-    reason_codes: tuple[str, ...] = ()
+    reason_codes: tuple[ProviderAdapterReasonCode, ...] = ()
 
     @model_validator(mode="after")
     def validate_result(self) -> ProviderAdapterResult:
@@ -54,6 +70,10 @@ class ProviderAdapterResult(CeresBaseModel):
             if self.quality_state not in {"red", "unknown"}:
                 raise ValueError("suppressed results must be red or unknown")
             return self
+        if self.market_event.source != "ibkr":
+            raise ValueError("adapter results can publish only ibkr source events")
+        if self.reason_codes:
+            raise ValueError("published adapter results cannot carry reason_codes")
         if self.quality_state != self.market_event.quality_state:
             raise ValueError("result quality must match the market event")
         if self.quality_state in {"red", "unknown"}:
@@ -89,8 +109,26 @@ class IbkrSyntheticReadOnlyAdapter:
         )
         if self.entitlement.source != "ibkr":
             raise ValueError("adapter requires the ibkr entitlement")
+        if self.entitlement.entitlement_policy != SYNTHETIC_ENTITLEMENT_POLICY:
+            raise ValueError("adapter requires the synthetic IBKR entitlement policy")
+        if self.entitlement.tier != "synthetic-fixture-only":
+            raise ValueError("adapter requires a synthetic-fixture-only entitlement")
+        if self.entitlement.data_classification != "normalized":
+            raise ValueError("adapter entitlement must use normalized fixtures")
         if self.entitlement.delivery_mode != "offline":
             raise ValueError("adapter permits offline synthetic fixtures only")
+        if self.entitlement.storage_right != "allowed":
+            raise ValueError("adapter requires allowed synthetic storage")
+        if any(
+            right != "denied"
+            for right in (
+                self.entitlement.display_right,
+                self.entitlement.retention_right,
+                self.entitlement.redistribution_right,
+                self.entitlement.provider_payload_right,
+            )
+        ):
+            raise ValueError("adapter requires denied display and retention rights")
         if self.timestamp_contract.source != "ibkr":
             raise ValueError("adapter requires the ibkr timestamp contract")
         if self.timestamp_contract.record_type != "synthetic-option-quote":
@@ -189,7 +227,9 @@ class IbkrSyntheticReadOnlyAdapter:
         )
 
     @staticmethod
-    def _suppressed(reason_code: str) -> ProviderAdapterResult:
+    def _suppressed(
+        reason_code: ProviderAdapterReasonCode,
+    ) -> ProviderAdapterResult:
         return ProviderAdapterResult(
             schema_version="1.0.0",
             market_event=None,

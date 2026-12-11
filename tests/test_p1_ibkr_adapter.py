@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from ceres_contracts import (
     EntitlementRegistry,
     IbkrSyntheticReadOnlyAdapter,
+    ProviderAdapterResult,
     ProviderEntitlement,
     ProviderTimestampContract,
     SourceCapabilityMatrix,
@@ -31,12 +32,12 @@ from ceres_contracts.schema import SCHEMA_PATH
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 CONFIG_DIR = Path(__file__).parents[1] / "config"
-SCHEMA = json.loads(SCHEMA_PATH.read_text())
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 P1_ADAPTER = pytest.mark.__getattr__("P1-ADAPTER")
 
 
 def load_fixture(name: str) -> dict[str, object]:
-    return json.loads((FIXTURE_DIR / name).read_text())
+    return json.loads((FIXTURE_DIR / name).read_text(encoding="utf-8"))
 
 
 def fixture_adapter() -> tuple[
@@ -154,7 +155,7 @@ def test_operational_ibkr_governance_bundle_remains_fail_closed() -> None:
     assert entitlement.allows_display(1796860800000000000) is False
     assert timestamp_contract.strict_replay_eligible is False
     assert timestamp_contract.is_strict_replay_eligible(1796860800000000000) is False
-    with pytest.raises(ValueError, match="offline synthetic fixtures only"):
+    with pytest.raises(ValueError, match="synthetic IBKR entitlement policy"):
         IbkrSyntheticReadOnlyAdapter(
             entitlement=entitlement,
             timestamp_contract=timestamp_contract,
@@ -259,24 +260,12 @@ def test_timestamp_contract_effective_period_is_enforced(
 
 @P1_ADAPTER
 def test_entitlement_revocation_suppresses_output() -> None:
-    payload = load_fixture("ibkr_synthetic_entitlement.json")
-    payload["storage_right"] = "unknown"
-    entitlement = ProviderEntitlement.model_validate(payload)
-    timestamp_contract = ProviderTimestampContract.model_validate(
-        load_fixture("ibkr_synthetic_timestamp_contract.json")
-    )
-    adapter = IbkrSyntheticReadOnlyAdapter(
-        entitlement=entitlement,
-        timestamp_contract=timestamp_contract,
-    )
-    record = SyntheticIbkrOptionQuote.model_validate(
-        load_fixture("ibkr_synthetic_option_quote.json")
-    )
+    adapter, record = fixture_adapter()
 
     result = adapter.adapt(
         record,
         received_time_utc=1796913000002000000,
-        as_of_utc=1796913000002000000,
+        as_of_utc=4102444800000000000,
     )
 
     assert result.market_event is None
@@ -354,6 +343,24 @@ def test_synthetic_fixture_marker_cannot_be_disabled() -> None:
 
 
 @P1_ADAPTER
+@pytest.mark.parametrize("stale_after_ns", [60_000_000_001, 9_000_000_000_000_000])
+def test_synthetic_stale_window_is_bounded(stale_after_ns: int) -> None:
+    payload = load_fixture("ibkr_synthetic_option_quote.json")
+    payload["stale_after_ns"] = stale_after_ns
+
+    with pytest.raises(ValidationError):
+        SyntheticIbkrOptionQuote.model_validate(payload)
+
+
+@P1_ADAPTER
+def test_synthetic_stale_window_accepts_maximum() -> None:
+    payload = load_fixture("ibkr_synthetic_option_quote.json")
+    payload["stale_after_ns"] = 60_000_000_000
+
+    assert SyntheticIbkrOptionQuote.model_validate(payload)
+
+
+@P1_ADAPTER
 def test_synthetic_fixture_cannot_claim_live_delivery() -> None:
     payload = load_fixture("ibkr_synthetic_entitlement.json")
     payload["delivery_mode"] = "live"
@@ -363,6 +370,38 @@ def test_synthetic_fixture_cannot_claim_live_delivery() -> None:
     )
 
     with pytest.raises(ValueError, match="offline synthetic fixtures only"):
+        IbkrSyntheticReadOnlyAdapter(
+            entitlement=entitlement,
+            timestamp_contract=timestamp_contract,
+        )
+
+
+@P1_ADAPTER
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        (
+            "entitlement_policy",
+            "entitlement:ibkr-read-only-target",
+            "synthetic IBKR entitlement policy",
+        ),
+        ("data_classification", "raw-provider", "normalized fixtures"),
+        ("display_right", "allowed", "denied display and retention rights"),
+    ],
+)
+def test_adapter_rejects_non_fixture_ibkr_entitlement(
+    field: str,
+    value: str,
+    message: str,
+) -> None:
+    payload = load_fixture("ibkr_synthetic_entitlement.json")
+    payload[field] = value
+    entitlement = ProviderEntitlement.model_validate(payload)
+    timestamp_contract = ProviderTimestampContract.model_validate(
+        load_fixture("ibkr_synthetic_timestamp_contract.json")
+    )
+
+    with pytest.raises(ValueError, match=message):
         IbkrSyntheticReadOnlyAdapter(
             entitlement=entitlement,
             timestamp_contract=timestamp_contract,
@@ -383,6 +422,42 @@ def test_synthetic_fixture_cannot_enable_strict_replay() -> None:
         IbkrSyntheticReadOnlyAdapter(
             entitlement=entitlement,
             timestamp_contract=contract,
+        )
+
+
+@P1_ADAPTER
+def test_published_result_rejects_reason_codes_and_other_sources() -> None:
+    adapter, record = fixture_adapter()
+    result = adapter.adapt(
+        record,
+        received_time_utc=1796913000002000000,
+        as_of_utc=1796913000002000000,
+    )
+    assert result.market_event is not None
+
+    with pytest.raises(ValidationError, match="cannot carry reason_codes"):
+        ProviderAdapterResult.model_validate(
+            result.model_copy(update={"reason_codes": ("provider-stale",)}).model_dump()
+        )
+
+    databento_event = result.market_event.model_copy(update={"source": "databento"})
+    with pytest.raises(ValidationError, match="only ibkr source events"):
+        ProviderAdapterResult.model_validate(
+            result.model_copy(update={"market_event": databento_event}).model_dump()
+        )
+
+
+@P1_ADAPTER
+def test_suppressed_result_rejects_unconstrained_reason_code() -> None:
+    with pytest.raises(ValidationError):
+        ProviderAdapterResult.model_validate(
+            {
+                "schema_version": "1.0.0",
+                "market_event": None,
+                "quality_state": "red",
+                "strict_replay_eligible": False,
+                "reason_codes": ("invented-reason",),
+            }
         )
 
 
