@@ -1,0 +1,462 @@
+"""Provider entitlement, capability, and timestamp governance contracts."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    WithJsonSchema,
+    model_validator,
+)
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
+
+from .contracts import (
+    CeresBaseModel,
+    EntitlementPolicy,
+    NanosecondTimestamp,
+    VersionedIdentifier,
+)
+
+EntitlementRight = Literal["allowed", "denied", "unknown"]
+VerificationStatus = Literal[
+    "verified",
+    "owner-confirmed",
+    "proposal",
+    "todo-verify",
+]
+APPROVED_VERIFICATION_STATUSES = {"verified", "owner-confirmed"}
+StrippedNonEmpty = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    Field(strict=True),
+]
+SourceSlug = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    Field(
+        strict=True,
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*\z",
+    ),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "minLength": 1,
+            "pattern": r"^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])",
+        }
+    ),
+]
+
+
+class ProviderEntitlement(CeresBaseModel):
+    entitlement_policy: EntitlementPolicy
+    source: SourceSlug
+    tier: StrippedNonEmpty | None = None
+    data_classification: Literal[
+        "raw-provider",
+        "raw-opra",
+        "normalized",
+        "derived",
+        "reference",
+    ]
+    delivery_mode: Literal["live", "delayed", "historical", "offline", "unknown"]
+    delay_seconds: int = Field(strict=True, ge=0)
+    storage_right: EntitlementRight
+    display_right: EntitlementRight
+    retention_right: EntitlementRight
+    redistribution_right: EntitlementRight
+    provider_payload_right: EntitlementRight
+    retention_days: int | None = Field(default=None, strict=True, ge=1)
+    rate_limits: tuple[StrippedNonEmpty, ...]
+    live_history_schema_consistent: Literal["yes", "no", "unknown"]
+    verification_status: VerificationStatus
+    evidence_refs: tuple[StrippedNonEmpty, ...]
+    reviewed_at_utc: NanosecondTimestamp
+    expires_at_utc: NanosecondTimestamp
+
+    @model_validator(mode="after")
+    def validate_entitlement(self) -> ProviderEntitlement:
+        if self.expires_at_utc <= self.reviewed_at_utc:
+            raise ValueError("expires_at_utc must follow reviewed_at_utc")
+        if self.delivery_mode in {"live", "offline"} and self.delay_seconds != 0:
+            raise ValueError("live and offline entitlements cannot declare a delay")
+        if self.delivery_mode == "delayed" and self.delay_seconds == 0:
+            raise ValueError("delayed entitlements require a positive delay")
+        if self.retention_right == "allowed":
+            if self.retention_days is None:
+                raise ValueError("allowed retention requires retention_days")
+            if self.storage_right != "allowed":
+                raise ValueError("retention requires allowed storage")
+        elif self.retention_days is not None:
+            raise ValueError("retention_days requires allowed retention")
+        if self.provider_payload_right == "allowed" and self.storage_right != "allowed":
+            raise ValueError("provider payload retention requires allowed storage")
+        if self.data_classification.startswith("raw-"):
+            if self.redistribution_right != "denied":
+                raise ValueError("raw data redistribution must be denied")
+        if "opra" in self.source and self.data_classification != "raw-opra":
+            raise ValueError("OPRA sources must use raw-opra classification")
+        if (
+            self.data_classification == "raw-opra"
+            and self.provider_payload_right == "allowed"
+            and self.verification_status != "verified"
+        ):
+            raise ValueError("raw OPRA payload retention requires verification")
+        if (self.source == "databento" or self.source.startswith("databento-")) and (
+            self.storage_right == "allowed" or self.display_right == "allowed"
+        ):
+            raise ValueError("Databento is inactive at the TODO $0 baseline")
+        if self.verification_status == "verified" and not self.evidence_refs:
+            raise ValueError("verified entitlements require evidence references")
+        return self
+
+    def _allows(self, right: EntitlementRight, as_of_utc: int) -> bool:
+        return (
+            right == "allowed"
+            and self.verification_status in APPROVED_VERIFICATION_STATUSES
+            and self.reviewed_at_utc <= as_of_utc < self.expires_at_utc
+        )
+
+    def allows_storage(self, as_of_utc: int) -> bool:
+        """Return whether this entitlement currently permits storage."""
+        return self._allows(self.storage_right, as_of_utc)
+
+    def allows_display(self, as_of_utc: int) -> bool:
+        """Return whether this entitlement currently permits display."""
+        return self._allows(self.display_right, as_of_utc)
+
+
+class EntitlementRegistry(CeresBaseModel):
+    records: tuple[ProviderEntitlement, ...]
+
+    @model_validator(mode="after")
+    def validate_registry(self) -> EntitlementRegistry:
+        policies = [record.entitlement_policy for record in self.records]
+        if len(policies) != len(set(policies)):
+            raise ValueError("entitlement policies must be unique")
+        sources = [record.source for record in self.records]
+        if len(sources) != len(set(sources)):
+            raise ValueError("entitlement sources must be unique")
+        return self
+
+
+CapabilityDimension = Literal[
+    "live-index-nbbo",
+    "live-option-nbbo",
+    "rth-coverage",
+    "gth-coverage",
+    "timestamp-semantics",
+    "chain-completeness",
+    "trade-and-size",
+    "expiration-reference",
+    "history-depth",
+    "local-latency",
+    "quotas",
+    "license-and-redistribution",
+    "monthly-cost",
+    "one-time-cost",
+]
+CAPABILITY_DIMENSIONS: tuple[CapabilityDimension, ...] = (
+    "live-index-nbbo",
+    "live-option-nbbo",
+    "rth-coverage",
+    "gth-coverage",
+    "timestamp-semantics",
+    "chain-completeness",
+    "trade-and-size",
+    "expiration-reference",
+    "history-depth",
+    "local-latency",
+    "quotas",
+    "license-and-redistribution",
+    "monthly-cost",
+    "one-time-cost",
+)
+
+
+class CapabilityAssessment(CeresBaseModel):
+    dimension: CapabilityDimension
+    result: Literal["supported", "unsupported", "unknown", "not-applicable"]
+    observed_value: StrippedNonEmpty | None = None
+    notes: StrippedNonEmpty
+    verification_status: VerificationStatus
+    evidence_refs: tuple[StrippedNonEmpty, ...]
+
+    @model_validator(mode="after")
+    def validate_assessment(self) -> CapabilityAssessment:
+        if self.result == "supported" and not self.observed_value:
+            raise ValueError("supported capabilities require an observed value")
+        if self.verification_status == "verified" and not self.evidence_refs:
+            raise ValueError("verified capabilities require evidence references")
+        return self
+
+
+class SourceCapabilityRow(CeresBaseModel):
+    source: SourceSlug
+    entitlement_policy: EntitlementPolicy
+    assessments: tuple[CapabilityAssessment, ...]
+    evaluated_at_utc: NanosecondTimestamp
+    expires_at_utc: NanosecondTimestamp
+
+    @model_validator(mode="after")
+    def validate_row(self) -> SourceCapabilityRow:
+        if self.expires_at_utc <= self.evaluated_at_utc:
+            raise ValueError("expires_at_utc must follow evaluated_at_utc")
+        dimensions = [assessment.dimension for assessment in self.assessments]
+        if len(dimensions) != len(set(dimensions)):
+            raise ValueError("capability dimensions must be unique")
+        if set(dimensions) != set(CAPABILITY_DIMENSIONS):
+            raise ValueError("capability row must cover every required dimension")
+        return self
+
+
+class SourceCapabilityMatrix(CeresBaseModel):
+    rows: tuple[SourceCapabilityRow, ...]
+
+    @model_validator(mode="after")
+    def validate_matrix(self) -> SourceCapabilityMatrix:
+        sources = [row.source for row in self.rows]
+        if len(sources) != len(set(sources)):
+            raise ValueError("source capability rows must have unique sources")
+        return self
+
+
+TimestampCanonicalField = Literal[
+    "event_time_utc",
+    "provider_time_utc",
+    "received_time_utc",
+    "available_time_utc",
+]
+TimestampPrecision = Literal[
+    "nanosecond",
+    "microsecond",
+    "millisecond",
+    "second",
+    "date-only",
+]
+TimestampMappingKind = Literal[
+    "source-field",
+    "system-receipt",
+    "release-calendar",
+    "next-business-day-0800-et",
+    "unavailable",
+]
+
+
+class TimestampMapping(CeresBaseModel):
+    canonical_field: TimestampCanonicalField
+    mapping_kind: TimestampMappingKind
+    source_field: StrippedNonEmpty | None = None
+    meaning: StrippedNonEmpty
+    precision: TimestampPrecision
+    timezone: Literal["UTC", "America/New_York"]
+
+    @model_validator(mode="after")
+    def validate_mapping(self) -> TimestampMapping:
+        if self.mapping_kind == "source-field" and not self.source_field:
+            raise ValueError("source-field mappings require source_field")
+        if self.mapping_kind != "source-field" and self.source_field is not None:
+            raise ValueError("non-source mappings cannot declare source_field")
+        if self.mapping_kind == "next-business-day-0800-et":
+            if self.timezone != "America/New_York":
+                raise ValueError("next-business-day-0800-et requires America/New_York")
+            if self.precision not in {"second", "date-only"}:
+                raise ValueError(
+                    "next-business-day-0800-et requires second or date-only precision"
+                )
+        if self.precision == "date-only" and self.mapping_kind not in {
+            "release-calendar",
+            "next-business-day-0800-et",
+        }:
+            raise ValueError(
+                "date-only precision requires a calendar availability mapping"
+            )
+        return self
+
+
+class ProviderTimestampContract(CeresBaseModel):
+    contract_id: VersionedIdentifier
+    source: SourceSlug
+    record_type: StrippedNonEmpty
+    mappings: tuple[TimestampMapping, ...]
+    strict_replay_eligible: bool = Field(strict=True)
+    unknown_intraday_availability: Literal["exclude-from-strict-replay"]
+    verification_status: VerificationStatus
+    evidence_refs: tuple[StrippedNonEmpty, ...]
+    reviewed_at_utc: NanosecondTimestamp
+    expires_at_utc: NanosecondTimestamp
+
+    @model_validator(mode="after")
+    def validate_contract(self) -> ProviderTimestampContract:
+        if self.expires_at_utc <= self.reviewed_at_utc:
+            raise ValueError("expires_at_utc must follow reviewed_at_utc")
+        fields = [mapping.canonical_field for mapping in self.mappings]
+        if len(fields) != len(set(fields)):
+            raise ValueError("timestamp canonical fields must be unique")
+        required_fields = {
+            "event_time_utc",
+            "provider_time_utc",
+            "received_time_utc",
+            "available_time_utc",
+        }
+        if set(fields) != required_fields:
+            raise ValueError("timestamp contract must map every canonical timestamp")
+        mappings_by_field = {
+            mapping.canonical_field: mapping for mapping in self.mappings
+        }
+        available_mapping = mappings_by_field["available_time_utc"]
+        event_mapping = mappings_by_field["event_time_utc"]
+        if (
+            self.strict_replay_eligible
+            and self.verification_status not in APPROVED_VERIFICATION_STATUSES
+        ):
+            raise ValueError(
+                "strict replay requires verified or owner-confirmed status"
+            )
+        if self.strict_replay_eligible and any(
+            mapping.mapping_kind == "unavailable" for mapping in self.mappings
+        ):
+            raise ValueError(
+                "strict replay cannot contain unavailable timestamp mappings"
+            )
+        if (
+            self.strict_replay_eligible
+            and available_mapping.mapping_kind == "source-field"
+            and event_mapping.mapping_kind == "source-field"
+            and available_mapping.source_field == event_mapping.source_field
+        ):
+            raise ValueError(
+                "strict replay availability cannot reuse the event source field"
+            )
+        if (
+            (
+                self.source in {"fred", "alfred"}
+                or self.source.startswith(("fred-", "alfred-"))
+            )
+            and self.verification_status != "owner-confirmed"
+            and available_mapping.mapping_kind != "next-business-day-0800-et"
+        ):
+            raise ValueError(
+                "FRED/ALFRED availability requires next-business-day-0800-et"
+            )
+        if (
+            self.source == "databento" or self.source.startswith("databento-")
+        ) and self.strict_replay_eligible:
+            raise ValueError("Databento is inactive at the TODO $0 baseline")
+        if (
+            available_mapping.precision == "date-only"
+            and available_mapping.mapping_kind
+            not in {"release-calendar", "next-business-day-0800-et"}
+        ):
+            raise ValueError(
+                "date-only availability requires a calendar availability mapping"
+            )
+        if self.verification_status == "verified" and not self.evidence_refs:
+            raise ValueError("verified timestamp contracts require evidence references")
+        return self
+
+    def is_strict_replay_eligible(self, as_of_utc: int) -> bool:
+        """Return whether this contract currently permits strict replay."""
+        return (
+            self.strict_replay_eligible
+            and self.verification_status in APPROVED_VERIFICATION_STATUSES
+            and self.reviewed_at_utc <= as_of_utc < self.expires_at_utc
+        )
+
+
+class TimestampContractRegistry(CeresBaseModel):
+    contracts: tuple[ProviderTimestampContract, ...]
+
+    @model_validator(mode="after")
+    def validate_registry(self) -> TimestampContractRegistry:
+        identifiers = [contract.contract_id for contract in self.contracts]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("timestamp contract IDs must be unique")
+        source_records = [
+            (contract.source, contract.record_type) for contract in self.contracts
+        ]
+        if len(source_records) != len(set(source_records)):
+            raise ValueError("timestamp source/record contracts must be unique")
+        return self
+
+
+class StrictSafeLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects duplicate mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: StrictSafeLoader,
+    node: MappingNode,
+    deep: bool = False,
+) -> dict[object, object]:
+    mapping: dict[object, object] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+StrictSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def load_yaml_model[ModelT: BaseModel](path: Path, model: type[ModelT]) -> ModelT:
+    """Load and strictly validate a YAML governance document."""
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise ValueError("governance YAML cannot be empty")
+    payload = yaml.load(text, Loader=StrictSafeLoader)
+    if payload is None:
+        raise ValueError("governance YAML cannot contain only comments")
+    return model.model_validate(payload)
+
+
+def validate_governance_bundle(
+    entitlements: EntitlementRegistry,
+    capabilities: SourceCapabilityMatrix,
+    timestamps: TimestampContractRegistry,
+) -> None:
+    """Validate cross-document source and entitlement references."""
+    entitlement_by_source = {record.source: record for record in entitlements.records}
+    entitlement_by_policy = {
+        record.entitlement_policy: record for record in entitlements.records
+    }
+    for row in capabilities.rows:
+        entitlement = entitlement_by_policy.get(row.entitlement_policy)
+        if entitlement is None:
+            raise ValueError(
+                f"capability entitlement {row.entitlement_policy!r} is missing"
+            )
+        if entitlement.source != row.source:
+            raise ValueError(
+                f"capability source {row.source!r} does not match entitlement"
+            )
+    for contract in timestamps.contracts:
+        if contract.source not in entitlement_by_source:
+            raise ValueError(f"timestamp source {contract.source!r} has no entitlement")
+
+
+PROVIDER_GOVERNANCE_MODELS = (
+    ProviderEntitlement,
+    EntitlementRegistry,
+    CapabilityAssessment,
+    SourceCapabilityRow,
+    SourceCapabilityMatrix,
+    TimestampMapping,
+    ProviderTimestampContract,
+    TimestampContractRegistry,
+)

@@ -140,7 +140,7 @@ Cash, replay, charting, and research observations remain valid even when live ac
 
 ### 4.2 Data licensing and provider assessment
 
-**PROPOSAL** — Before storage or display, every source has a row in `entitlements.yaml`, enforced at the relevant storage and display boundaries. The row records store/display/retain/redistribute rights, live versus delayed status, rate limits, tier, schema consistency between live and history, and permission to retain provider payloads. Raw OPRA is not redistributed.
+**PROPOSAL** — Before storage or display, every source has a row in `config/entitlements.yaml`. WP-4 storage and WP-6 display/replay consumers will enforce those decisions at their boundaries. The row records store/display/retain/redistribute rights, live versus delayed status, rate limits, tier, schema consistency between live and history, and permission to retain provider payloads. Rights are `allowed`, `denied`, or `unknown`; unknown is fail-closed. The checked-in empty registry authorizes no provider. Raw OPRA redistribution is schema-invalid.
 
 **PROPOSAL** — Read-only data adapters:
 
@@ -171,7 +171,7 @@ Provider facts and owner decisions:
 
 **PROPOSAL** — The live intraday SPXW source remains an open owner decision among paid ThetaData, Databento OPRA, and moomoo LV1 if the owner meets its threshold. **TODO: verify** — Reported by owner research (unverified): ThetaData Options Standard at $80/month for tick-level real-time OPRA NBBO and Value at $40/month for one-minute data; index data is a separate tier (Standard real-time, Value 15-minute delayed), and whether index data is bundled with an options plan is unknown. Price source not yet linked. No recurring spend is assumed. [Official ThetaData subscriptions](https://www.thetadata.net/docs/Articles/Getting-Started/Subscriptions.html), accessed Dec 10, 2026.
 
-**PROPOSAL** — Before any purchase, run the same capability matrix for each authorized source: live index plus option NBBO; RTH/GTH; timestamp semantics; chain completeness; trade and size data; expiry reference; history depth; license/redistribution rights; local latency; quotas; monthly and one-off cost. Anything requiring live SPXW quotes remains blocked until the owner selects a source and its capability and entitlement tests pass.
+**PROPOSAL** — Before any purchase, run the same capability matrix for each authorized source: live index plus option NBBO; RTH/GTH; timestamp semantics; chain completeness; trade and size data; expiry reference; history depth; license/redistribution rights; local latency; quotas; monthly and one-off cost. `config/source-capabilities.yaml` requires all matrix dimensions; missing or duplicate dimensions are invalid. Anything requiring live SPXW quotes remains blocked until the owner selects a source and its capability and entitlement tests pass.
 
 ### 4.3 Canonical data contracts
 
@@ -208,6 +208,12 @@ The available timestamp is the first moment the record is observable under the s
 Event types include `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `bar`.
 
 Provider timestamp mappings must be documented in the canonical contracts reference.
+
+**PROPOSAL** — `config/timestamp-contracts.yaml` contains versioned,
+source/record-specific mappings for all four canonical timestamps. Every
+contract declares strict-replay eligibility and must exclude unknown intraday
+availability. The checked-in empty registry authorizes no provider record for
+strict replay.
 
 #### 4.3.2 TradeSuggestion and EvidenceClaim
 

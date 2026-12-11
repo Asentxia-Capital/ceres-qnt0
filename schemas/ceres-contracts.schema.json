@@ -299,6 +299,92 @@
       "title": "Bar",
       "type": "object"
     },
+    "CapabilityAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "dimension": {
+          "enum": [
+            "live-index-nbbo",
+            "live-option-nbbo",
+            "rth-coverage",
+            "gth-coverage",
+            "timestamp-semantics",
+            "chain-completeness",
+            "trade-and-size",
+            "expiration-reference",
+            "history-depth",
+            "local-latency",
+            "quotas",
+            "license-and-redistribution",
+            "monthly-cost",
+            "one-time-cost"
+          ],
+          "title": "Dimension",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "notes": {
+          "minLength": 1,
+          "title": "Notes",
+          "type": "string"
+        },
+        "observed_value": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Value"
+        },
+        "result": {
+          "enum": [
+            "supported",
+            "unsupported",
+            "unknown",
+            "not-applicable"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "verification_status": {
+          "enum": [
+            "verified",
+            "owner-confirmed",
+            "proposal",
+            "todo-verify"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "dimension",
+        "result",
+        "notes",
+        "verification_status",
+        "evidence_refs"
+      ],
+      "title": "CapabilityAssessment",
+      "type": "object"
+    },
     "ChartDelta": {
       "additionalProperties": false,
       "properties": {
@@ -355,6 +441,29 @@
         "created_time_utc"
       ],
       "title": "ChartDelta",
+      "type": "object"
+    },
+    "EntitlementRegistry": {
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "items": {
+            "$ref": "#/$defs/ProviderEntitlement"
+          },
+          "title": "Records",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "records"
+      ],
+      "title": "EntitlementRegistry",
       "type": "object"
     },
     "EvidenceClaim": {
@@ -1277,6 +1386,280 @@
       "title": "PriceValue",
       "type": "object"
     },
+    "ProviderEntitlement": {
+      "additionalProperties": false,
+      "properties": {
+        "data_classification": {
+          "enum": [
+            "raw-provider",
+            "raw-opra",
+            "normalized",
+            "derived",
+            "reference"
+          ],
+          "title": "Data Classification",
+          "type": "string"
+        },
+        "delay_seconds": {
+          "minimum": 0,
+          "title": "Delay Seconds",
+          "type": "integer"
+        },
+        "delivery_mode": {
+          "enum": [
+            "live",
+            "delayed",
+            "historical",
+            "offline",
+            "unknown"
+          ],
+          "title": "Delivery Mode",
+          "type": "string"
+        },
+        "display_right": {
+          "enum": [
+            "allowed",
+            "denied",
+            "unknown"
+          ],
+          "title": "Display Right",
+          "type": "string"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "live_history_schema_consistent": {
+          "enum": [
+            "yes",
+            "no",
+            "unknown"
+          ],
+          "title": "Live History Schema Consistent",
+          "type": "string"
+        },
+        "provider_payload_right": {
+          "enum": [
+            "allowed",
+            "denied",
+            "unknown"
+          ],
+          "title": "Provider Payload Right",
+          "type": "string"
+        },
+        "rate_limits": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Rate Limits",
+          "type": "array"
+        },
+        "redistribution_right": {
+          "enum": [
+            "allowed",
+            "denied",
+            "unknown"
+          ],
+          "title": "Redistribution Right",
+          "type": "string"
+        },
+        "retention_days": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retention Days"
+        },
+        "retention_right": {
+          "enum": [
+            "allowed",
+            "denied",
+            "unknown"
+          ],
+          "title": "Retention Right",
+          "type": "string"
+        },
+        "reviewed_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Reviewed At Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+          "title": "Source",
+          "type": "string"
+        },
+        "storage_right": {
+          "enum": [
+            "allowed",
+            "denied",
+            "unknown"
+          ],
+          "title": "Storage Right",
+          "type": "string"
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tier"
+        },
+        "verification_status": {
+          "enum": [
+            "verified",
+            "owner-confirmed",
+            "proposal",
+            "todo-verify"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "entitlement_policy",
+        "source",
+        "data_classification",
+        "delivery_mode",
+        "delay_seconds",
+        "storage_right",
+        "display_right",
+        "retention_right",
+        "redistribution_right",
+        "provider_payload_right",
+        "rate_limits",
+        "live_history_schema_consistent",
+        "verification_status",
+        "evidence_refs",
+        "reviewed_at_utc",
+        "expires_at_utc"
+      ],
+      "title": "ProviderEntitlement",
+      "type": "object"
+    },
+    "ProviderTimestampContract": {
+      "additionalProperties": false,
+      "properties": {
+        "contract_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Contract Id",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "mappings": {
+          "items": {
+            "$ref": "#/$defs/TimestampMapping"
+          },
+          "title": "Mappings",
+          "type": "array"
+        },
+        "record_type": {
+          "minLength": 1,
+          "title": "Record Type",
+          "type": "string"
+        },
+        "reviewed_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Reviewed At Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+          "title": "Source",
+          "type": "string"
+        },
+        "strict_replay_eligible": {
+          "title": "Strict Replay Eligible",
+          "type": "boolean"
+        },
+        "unknown_intraday_availability": {
+          "const": "exclude-from-strict-replay",
+          "title": "Unknown Intraday Availability",
+          "type": "string"
+        },
+        "verification_status": {
+          "enum": [
+            "verified",
+            "owner-confirmed",
+            "proposal",
+            "todo-verify"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "contract_id",
+        "source",
+        "record_type",
+        "mappings",
+        "strict_replay_eligible",
+        "unknown_intraday_availability",
+        "verification_status",
+        "evidence_refs",
+        "reviewed_at_utc",
+        "expires_at_utc"
+      ],
+      "title": "ProviderTimestampContract",
+      "type": "object"
+    },
     "ReplayManifest": {
       "additionalProperties": false,
       "properties": {
@@ -1415,6 +1798,79 @@
       "title": "Scenario",
       "type": "object"
     },
+    "SourceCapabilityMatrix": {
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/SourceCapabilityRow"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "rows"
+      ],
+      "title": "SourceCapabilityMatrix",
+      "type": "object"
+    },
+    "SourceCapabilityRow": {
+      "additionalProperties": false,
+      "properties": {
+        "assessments": {
+          "items": {
+            "$ref": "#/$defs/CapabilityAssessment"
+          },
+          "title": "Assessments",
+          "type": "array"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "evaluated_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Evaluated At Utc",
+          "type": "integer"
+        },
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "source",
+        "entitlement_policy",
+        "assessments",
+        "evaluated_at_utc",
+        "expires_at_utc"
+      ],
+      "title": "SourceCapabilityRow",
+      "type": "object"
+    },
     "StructureState": {
       "additionalProperties": false,
       "properties": {
@@ -1468,6 +1924,107 @@
         "created_time_utc"
       ],
       "title": "StructureState",
+      "type": "object"
+    },
+    "TimestampContractRegistry": {
+      "additionalProperties": false,
+      "properties": {
+        "contracts": {
+          "items": {
+            "$ref": "#/$defs/ProviderTimestampContract"
+          },
+          "title": "Contracts",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "contracts"
+      ],
+      "title": "TimestampContractRegistry",
+      "type": "object"
+    },
+    "TimestampMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_field": {
+          "enum": [
+            "event_time_utc",
+            "provider_time_utc",
+            "received_time_utc",
+            "available_time_utc"
+          ],
+          "title": "Canonical Field",
+          "type": "string"
+        },
+        "mapping_kind": {
+          "enum": [
+            "source-field",
+            "system-receipt",
+            "release-calendar",
+            "next-business-day-0800-et",
+            "unavailable"
+          ],
+          "title": "Mapping Kind",
+          "type": "string"
+        },
+        "meaning": {
+          "minLength": 1,
+          "title": "Meaning",
+          "type": "string"
+        },
+        "precision": {
+          "enum": [
+            "nanosecond",
+            "microsecond",
+            "millisecond",
+            "second",
+            "date-only"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source_field": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Field"
+        },
+        "timezone": {
+          "enum": [
+            "UTC",
+            "America/New_York"
+          ],
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "canonical_field",
+        "mapping_kind",
+        "meaning",
+        "precision",
+        "timezone"
+      ],
+      "title": "TimestampMapping",
       "type": "object"
     },
     "TradeSuggestion": {
@@ -1726,5 +2283,5 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CERES canonical contracts"
+  "title": "CERES contracts and provider governance"
 }

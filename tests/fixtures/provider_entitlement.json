@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "entitlement_policy": "entitlement:synthetic-options",
+  "source": "synthetic-provider",
+  "tier": "research",
+  "data_classification": "normalized",
+  "delivery_mode": "delayed",
+  "delay_seconds": 86400,
+  "storage_right": "allowed",
+  "display_right": "allowed",
+  "retention_right": "allowed",
+  "redistribution_right": "denied",
+  "provider_payload_right": "denied",
+  "retention_days": 30,
+  "rate_limits": [
+    "100 requests/minute"
+  ],
+  "live_history_schema_consistent": "yes",
+  "verification_status": "owner-confirmed",
+  "evidence_refs": [],
+  "reviewed_at_utc": 1704067200000000000,
+  "expires_at_utc": 4102444800000000000
+}

@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic.json_schema import models_json_schema
 
 from .contracts import MODEL_TYPES
+from .provider_governance import PROVIDER_GOVERNANCE_MODELS
 
 SCHEMA_PATH = (
     Path(__file__).resolve().parents[2] / "schemas" / "ceres-contracts.schema.json"
@@ -18,11 +19,11 @@ SCHEMA_PATH = (
 def render_schema() -> str:
     """Render the canonical contract JSON Schema."""
     _, schema = models_json_schema(
-        [(model, "validation") for model in MODEL_TYPES],
+        [(model, "validation") for model in MODEL_TYPES + PROVIDER_GOVERNANCE_MODELS],
         ref_template="#/$defs/{model}",
     )
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    schema["title"] = "CERES canonical contracts"
+    schema["title"] = "CERES contracts and provider governance"
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"
 
 
