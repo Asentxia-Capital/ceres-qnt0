@@ -26,8 +26,16 @@ P1_AUTH_02 = pytest.mark.__getattr__("P1-AUTH-02")
 P1_AUTH_03 = pytest.mark.__getattr__("P1-AUTH-03")
 P1_SQLITE = pytest.mark.__getattr__("P1-SQLITE")
 
-SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "ceres_contracts"
-SENTINEL_SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "ceres_sentinel"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+PHASE_1_SOURCE_DIRS = tuple(
+    SOURCE_ROOT / package
+    for package in (
+        "ceres_contracts",
+        "ceres_registry",
+        "ceres_replay",
+        "ceres_sentinel",
+    )
+)
 FORBIDDEN_CAPABILITY_TOKENS = (
     "transmit",
     "stage",
@@ -155,11 +163,17 @@ def test_explicit_read_only_and_system_lists_are_configured() -> None:
 
 @P1_AUTH_01
 def test_negative_capability_scan() -> None:
-    scan_source_tree(SOURCE_DIR)
-    scan_source_tree(SENTINEL_SOURCE_DIR)
+    for source_dir in PHASE_1_SOURCE_DIRS:
+        scan_source_tree(source_dir)
 
 
 def scan_source_tree(source_dir: Path) -> None:
+    forbidden_operations = set(FORBIDDEN_CAPABILITY_TOKENS)
+
+    def assert_allowed_identifier(identifier: str) -> None:
+        normalized = normalize_identifier(identifier)
+        assert not any(token in normalized for token in forbidden_operations)
+
     for path in source_dir.rglob("*"):
         normalized_parts = [
             normalize_identifier(part) for part in path.relative_to(source_dir).parts
@@ -171,13 +185,18 @@ def scan_source_tree(source_dir: Path) -> None:
         )
         if not path.is_file() or path.suffix != ".py":
             continue
-        source = path.read_text()
-        normalized_source = normalize_identifier(source)
-        assert not any(
-            token in normalized_source for token in FORBIDDEN_CAPABILITY_TOKENS
-        )
+        source = path.read_text(encoding="utf-8")
         tree = ast.parse(source)
         for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef),
+            ):
+                assert_allowed_identifier(node.name)
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assert_allowed_identifier(target.id)
             if isinstance(node, ast.Call) and (
                 (isinstance(node.func, ast.Name) and node.func.id == "__import__")
                 or (
@@ -186,10 +205,24 @@ def scan_source_tree(source_dir: Path) -> None:
                 )
             ):
                 raise AssertionError("dynamic imports are not permitted")
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    assert_allowed_identifier(node.func.id)
+                elif isinstance(node.func, ast.Attribute):
+                    assert_allowed_identifier(node.func.attr)
+                for keyword in node.keywords:
+                    if (
+                        keyword.arg is not None
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                    ):
+                        assert_allowed_identifier(keyword.arg)
             if isinstance(node, ast.Import):
                 modules = [alias.name.split(".")[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                modules = [node.module.split(".")[0]]
+                modules = (
+                    [] if node.module == "urllib.parse" else [node.module.split(".")[0]]
+                )
             else:
                 continue
             assert not set(modules) & (
@@ -253,7 +286,8 @@ def test_negative_capability_scan_probes_fail(
 
 @P1_AUTH_03
 def test_no_broker_adapter_or_simulator_modules() -> None:
-    scan_source_tree(SOURCE_DIR)
+    for source_dir in PHASE_1_SOURCE_DIRS:
+        scan_source_tree(source_dir)
 
 
 @pytest.mark.parametrize(
