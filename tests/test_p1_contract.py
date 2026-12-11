@@ -32,6 +32,7 @@ from ceres_contracts.contracts import (
     ReplayManifest,
     TradeSuggestion,
     VersionedIdentifier,
+    exact_remainder,
 )
 from ceres_contracts.schema import SCHEMA_PATH, render_schema
 
@@ -163,10 +164,24 @@ def test_synthetic_fixtures_validate(fixture: str, model: type) -> None:
 
 @P1_CONTRACT_02
 def test_subordinate_record_models_are_versioned() -> None:
-    assert set(SUBORDINATE_RECORD_MODELS)
+    assert set(SUBORDINATE_RECORD_MODELS) == {
+        "InstrumentDefinition",
+        "Bar",
+        "Zone",
+        "StructureState",
+        "FlowState",
+        "Scenario",
+        "PositionObservation",
+        "ChartDelta",
+        "PolicyDecision",
+        "AuditRecord",
+        "ReplayManifest",
+    }
     for model in SUBORDINATE_RECORD_MODELS.values():
         assert model.model_fields["schema_version"].is_required()
-        assert model.model_json_schema()["title"]
+        assert model.model_json_schema()["properties"]["schema_version"]["const"] == (
+            "1.0.0"
+        )
 
 
 @P1_CONTRACT_03
@@ -257,13 +272,86 @@ def test_exact_decimal_wire_parity(
 
 
 @P1_CONTRACT_04
-def test_raw_invalid_operation_is_converted_to_validation_error() -> None:
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("100", True),
+        ("0.05", True),
+        (100, False),
+        (100.0, False),
+        (True, False),
+        ("1e2", True),
+        (" 100", False),
+        ("-0", True),
+        ("", False),
+        ("NaN", False),
+        ("Infinity", False),
+        ("-Infinity", False),
+        ("+1", True),
+        ("9e308", True),
+        ("1" * 29, False),
+        ("1" * 310, False),
+        ("1" * 5000, False),
+    ],
+)
+def test_price_value_wire_schema_parity(value: object, expected: bool) -> None:
+    property_schema = SCHEMA["$defs"]["PriceValue"]["properties"]["value"]
+    assert_validation_parity(
+        pydantic_call=lambda: PriceValue.model_validate(
+            {
+                "schema_version": "1.0.0",
+                "value": value,
+                "tick_size": "0.05",
+                "multiplier": "100",
+                "currency": "USD",
+            }
+        ),
+        json_schema_call=lambda: jsonschema.validate(value, property_schema),
+        expected=expected,
+    )
+
+
+@P1_CONTRACT_04
+@pytest.mark.parametrize(
+    ("value", "tick_size"),
+    [
+        ("9e308", "1e-18"),
+        ("1e308", "0.05"),
+    ],
+)
+def test_large_exact_remainder_is_computable(
+    value: str,
+    tick_size: str,
+) -> None:
+    price = PriceValue.model_validate(
+        {
+            "schema_version": "1.0.0",
+            "value": value,
+            "tick_size": tick_size,
+            "multiplier": "100",
+            "currency": "USD",
+        }
+    )
+    assert exact_remainder(price.value, price.tick_size) == 0
+
+
+@P1_CONTRACT_04
+@pytest.mark.parametrize(
+    ("value", "tick_size"),
+    [
+        ("9e308", "7e-18"),
+        ("1", "1e-999999999999999999"),
+    ],
+)
+def test_large_invalid_or_excessive_remainder_is_rejected(
+    value: str, tick_size: str
+) -> None:
     with pytest.raises(ValidationError):
         PriceValue.model_validate(
             {
                 "schema_version": "1.0.0",
-                "value": "1" * 29,
-                "tick_size": "0.05",
+                "value": value,
+                "tick_size": tick_size,
                 "multiplier": "100",
                 "currency": "USD",
             }
@@ -282,6 +370,56 @@ def test_decimal_object_is_accepted_from_python() -> None:
         }
     )
     assert price.value == Decimal("100")
+
+
+@P1_CONTRACT_04
+@pytest.mark.parametrize(
+    "value",
+    [Decimal("1E+500"), Decimal("1" * 29), Decimal("NaN"), Decimal("Infinity")],
+)
+def test_out_of_bounds_decimal_object_is_rejected(
+    value: Decimal,
+) -> None:
+    with pytest.raises(ValidationError):
+        PriceValue.model_validate(
+            {
+                "schema_version": "1.0.0",
+                "value": value,
+                "tick_size": "0.05",
+                "multiplier": "100",
+                "currency": "USD",
+            }
+        )
+
+
+@P1_CONTRACT_04
+@pytest.mark.parametrize(
+    "value",
+    [Decimal("1E-999"), Decimal("1.234567890123456789012345678e+308")],
+)
+def test_decimal_object_serializes_within_schema(value: Decimal) -> None:
+    adapter = TypeAdapter(ExactDecimal)
+    validated = adapter.validate_python(value)
+    wire = json.loads(adapter.dump_json(validated))
+    for property_schema in EXACT_DECIMAL_PROPERTY_SCHEMAS:
+        jsonschema.validate(wire, property_schema)
+    assert Decimal(wire) == value
+
+
+@P1_CONTRACT_04
+def test_large_wire_decimal_serializes_within_schema() -> None:
+    adapter = TypeAdapter(ExactDecimal)
+    validated = adapter.validate_python("99e308")
+    wire = json.loads(adapter.dump_json(validated))
+    for property_schema in EXACT_DECIMAL_PROPERTY_SCHEMAS:
+        jsonschema.validate(wire, property_schema)
+    assert Decimal(wire) == validated
+
+
+@P1_CONTRACT_04
+def test_exact_remainder_converts_invalid_operation_to_value_error() -> None:
+    with pytest.raises(ValueError):
+        exact_remainder(Decimal("sNaN"), Decimal("1"))
 
 
 @P1_CONTRACT_04
@@ -312,6 +450,15 @@ def test_malformed_policy_publication_lineage_is_rejected() -> None:
     fixture.pop("policy_decision_id")
     with pytest.raises(ValidationError):
         TradeSuggestion.model_validate(fixture)
+
+    audit_fixture = load_fixture("audit_record.json")
+    audit_fixture["policy_decision_id"] = "policy-decision:synthetic-001"
+    audit_fixture["snapshot_id"] = "market-snapshot:synthetic-001"
+    audit_fixture["record_id"] = "trade-suggestion:synthetic-001"
+    audit = AuditRecord.model_validate(audit_fixture)
+    assert audit.policy_decision_id == "policy-decision:synthetic-001"
+    assert audit.snapshot_id == "market-snapshot:synthetic-001"
+    assert audit.record_id == "trade-suggestion:synthetic-001"
 
 
 @P1_CONTRACT_08

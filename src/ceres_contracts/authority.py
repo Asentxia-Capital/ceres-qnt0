@@ -17,10 +17,6 @@ IGNORED_SYSTEM_VARIABLE_NAMES: frozenset[str] = frozenset(
         "RUNNER_OS",
         "RUNNER_TEMP",
         "RUNNER_TOOL_CACHE",
-        "GIT_CONFIG_KEY_0",
-        "GIT_CONFIG_KEY_1",
-        "GIT_CONFIG_KEY_2",
-        "GIT_CONFIG_KEY_3",
     }
 )
 CREDENTIAL_NAME_MARKERS: tuple[str, ...] = (
@@ -75,7 +71,11 @@ def assert_no_order_capable_credential(
 ) -> None:
     """Tripwire: reject credential-like names except explicit read-only names."""
     for name in environment:
-        if name in read_only_credential_names or name in ignored_system_variable_names:
+        if (
+            name in read_only_credential_names
+            or name in ignored_system_variable_names
+            or name.startswith("GIT_CONFIG_KEY_")
+        ):
             continue
         upper_name = name.upper()
         if any(marker in upper_name for marker in CREDENTIAL_NAME_MARKERS):

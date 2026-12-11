@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, MIN_EMIN, Decimal, InvalidOperation, localcontext
 from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
     PlainValidator,
     WithJsonSchema,
     model_validator,
@@ -17,6 +18,7 @@ from pydantic import (
 
 SCHEMA_VERSION = "1.0.0"
 MAX_INT64 = 2**63 - 1
+MAX_REMAINDER_PRECISION = 1000
 EXACT_DECIMAL_PATTERN = re.compile(
     r"^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\s\S])))"
     r"[+-]?[0-9]+(?:\.[0-9]+)?"
@@ -30,6 +32,8 @@ def parse_exact_decimal(value: object) -> Decimal:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("exact decimal must be finite")
+        if EXACT_DECIMAL_PATTERN.fullmatch(str(value)) is None:
+            raise ValueError("exact decimal object exceeds wire bounds")
         return value
     if isinstance(value, str):
         if EXACT_DECIMAL_PATTERN.fullmatch(value) is None:
@@ -39,6 +43,39 @@ def parse_exact_decimal(value: object) -> Decimal:
         except InvalidOperation as error:
             raise ValueError("exact decimal string is not representable") from error
     raise ValueError("exact decimal input must be Decimal or string")
+
+
+def serialize_exact_decimal(value: Decimal) -> str:
+    rendered = str(value)
+    if EXACT_DECIMAL_PATTERN.fullmatch(rendered):
+        return rendered
+    parts = value.as_tuple()
+    coefficient = "".join(str(digit) for digit in parts.digits)
+    return f"{'-' if parts.sign else ''}{coefficient}e{parts.exponent}"
+
+
+def exact_remainder(value: Decimal, tick_size: Decimal) -> Decimal:
+    """Compute modulo with enough precision and translate arithmetic failures."""
+    try:
+        with localcontext() as context:
+            precision = (
+                max(
+                    len(value.as_tuple().digits),
+                    len(tick_size.as_tuple().digits),
+                )
+                + abs(value.adjusted() - tick_size.adjusted())
+                + 4
+            )
+            if precision > MAX_REMAINDER_PRECISION:
+                raise ValueError("exact decimal modulo exceeds precision limit")
+            if value.adjusted() + 1 > MAX_EMAX or tick_size.adjusted() - 1 < MIN_EMIN:
+                raise ValueError("exact decimal modulo exceeds exponent limit")
+            context.prec = precision
+            context.Emax = max(context.Emax, value.adjusted() + 1)
+            context.Emin = min(context.Emin, tick_size.adjusted() - 1)
+            return value % tick_size
+    except InvalidOperation as error:
+        raise ValueError("exact decimal modulo is not computable") from error
 
 
 def absolute_end_json_schema(pattern: str) -> WithJsonSchema:
@@ -55,6 +92,7 @@ def absolute_end_json_schema(pattern: str) -> WithJsonSchema:
 ExactDecimal = Annotated[
     Decimal,
     PlainValidator(parse_exact_decimal),
+    PlainSerializer(serialize_exact_decimal, return_type=str),
     WithJsonSchema(
         {
             "type": "string",
@@ -126,7 +164,7 @@ class PriceValue(CeresBaseModel):
             raise ValueError("multiplier must be positive")
         if self.value < 0:
             raise ValueError("value cannot be negative")
-        if self.value % self.tick_size != 0:
+        if exact_remainder(self.value, self.tick_size) != 0:
             raise ValueError("value must be an exact multiple of tick_size")
         return self
 

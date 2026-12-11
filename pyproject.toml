@@ -35,7 +35,8 @@ markers = [
   "P1-CONTRACT-08: separate PolicyDecision and AuditRecord",
   "P1-AUTH-01: negative execution-capability scan",
   "P1-AUTH-02: no order-capable credential",
-  "P1-AUTH-03: no broker adapter or simulator import path",
+  "P1-AUTH-03: no broker adapter or simulator path",
+  "P1-SQLITE: SQLite version guard and owner override",
 ]
 
 [tool.ruff]
