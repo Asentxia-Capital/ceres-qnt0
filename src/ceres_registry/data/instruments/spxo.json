@@ -1,0 +1,154 @@
+{
+  "registry_version": "1",
+  "series_id": "spxo",
+  "revision_id": "spxo:2026-11-09",
+  "instrument_id": "spxo:2026-11-09",
+  "canonical_symbol": "SPXO",
+  "source_symbol": "SPXO",
+  "product_type": "option",
+  "role": "retained",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "spxo.currency",
+    "value": null,
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      }
+    ],
+    "note": "The comparison table's notional example is labeled approximate and is not an exact currency contract term."
+  },
+  "multiplier": {
+    "status": "todo-verify",
+    "fact_id": "spxo.multiplier",
+    "value": null,
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      }
+    ],
+    "note": "The comparison table gives an approximate notional size, not an exact SPXO multiplier."
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "spxo.tick",
+    "tiers": [],
+    "citations": [
+      {
+        "url": "https://www.cboe.com/notices/content/?id=61537",
+        "accessed": "2026-12-11",
+        "quote": "Notice 61537 does not state an SPXO minimum tick."
+      }
+    ],
+    "note": "No official SPXO tick schedule was confirmed."
+  },
+  "settlement_style": {
+    "status": "verified",
+    "fact_id": "spxo.settlement-style",
+    "value": "cash",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      },
+      {
+        "url": "https://www.cboe.com/notices/content/?id=61537",
+        "accessed": "2026-12-11",
+        "quote": "SPXO AM-settled options will expire at the opening of trading on their expiration date and will settle to the SPX opening settlement price (SET)."
+      }
+    ]
+  },
+  "settlement": {
+    "status": "verified",
+    "fact_id": "spxo.settlement",
+    "timing": "am",
+    "value_reference": "set-opening",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/notices/content/?id=61537",
+        "accessed": "2026-12-11",
+        "quote": "SPXO AM-settled options will expire at the opening of trading on their expiration date and will settle to the SPX opening settlement price (SET)."
+      },
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      }
+    ]
+  },
+  "expiration": {
+    "status": "verified",
+    "fact_id": "spxo.expiration",
+    "listing_type": "explicit-dates",
+    "dates": [
+      "2026-11-18",
+      "2026-12-16"
+    ],
+    "citations": [
+      {
+        "url": "https://www.cboe.com/notices/content/?id=61537",
+        "accessed": "2026-12-11",
+        "quote": "SPXO Weekly Expirations: November 18, 2026 and December 16th, 2026. Effective trade date November 9, 2026."
+      },
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      }
+    ]
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "spxo.last-trading.clock",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/notices/content/?id=61537",
+        "accessed": "2026-12-11",
+        "quote": "On the final trading day prior to an SPXO series' AM settlement (expiration), trading in that series will cease at 4:00pm on regular trading days and will not resume for that evening's GTH session."
+      }
+    ],
+    "note": "Notice 61537 says trading ceases at 4:00pm and does not resume that evening's GTH session, but it does not state the timezone."
+  },
+  "exercise_style": {
+    "status": "verified",
+    "fact_id": "spxo.exercise",
+    "value": "european",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "SPXO exercise style: European."
+      }
+    ]
+  },
+  "session_calendar_series": "cboe-us-options",
+  "effective_from_local": {
+    "date": "2026-11-09",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cboe.com/notices/content/?id=61537",
+  "citations": [
+    {
+      "url": "https://www.cboe.com/notices/content/?id=61537",
+      "accessed": "2026-12-11",
+      "quote": "SPXO shares the same trading schedule as SPX Options, including participation in Global Trading Hours (GTH)."
+    },
+    {
+      "url": "https://www.cboe.com/notices/content/?id=61537",
+      "accessed": "2026-12-11",
+      "quote": "SPXO AM-settled options will expire at the opening of trading on their expiration date and will settle to the SPX opening settlement price (SET)."
+    },
+    {
+      "url": "https://www.cboe.com/notices/content/?id=61537",
+      "accessed": "2026-12-11",
+      "quote": "SPXO Weekly Expirations: November 18, 2026 and December 16th, 2026. Effective trade date November 9, 2026."
+    }
+  ]
+}

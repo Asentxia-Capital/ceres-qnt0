@@ -1,0 +1,73 @@
+{
+  "registry_version": "1",
+  "series_id": "spy",
+  "revision_id": "spy:2026-12-11",
+  "instrument_id": "spy:2026-12-11",
+  "canonical_symbol": "SPY",
+  "source_symbol": "SPY",
+  "product_type": "underlying",
+  "role": "context",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "spy.currency",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "multiplier": {
+    "status": "todo-verify",
+    "fact_id": "spy.multiplier",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "spy.tick",
+    "tiers": [],
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "settlement_style": {
+    "status": "todo-verify",
+    "fact_id": "spy.settlement-style",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "settlement": {
+    "status": "todo-verify",
+    "fact_id": "spy.settlement",
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "expiration": {
+    "status": "todo-verify",
+    "fact_id": "spy.expiration",
+    "listing_type": "explicit-dates",
+    "dates": [],
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "spy.last-trading",
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "session_calendar_series": null,
+  "session": {
+    "status": "todo-verify",
+    "fact_id": "spy.session",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+  },
+  "effective_from_local": {
+    "date": "2026-12-11",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": null,
+  "citations": []
+}

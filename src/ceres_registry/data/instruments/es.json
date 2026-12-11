@@ -1,0 +1,153 @@
+{
+  "registry_version": "1",
+  "series_id": "es",
+  "revision_id": "es:2026-12-11",
+  "instrument_id": "es:2026-12-11",
+  "canonical_symbol": "ES",
+  "source_symbol": "ES",
+  "product_type": "future",
+  "role": "context",
+  "currency": {
+    "status": "verified",
+    "fact_id": "es.currency",
+    "value": "USD",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/introduction-to-equity-index-products/discover-equity-index-notional-value-and-price",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini S&P 500 futures contract has a fixed multiplier of $50 per contract."
+      }
+    ]
+  },
+  "multiplier": {
+    "status": "verified",
+    "fact_id": "es.multiplier",
+    "value": "50",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/introduction-to-equity-index-products/discover-equity-index-notional-value-and-price",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini S&P 500 futures contract has a fixed multiplier of $50 per contract."
+      },
+      {
+        "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini S&P 500 futures contract is $50 x the S&P 500 Index."
+      }
+    ]
+  },
+  "tick_schedule": {
+    "status": "verified",
+    "fact_id": "es.tick",
+    "tiers": [
+      {
+        "relation": "all",
+        "tick": "0.25"
+      }
+    ],
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/introduction-to-equity-index-products/discover-equity-index-notional-value-and-price",
+        "accessed": "2026-12-11",
+        "quote": "E-mini S&P500 futures contracts have a minimum price fluctuation of a quarter of an index point or 0.25."
+      }
+    ]
+  },
+  "settlement_style": {
+    "status": "verified",
+    "fact_id": "es.settlement-style",
+    "value": "cash",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+        "accessed": "2026-12-11",
+        "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+      }
+    ]
+  },
+  "settlement": {
+    "status": "verified",
+    "fact_id": "es.settlement",
+    "value_reference": "spot-value",
+    "timing_detail": {
+      "status": "todo-verify",
+      "fact_id": "es.settlement.timing",
+      "value": null,
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+          "accessed": "2026-12-11",
+          "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+        }
+      ],
+      "note": "The CME overview says cash settlement to the spot value on the 3rd Friday and does not use an AM or PM label."
+    },
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+        "accessed": "2026-12-11",
+        "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+      }
+    ]
+  },
+  "expiration": {
+    "status": "verified",
+    "fact_id": "es.expiration",
+    "listing_type": "quarterly-weekday",
+    "months": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "weekday": 4,
+    "nth": 3,
+    "holiday_adjustment_status": "todo-verify",
+    "holiday_adjustment_fact_id": "es.expiration.holiday-adjustment",
+    "holiday_adjustment_note": "The CME overview names the 3rd Friday and does not state a holiday adjustment.",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+        "accessed": "2026-12-11",
+        "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+      }
+    ]
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "es.last-trading",
+    "note": "A termination clock was not confirmed from a CME page retrieved for this registry.",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+        "accessed": "2026-12-11",
+        "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+      }
+    ]
+  },
+  "session_calendar_series": "cme-globex-equity-index",
+  "effective_from_local": {
+    "date": "2026-12-11",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+  "citations": [
+    {
+      "url": "https://www.cmegroup.com/education/courses/introduction-to-equity-index-products/discover-equity-index-notional-value-and-price",
+      "accessed": "2026-12-11",
+      "quote": "The E-mini S&P 500 futures contract has a fixed multiplier of $50 per contract."
+    },
+    {
+      "url": "https://www.cmegroup.com/education/courses/introduction-to-equity-index-products/discover-equity-index-notional-value-and-price",
+      "accessed": "2026-12-11",
+      "quote": "E-mini S&P500 futures contracts have a minimum price fluctuation of a quarter of an index point or 0.25."
+    },
+    {
+      "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+      "accessed": "2026-12-11",
+      "quote": "ES futures expire on a quarterly basis, settling in cash to the spot value of the S&P 500 Index on the 3rd Fridays of March, June, September, and December."
+    }
+  ]
+}

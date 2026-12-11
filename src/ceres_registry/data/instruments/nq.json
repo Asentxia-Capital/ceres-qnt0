@@ -1,0 +1,158 @@
+{
+  "registry_version": "1",
+  "series_id": "nq",
+  "revision_id": "nq:2026-12-11",
+  "instrument_id": "nq:2026-12-11",
+  "canonical_symbol": "NQ",
+  "source_symbol": "NQ",
+  "product_type": "future",
+  "role": "context",
+  "currency": {
+    "status": "verified",
+    "fact_id": "nq.currency",
+    "value": "USD",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini Nasdaq-100 futures contract is $20 x the Nasdaq-100 index and has a minimum tick of 0.25 index points."
+      },
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Each futures contract shall be valued at $20.00 times the Nasdaq-100 Index. The minimum price increment shall be 0.25 Index points, equal to $5.00 per contract."
+      }
+    ]
+  },
+  "multiplier": {
+    "status": "verified",
+    "fact_id": "nq.multiplier",
+    "value": "20",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini Nasdaq-100 futures contract is $20 x the Nasdaq-100 index and has a minimum tick of 0.25 index points."
+      },
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Each futures contract shall be valued at $20.00 times the Nasdaq-100 Index. The minimum price increment shall be 0.25 Index points, equal to $5.00 per contract."
+      }
+    ]
+  },
+  "tick_schedule": {
+    "status": "verified",
+    "fact_id": "nq.tick",
+    "tiers": [
+      {
+        "relation": "all",
+        "tick": "0.25"
+      }
+    ],
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html",
+        "accessed": "2026-12-11",
+        "quote": "The E-mini Nasdaq-100 futures contract is $20 x the Nasdaq-100 index and has a minimum tick of 0.25 index points."
+      },
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Each futures contract shall be valued at $20.00 times the Nasdaq-100 Index. The minimum price increment shall be 0.25 Index points, equal to $5.00 per contract."
+      }
+    ]
+  },
+  "settlement_style": {
+    "status": "verified",
+    "fact_id": "nq.settlement-style",
+    "value": "cash",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+      }
+    ]
+  },
+  "settlement": {
+    "status": "verified",
+    "fact_id": "nq.settlement",
+    "value_reference": "special-opening-quotation",
+    "timing_detail": {
+      "status": "todo-verify",
+      "fact_id": "nq.settlement.timing",
+      "value": null,
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+          "accessed": "2026-12-11",
+          "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+        }
+      ],
+      "note": "CME rule 35903 states a special opening quotation and does not use an AM or PM label."
+    },
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+      }
+    ]
+  },
+  "expiration": {
+    "status": "verified",
+    "fact_id": "nq.expiration",
+    "listing_type": "quarterly-weekday",
+    "months": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "weekday": 4,
+    "nth": 3,
+    "holiday_adjustment_status": "todo-verify",
+    "holiday_adjustment_fact_id": "nq.expiration.holiday-adjustment",
+    "holiday_adjustment_note": "Rule 35903 names the third Friday and a following-day fallback if Nasdaq does not open; that fallback is not encoded as a verified adjustment.",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+      }
+    ]
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "nq.last-trading",
+    "note": "Rule 35903 states the settlement day and does not state the last trading clock in the section retrieved for this registry.",
+    "citations": [
+      {
+        "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+        "accessed": "2026-12-11",
+        "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+      }
+    ]
+  },
+  "session_calendar_series": "cme-globex-equity-index",
+  "effective_from_local": {
+    "date": "2026-12-11",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html",
+  "citations": [
+    {
+      "url": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html",
+      "accessed": "2026-12-11",
+      "quote": "The E-mini Nasdaq-100 futures contract is $20 x the Nasdaq-100 index and has a minimum tick of 0.25 index points."
+    },
+    {
+      "url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+      "accessed": "2026-12-11",
+      "quote": "Delivery shall be by cash settlement. The Final Settlement Price shall be a special opening quotation of the Index, determined on the third Friday of the delivery month."
+    }
+  ]
+}

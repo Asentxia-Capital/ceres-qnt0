@@ -1,0 +1,1078 @@
+{
+  "registry_version": "1",
+  "calendar_id": "cboe-us-options:2026",
+  "series_id": "cboe-us-options",
+  "revision_id": "cboe-us-options:2026",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2026-01-01",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "coverage_start": "2026-01-01",
+  "coverage_end": "2028-01-01",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "cboe-index.holidays",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "cboe-index.rth",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "09:30",
+          "end_weekday": 0,
+          "end_local": "16:15"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "09:30",
+          "end_weekday": 1,
+          "end_local": "16:15"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "09:30",
+          "end_weekday": 2,
+          "end_local": "16:15"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "09:30",
+          "end_weekday": 3,
+          "end_local": "16:15"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "09:30",
+          "end_weekday": 4,
+          "end_local": "16:15"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-options/",
+          "accessed": "2026-12-11",
+          "quote": "Index Options: Global Trading Hours 8:15 p.m. to 9:25 a.m.; Regular Trading Hours (RTH) 9:30 a.m. to 4:15 p.m.; Curb 4:15 p.m. to 5:00 p.m."
+        },
+        {
+          "url": "https://www.cboe.com/about/global-trading-hours/",
+          "accessed": "2026-12-11",
+          "quote": "GTH opens Sunday evening (8:15 p.m. ET / 7:15 p.m. CT)."
+        }
+      ]
+    },
+    {
+      "kind": "gth",
+      "status": "verified",
+      "fact_id": "cboe-index.gth",
+      "windows": [
+        {
+          "start_weekday": 6,
+          "start_local": "20:15",
+          "end_weekday": 0,
+          "end_local": "09:25"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "20:15",
+          "end_weekday": 1,
+          "end_local": "09:25"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "20:15",
+          "end_weekday": 2,
+          "end_local": "09:25"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "20:15",
+          "end_weekday": 3,
+          "end_local": "09:25"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "20:15",
+          "end_weekday": 4,
+          "end_local": "09:25"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-options/",
+          "accessed": "2026-12-11",
+          "quote": "Index Options: Global Trading Hours 8:15 p.m. to 9:25 a.m.; Regular Trading Hours (RTH) 9:30 a.m. to 4:15 p.m.; Curb 4:15 p.m. to 5:00 p.m."
+        },
+        {
+          "url": "https://www.cboe.com/about/global-trading-hours/",
+          "accessed": "2026-12-11",
+          "quote": "GTH opens Sunday evening (8:15 p.m. ET / 7:15 p.m. CT)."
+        }
+      ]
+    },
+    {
+      "kind": "curb",
+      "status": "verified",
+      "fact_id": "cboe-index.curb",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "16:15",
+          "end_weekday": 0,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "16:15",
+          "end_weekday": 1,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "16:15",
+          "end_weekday": 2,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "16:15",
+          "end_weekday": 3,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "16:15",
+          "end_weekday": 4,
+          "end_local": "17:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-options/",
+          "accessed": "2026-12-11",
+          "quote": "Index Options: Global Trading Hours 8:15 p.m. to 9:25 a.m.; Regular Trading Hours (RTH) 9:30 a.m. to 4:15 p.m.; Curb 4:15 p.m. to 5:00 p.m."
+        }
+      ]
+    },
+    {
+      "kind": "overnight",
+      "status": "verified-not-listed",
+      "fact_id": "cboe-index.overnight",
+      "windows": [],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-options/",
+          "accessed": "2026-12-11",
+          "quote": "The index-options table lists Global Trading Hours, Regular Trading Hours, and Curb, and does not list an overnight session."
+        }
+      ],
+      "note": "Distinct from GTH. The official hours table does not assign it a window."
+    }
+  ],
+  "holidays": [
+    {
+      "name": "New Year's Day",
+      "date": "2026-01-01",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-01-01",
+            "start_local": "20:15",
+            "end_date": "2026-01-02",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Thu) to 9:25 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "New Year's Day,2026-01-01,None,8:15 PM (Thu) to 9:25 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Martin Luther King Jr. Day",
+      "date": "2026-01-19",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-01-18",
+            "start_local": "20:15",
+            "end_date": "2026-01-19",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-01-19",
+            "start_local": "20:15",
+            "end_date": "2026-01-20",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Martin Luther King Jr. Day,2026-01-19,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Presidents' Day",
+      "date": "2026-02-16",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-02-15",
+            "start_local": "20:15",
+            "end_date": "2026-02-16",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-02-16",
+            "start_local": "20:15",
+            "end_date": "2026-02-17",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Presidents' Day,2026-02-16,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Good Friday",
+      "date": "2026-04-03",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": []
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH None",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Good Friday,2026-04-03,None,None"
+        }
+      ]
+    },
+    {
+      "name": "Memorial Day",
+      "date": "2026-05-25",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-05-24",
+            "start_local": "20:15",
+            "end_date": "2026-05-25",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-05-25",
+            "start_local": "20:15",
+            "end_date": "2026-05-26",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Memorial Day,2026-05-25,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Juneteenth Holiday",
+      "date": "2026-06-19",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-06-18",
+            "start_local": "20:15",
+            "end_date": "2026-06-19",
+            "end_local": "11:30"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Thu) to 11:30 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Juneteenth Holiday,2026-06-19,None,8:15 PM (Thu) to 11:30 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Independence Day Observed",
+      "date": "2026-07-03",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-07-02",
+            "start_local": "20:15",
+            "end_date": "2026-07-03",
+            "end_local": "11:30"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Thu) to 11:30 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Independence Day Observed,2026-07-03,None,8:15 PM (Thu) to 11:30 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Labor Day",
+      "date": "2026-09-07",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-09-06",
+            "start_local": "20:15",
+            "end_date": "2026-09-07",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-09-07",
+            "start_local": "20:15",
+            "end_date": "2026-09-08",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Labor Day,2026-09-07,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Thanksgiving Day",
+      "date": "2026-11-26",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-11-25",
+            "start_local": "20:15",
+            "end_date": "2026-11-26",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-11-26",
+            "start_local": "20:15",
+            "end_date": "2026-11-27",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Thanksgiving Day,2026-11-26,None,8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Thanksgiving Early Close",
+      "date": "2026-11-27",
+      "early_close": true,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-11-27",
+            "start_local": "09:30",
+            "end_date": "2026-11-27",
+            "end_local": "13:00"
+          }
+        ]
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-11-25",
+            "start_local": "20:15",
+            "end_date": "2026-11-26",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2026-11-26",
+            "start_local": "20:15",
+            "end_date": "2026-11-27",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH 09:30:00 - 13:00:00; GTH 8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Thanksgiving Early Close,2026-11-27,09:30:00 - 13:00:00,8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Christmas Early Close",
+      "date": "2026-12-24",
+      "early_close": true,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-12-24",
+            "start_local": "09:30",
+            "end_date": "2026-12-24",
+            "end_local": "13:00"
+          }
+        ]
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2026-12-23",
+            "start_local": "20:15",
+            "end_date": "2026-12-24",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH 09:30:00 - 13:00:00; GTH 8:15 PM (Wed) to 9:25 AM (Thu)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Christmas Early Close,2026-12-24,09:30:00 - 13:00:00,8:15 PM (Wed) to 9:25 AM (Thu)"
+        }
+      ]
+    },
+    {
+      "name": "Christmas Day",
+      "date": "2026-12-25",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": []
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH None",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Christmas Day,2026-12-25,None,None"
+        }
+      ]
+    },
+    {
+      "name": "New Year's Day",
+      "date": "2027-01-01",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": []
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH None",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "New Year's Day,2027-01-01,None,None"
+        }
+      ]
+    },
+    {
+      "name": "Martin Luther King Jr. Day",
+      "date": "2027-01-18",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-01-17",
+            "start_local": "20:15",
+            "end_date": "2027-01-18",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-01-18",
+            "start_local": "20:15",
+            "end_date": "2027-01-19",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Martin Luther King Jr. Day,2027-01-18,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Presidents' Day",
+      "date": "2027-02-15",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-02-14",
+            "start_local": "20:15",
+            "end_date": "2027-02-15",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-02-15",
+            "start_local": "20:15",
+            "end_date": "2027-02-16",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Presidents' Day,2027-02-15,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Good Friday",
+      "date": "2027-03-26",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": []
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH None",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Good Friday,2027-03-26,None,None"
+        }
+      ]
+    },
+    {
+      "name": "Memorial Day",
+      "date": "2027-05-31",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-05-30",
+            "start_local": "20:15",
+            "end_date": "2027-05-31",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-05-31",
+            "start_local": "20:15",
+            "end_date": "2027-06-01",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Memorial Day,2027-05-31,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Juneteenth Observed",
+      "date": "2027-06-18",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-06-17",
+            "start_local": "20:15",
+            "end_date": "2027-06-18",
+            "end_local": "11:30"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Thu) to 11:30 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Juneteenth Observed,2027-06-18,None,8:15 PM (Thu) to 11:30 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Independence Day Observed",
+      "date": "2027-07-05",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-07-04",
+            "start_local": "20:15",
+            "end_date": "2027-07-05",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-07-05",
+            "start_local": "20:15",
+            "end_date": "2027-07-06",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Independence Day Observed,2027-07-05,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Labor Day",
+      "date": "2027-09-06",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-09-05",
+            "start_local": "20:15",
+            "end_date": "2027-09-06",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-09-06",
+            "start_local": "20:15",
+            "end_date": "2027-09-07",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Labor Day,2027-09-06,None,8:15 PM (Sun) to 11:30 AM (Mon) and 8:15 PM (Mon) to 9:25 AM (Tue)"
+        }
+      ]
+    },
+    {
+      "name": "Thanksgiving Day",
+      "date": "2027-11-25",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-11-24",
+            "start_local": "20:15",
+            "end_date": "2027-11-25",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-11-25",
+            "start_local": "20:15",
+            "end_date": "2027-11-26",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH 8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Thanksgiving Day,2027-11-25,None,8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Thanksgiving Early Close",
+      "date": "2027-11-26",
+      "early_close": true,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-11-26",
+            "start_local": "09:30",
+            "end_date": "2027-11-26",
+            "end_local": "13:00"
+          }
+        ]
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": [
+          {
+            "start_date": "2027-11-24",
+            "start_local": "20:15",
+            "end_date": "2027-11-25",
+            "end_local": "11:30"
+          },
+          {
+            "start_date": "2027-11-25",
+            "start_local": "20:15",
+            "end_date": "2027-11-26",
+            "end_local": "09:25"
+          }
+        ]
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH 09:30:00 - 13:00:00; GTH 8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Thanksgiving Early Close,2027-11-26,09:30:00 - 13:00:00,8:15 PM (Wed) to 11:30 AM (Thu) and 8:15 PM (Thu) to 9:25 AM (Fri)"
+        }
+      ]
+    },
+    {
+      "name": "Christmas Day Observed",
+      "date": "2027-12-24",
+      "early_close": false,
+      "rth": {
+        "status": "verified",
+        "fact_id": "cboe-index.rth.holiday",
+        "windows": []
+      },
+      "gth": {
+        "status": "verified",
+        "fact_id": "cboe-index.gth.holiday",
+        "windows": []
+      },
+      "curb": {
+        "status": "todo-verify",
+        "fact_id": "cboe-index.curb.holiday",
+        "windows": [],
+        "note": "The Cboe holiday table states regular and global hours and does not state whether curb is open."
+      },
+      "source_text": "RTH None; GTH None",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/us/options/holidays/csv/",
+          "accessed": "2026-12-11",
+          "quote": "Christmas Day Observed,2027-12-24,None,None"
+        }
+      ]
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.cboe.com/us/options/holidays/csv/",
+      "accessed": "2026-12-11",
+      "quote": "2026 and 2027 Options Holiday Schedule"
+    }
+  ]
+}

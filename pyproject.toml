@@ -5,11 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "ceres-contracts"
 version = "0.1.0"
-description = "Pydantic v2 contracts and authority boundary for CERES"
+description = "Pydantic v2 contracts, authority boundary, and instrument registry for CERES"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "pydantic>=2.10,<3",
   "pyyaml>=6,<7",
+  "tzdata>=2025.2",
 ]
 
 [dependency-groups]
@@ -20,7 +21,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ceres_contracts"]
+packages = ["src/ceres_contracts", "src/ceres_registry"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
@@ -41,6 +42,12 @@ markers = [
   "P1-ENTITLEMENTS: fail-closed provider entitlements",
   "P1-CAPABILITIES: complete source capability matrix",
   "P1-TIMESTAMPS: provider timestamp mappings and replay availability",
+  "P1-CALENDAR-01: effective-dated instrument selection",
+  "P1-CALENDAR-02: RTH, GTH, curb, and overnight separation",
+  "P1-CALENDAR-03: DST and AM/PM settlement",
+  "P1-CALENDAR-04: Cboe half-day and expiration calendar",
+  "P1-CALENDAR-05: revision propagation and invalidation",
+  "P1-CALENDAR-06: no hard-coded market-hours value in src",
 ]
 
 [tool.ruff]

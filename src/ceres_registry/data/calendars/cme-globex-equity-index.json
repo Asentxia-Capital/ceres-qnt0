@@ -1,0 +1,143 @@
+{
+  "registry_version": "1",
+  "calendar_id": "cme-globex-equity-index:2026-12-11",
+  "series_id": "cme-globex-equity-index",
+  "revision_id": "cme-globex-equity-index:2026-12-11",
+  "timezone": "America/Chicago",
+  "effective_from_local": {
+    "date": "2026-12-11",
+    "time": "00:00",
+    "timezone": "America/Chicago"
+  },
+  "effective_to_local": null,
+  "coverage_start": "2026-12-11",
+  "coverage_end": "2027-12-11",
+  "holiday_list": "unknown",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "todo-verify",
+  "holiday_fact_id": "cme.holiday-calendar",
+  "holiday_note": "No official CME holiday calendar was confirmed for this registry, so Globex hours are not applied to a date.",
+  "sessions": [
+    {
+      "kind": "globex",
+      "status": "verified",
+      "fact_id": "cme.session.globex",
+      "windows": [
+        {
+          "start_weekday": 6,
+          "start_local": "17:00",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "17:00",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "17:00",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "17:00",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "17:00",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 5:00 p.m. \u2013 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. \u2013 5:00 p.m. CT."
+        },
+        {
+          "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+          "accessed": "2026-12-11",
+          "quote": "The futures contract trades Sunday through Friday, from 5 p.m. to 4 p.m. Central Time (CT)."
+        }
+      ]
+    },
+    {
+      "kind": "maintenance",
+      "status": "verified",
+      "fact_id": "cme.session.maintenance",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "16:00",
+          "end_weekday": 0,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "16:00",
+          "end_weekday": 1,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "16:00",
+          "end_weekday": 2,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "16:00",
+          "end_weekday": 3,
+          "end_local": "17:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 5:00 p.m. \u2013 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. \u2013 5:00 p.m. CT."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "rth",
+      "fact_id": "cme.session.rth"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "gth",
+      "fact_id": "cme.session.gth"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "curb",
+      "fact_id": "cme.session.curb"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "overnight",
+      "fact_id": "cme.session.overnight"
+    }
+  ],
+  "holidays": [],
+  "citations": []
+}

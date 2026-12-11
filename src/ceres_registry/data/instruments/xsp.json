@@ -1,0 +1,190 @@
+{
+  "registry_version": "1",
+  "series_id": "xsp",
+  "revision_id": "xsp:2025-06-13",
+  "instrument_id": "xsp:2025-06-13",
+  "canonical_symbol": "XSP",
+  "source_symbol": "XSP",
+  "product_type": "option",
+  "role": "retained",
+  "currency": {
+    "status": "verified",
+    "fact_id": "xsp.currency",
+    "value": "USD",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "Multiplier 100. One point equals $100."
+      }
+    ]
+  },
+  "multiplier": {
+    "status": "verified",
+    "fact_id": "xsp.multiplier",
+    "value": "100",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "Multiplier 100. One point equals $100."
+      }
+    ]
+  },
+  "tick_schedule": {
+    "status": "verified",
+    "fact_id": "xsp.tick",
+    "tiers": [
+      {
+        "relation": "all",
+        "tick": "0.01"
+      }
+    ],
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "The minimum tick for XSP options is 0.01 ($1.00) for all series, including LEAPS."
+      }
+    ]
+  },
+  "settlement_style": {
+    "status": "verified",
+    "fact_id": "xsp.settlement-style",
+    "value": "cash",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      },
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "The exercise settlement value, XSP, is one-tenth (1/10th) the official closing price of the S&P 500 Index as reported by Standard & Poor's on the last trading day of the expiring series."
+      }
+    ]
+  },
+  "settlement": {
+    "status": "verified",
+    "fact_id": "xsp.settlement",
+    "timing": "pm",
+    "value_reference": "one-tenth-spx-official-close",
+    "cash_delivery": "business-day-following-expiration",
+    "rounding": {
+      "status": "todo-verify",
+      "fact_id": "xsp.settlement.rounding",
+      "value": null,
+      "citations": [
+        {
+          "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+          "accessed": "2026-12-11",
+          "quote": "The exercise settlement value, XSP, is one-tenth (1/10th) the official closing price of the S&P 500 Index as reported by Standard & Poor's on the last trading day of the expiring series."
+        }
+      ],
+      "note": "XSP specifications state one-tenth of the official SPX closing price and do not state a rounding mode."
+    },
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "The exercise settlement value, XSP, is one-tenth (1/10th) the official closing price of the S&P 500 Index as reported by Standard & Poor's on the last trading day of the expiring series."
+      },
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      }
+    ]
+  },
+  "expiration": {
+    "status": "verified",
+    "fact_id": "xsp.expiration",
+    "listing_type": "weekday-set",
+    "weekdays": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "holiday_adjustment": "preceding-business-day",
+    "monday_holiday_adjustment": "following-business-day",
+    "holiday_adjustment_status": "verified",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "SPXW settlement dates: Mon., Tue., Wed., Th., Fri., 3rd Fri. and Last Trading Day of Month."
+      },
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "In the case of a holiday on the settlement date, the settlement date is moved back one business day (e.g. from Friday to Thursday), with the exception of Monday Weeklys, where the settlement date will move forward one business day (i.e. Monday to Tuesday)."
+      }
+    ]
+  },
+  "last_trading": {
+    "status": "verified",
+    "fact_id": "xsp.last-trading",
+    "day": "expiration-date",
+    "local_time": "15:00",
+    "timezone": "America/Chicago",
+    "half_day": {
+      "status": "todo-verify",
+      "fact_id": "xsp.last-trading.half-day",
+      "note": "XSP specifications state a 3:00 p.m. Chicago close for expiring weeklies and do not state a half-day cutoff.",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+          "accessed": "2026-12-11",
+          "quote": "On the last trading day, trading in both expiring Mini-SPX (XSP) Weeklys and End of Month closes at 3:00 p.m. (Chicago)."
+        }
+      ]
+    },
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "On the last trading day, trading in both expiring Mini-SPX (XSP) Weeklys and End of Month closes at 3:00 p.m. (Chicago)."
+      }
+    ]
+  },
+  "exercise_style": {
+    "status": "verified",
+    "fact_id": "xsp.exercise",
+    "value": "european",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+        "accessed": "2026-12-11",
+        "quote": "European - Mini-SPX Index options generally may be exercised only on the expiration date."
+      }
+    ]
+  },
+  "session_calendar_series": "cboe-us-options",
+  "effective_from_local": {
+    "date": "2025-06-13",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+  "citations": [
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+      "accessed": "2026-12-11",
+      "quote": "Multiplier 100. One point equals $100."
+    },
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+      "accessed": "2026-12-11",
+      "quote": "The minimum tick for XSP options is 0.01 ($1.00) for all series, including LEAPS."
+    },
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/xsp-options/specifications",
+      "accessed": "2026-12-11",
+      "quote": "The exercise settlement value, XSP, is one-tenth (1/10th) the official closing price of the S&P 500 Index as reported by Standard & Poor's on the last trading day of the expiring series."
+    }
+  ]
+}
