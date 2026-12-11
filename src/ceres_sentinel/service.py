@@ -1363,7 +1363,9 @@ def _dependency_continuity_token(
     health: DependencyHealth,
     requirement: DependencyRequirement,
 ) -> str:
-    requirement_fingerprint = _fingerprint(requirement.model_dump_json())
+    requirement_fingerprint = _fingerprint(
+        requirement.model_dump_json(exclude={"expected_watermark"})
+    )
     provenance = (
         f"{health.evaluation_id}:{health.configuration_id}:{health.code_version}:"
         f"{health.dependency_id}:{health.kind}:{health.source}:{health.status}:"

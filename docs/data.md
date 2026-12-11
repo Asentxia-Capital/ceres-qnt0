@@ -162,28 +162,37 @@ broker/order surface.
 
 **PROPOSAL** — Replay orders each admitted `StorageRecord` by availability,
 receipt, provider time, event time, source, sequence, record/revision identity,
-then original arrival index. `available_time_utc` is the sole monotonic source
-watermark. Duplicates, out-of-order and late arrivals, sequence/data gaps,
-corrections, unavailable rows, and invalid canonical payloads remain explicit
-wire dispositions. A late correction can affect only a later snapshot; an
-as-known snapshot is immutable.
+then the canonical record SHA-256. The original container order is never a
+tie-breaker. `available_time_utc` is the sole monotonic source watermark.
+Duplicates, out-of-order and late arrivals, sequence/data/time gaps,
+corrections, and invalid canonical payloads remain explicit dispositions;
+conflicting payloads for the same source/instrument/sequence fail closed with
+their payload fingerprints. Future rows are excluded before validation,
+ordering, hashing, state, result, or checkpoint identity. A late correction
+can affect only a later snapshot; an as-known snapshot is immutable.
 
 **PROPOSAL** — The engine sends a bounded request to the existing pure
 `ceres_sentinel` service at each accepted availability boundary. It also
 requires effective-dated `ceres_registry.Registry` state for manifest-backed
-replay. GREEN retains full certainty, AMBER applies the configured exact
+replay, and direct synthetic replay uses the same registry, entitlement, and
+timestamp-contract gates. GREEN retains full certainty, AMBER applies the configured exact
 certainty multiplier, and RED/UNKNOWN emits suppressed snapshots with no
 reliable conclusion. The engine fails closed if a supplied Sentinel result
 contradicts explicit red/unknown event quality, a data gap, or registry
-session closure.
+session closure. Newest per-dependency Sentinel health is checkpointed and
+passed as `previous_health`; normal expected-watermark progression retains
+continuity, while recovery from RED/UNKNOWN still requires all four proofs.
 
 **PROPOSAL** — WP-8 checkpoints are strict Pydantic records stored as
 `scheduler-job` ledger entries in the existing APSW database. State and
 envelope SHA-256 hashes bind checkpoint epoch, code version, source, record
 type, availability cutoff, full input, selected manifest and revision-index
-identity, and replay state. Ledger record ID, correlation ID, creation time,
-and exact checkpoint payload must match the embedded envelope. Resume proves
-the stored prefix by deterministic re-evaluation before continuing.
+identity, replay state, gap threshold, and newest per-dependency Sentinel
+health. Ledger record ID, correlation ID, creation time, and exact checkpoint
+payload must match the embedded envelope. Resume verifies the canonical
+stored prefix without re-running Sentinel for pre-checkpoint events, then
+continues from the mutable accumulator. The replay materializes strict state
+once per run after log-linear ordering.
 Repeated-run, synthetic sequential/storage-replay, and resume parity compare
 canonical UTF-8 JSON bytes.
 

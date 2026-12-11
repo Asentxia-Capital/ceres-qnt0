@@ -2956,6 +2956,11 @@
           "title": "Schema Version",
           "type": "string"
         },
+        "seed": {
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
         "segment_manifest_sha256": {
           "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
           "title": "Segment Manifest Sha256",
@@ -2980,6 +2985,7 @@
         "checkpoint_id",
         "replay_id",
         "code_version",
+        "seed",
         "checkpoint_epoch",
         "source",
         "record_type",
@@ -3020,8 +3026,9 @@
               "sequence-gap",
               "data-gap",
               "correction",
-              "unavailable",
-              "invalid"
+              "invalid",
+              "sequence-conflict",
+              "time-gap"
             ],
             "type": "string"
           },
@@ -3038,6 +3045,14 @@
             }
           ],
           "default": null
+        },
+        "evidence_refs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
         },
         "gap_end": {
           "anyOf": [
@@ -3069,6 +3084,14 @@
           "minimum": 0,
           "title": "Order Index",
           "type": "integer"
+        },
+        "reason_codes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
         },
         "schema_version": {
           "const": "1.0.0",
@@ -3259,6 +3282,12 @@
           "title": "Dispositions",
           "type": "array"
         },
+        "event_time_gap_limit_ns": {
+          "exclusiveMinimum": 0,
+          "maximum": 9223372036854775807,
+          "title": "Event Time Gap Limit Ns",
+          "type": "integer"
+        },
         "last_event_time_by_source": {
           "additionalProperties": {
             "minimum": 0,
@@ -3297,6 +3326,13 @@
           ],
           "default": null
         },
+        "latest_dependency_health": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DependencyHealth"
+          },
+          "title": "Latest Dependency Health",
+          "type": "object"
+        },
         "processed_count": {
           "minimum": 0,
           "title": "Processed Count",
@@ -3329,6 +3365,11 @@
           "const": "1.0.0",
           "title": "Schema Version",
           "type": "string"
+        },
+        "seed": {
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
         },
         "seen_record_sha256": {
           "items": {
@@ -3365,7 +3406,9 @@
         "source",
         "record_type",
         "as_of_utc",
+        "seed",
         "checkpoint_epoch",
+        "event_time_gap_limit_ns",
         "processed_count",
         "source_watermarks",
         "last_sequence_by_source",
@@ -3374,7 +3417,8 @@
         "seen_record_sha256",
         "active_event_by_record",
         "active_event_ids",
-        "dispositions"
+        "dispositions",
+        "latest_dependency_health"
       ],
       "title": "ReplayState",
       "type": "object"

@@ -1880,6 +1880,33 @@ def healthy_evaluation_request() -> SentinelEvaluationRequest:
     )
 
 
+@P1_SENTINEL
+def test_operational_watermark_progress_keeps_dependency_continuity() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    current_observation = observation(
+        event_id="event:two",
+        sequence_number=11,
+        source_watermark=11,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(expected_watermark=11),),
+            evaluation_time_utc=EVALUATION_TIME + 1,
+            feeds=(
+                feed_signal(
+                    observations=(current_observation,),
+                    evaluation_time_utc=EVALUATION_TIME + 1,
+                    source_watermark=11,
+                ),
+            ),
+            previous=(previous,),
+        )
+    )
+
+    assert result.gate.status == "GREEN"
+    assert "recovery-proof-incomplete" not in reason_codes(result)
+
+
 def assert_unusable_previous_requires_recovery(
     previous: Any,
 ) -> None:

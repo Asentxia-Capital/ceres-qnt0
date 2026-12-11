@@ -5,6 +5,7 @@ from .engine import (
     ReplayCheckpointStore,
     ReplayEngine,
     ReplayEvaluationContext,
+    ReplaySequenceConflictError,
     SentinelRequestFactory,
     canonical_model_bytes,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "ReplayEvaluationContext",
     "ReplayEventDisposition",
     "ReplayResult",
+    "ReplaySequenceConflictError",
     "ReplayState",
     "SyntheticReplayAuthorization",
     "SentinelRequestFactory",

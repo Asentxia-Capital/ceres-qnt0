@@ -24,7 +24,7 @@ from ceres_contracts.storage_contracts import (
     Sha256Checksum,
     StorageRecord,
 )
-from ceres_sentinel import SentinelEvaluation
+from ceres_sentinel import DependencyHealth, SentinelEvaluation
 
 
 def canonical_payload_bytes(payload: object) -> bytes:
@@ -52,8 +52,9 @@ class ReplayEventDisposition(CeresBaseModel):
             "sequence-gap",
             "data-gap",
             "correction",
-            "unavailable",
             "invalid",
+            "sequence-conflict",
+            "time-gap",
         ],
         ...,
     ]
@@ -64,6 +65,8 @@ class ReplayEventDisposition(CeresBaseModel):
     sentinel_evaluation: SentinelEvaluation | None = None
     analysis_permitted: bool = Field(strict=True)
     certainty_multiplier: ExactDecimal
+    reason_codes: tuple[str, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def validate_disposition(self) -> ReplayEventDisposition:
@@ -98,7 +101,9 @@ class ReplayState(CeresBaseModel):
     source: str = Field(min_length=1)
     record_type: str = Field(min_length=1)
     as_of_utc: NanosecondTimestamp
+    seed: int = Field(strict=True, ge=0)
     checkpoint_epoch: int = Field(strict=True, ge=0)
+    event_time_gap_limit_ns: int = Field(strict=True, gt=0, le=2**63 - 1)
     processed_count: int = Field(strict=True, ge=0)
     source_watermarks: dict[str, NonNegativeInteger]
     last_sequence_by_source: dict[str, NonNegativeInteger]
@@ -108,6 +113,7 @@ class ReplayState(CeresBaseModel):
     active_event_by_record: dict[VersionedIdentifier, VersionedIdentifier]
     active_event_ids: tuple[VersionedIdentifier, ...]
     dispositions: tuple[ReplayEventDisposition, ...]
+    latest_dependency_health: dict[str, DependencyHealth]
     last_snapshot: MarketSnapshot | None = None
     last_sentinel_evaluation: SentinelEvaluation | None = None
 
@@ -126,6 +132,11 @@ class ReplayState(CeresBaseModel):
                 raise ValueError("replay state contains a mismatched source")
             if disposition.storage_record.record_type != self.record_type:
                 raise ValueError("replay state contains a mismatched record type")
+        for dependency_id, health in self.latest_dependency_health.items():
+            if health.dependency_id != dependency_id:
+                raise ValueError(
+                    "latest dependency health key does not match its dependency ID"
+                )
         return self
 
 
@@ -133,6 +144,7 @@ class ReplayCheckpoint(CeresBaseModel):
     checkpoint_id: VersionedIdentifier
     replay_id: VersionedIdentifier
     code_version: CodeVersion
+    seed: int = Field(strict=True, ge=0)
     checkpoint_epoch: int = Field(strict=True, ge=0)
     source: str = Field(min_length=1)
     record_type: str = Field(min_length=1)
@@ -147,12 +159,14 @@ class ReplayCheckpoint(CeresBaseModel):
     def validate_checkpoint(self) -> ReplayCheckpoint:
         if (
             self.state.replay_id != self.replay_id
+            or self.state.seed != self.seed
             or self.state.checkpoint_epoch != self.checkpoint_epoch
             or self.state.source != self.source
             or self.state.record_type != self.record_type
             or self.state.as_of_utc != self.as_of_utc
             or self.state.run_input_sha256 != self.run_input_sha256
             or self.state.segment_manifest_sha256 != self.segment_manifest_sha256
+            or self.state.event_time_gap_limit_ns <= 0
         ):
             raise ValueError("checkpoint envelope does not match replay state")
         state_bytes = canonical_payload_bytes(
@@ -167,6 +181,7 @@ class ReplayCheckpoint(CeresBaseModel):
                     "replay_id": self.replay_id,
                     "run_input_sha256": self.run_input_sha256,
                     "segment_manifest_sha256": self.segment_manifest_sha256,
+                    "seed": self.seed,
                     "state_sha256": self.state_sha256,
                 }
             )
@@ -230,6 +245,7 @@ def build_checkpoint(
                 "replay_id": replay_id,
                 "run_input_sha256": state.run_input_sha256,
                 "segment_manifest_sha256": segment_manifest_sha256,
+                "seed": state.seed,
                 "state_sha256": state_sha256,
             }
         )
@@ -239,6 +255,7 @@ def build_checkpoint(
         "checkpoint_id": f"checkpoint:{identity}",
         "replay_id": replay_id,
         "code_version": code_version,
+        "seed": state.seed,
         "checkpoint_epoch": checkpoint_epoch,
         "source": source,
         "record_type": record_type,

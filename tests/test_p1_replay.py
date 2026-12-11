@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from hypothesis import given, settings
@@ -10,6 +12,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 from pydantic import ValidationError
 
+import ceres_replay.engine as replay_engine_module
 from ceres_contracts import (
     DuckDBHistoryReader,
     EntitlementRegistry,
@@ -24,6 +27,7 @@ from ceres_contracts import (
 )
 from ceres_contracts.schema import SCHEMA_PATH
 from ceres_registry import load_registry
+from ceres_registry.timeutil import local_to_utc_ns
 from ceres_replay import (
     ReplayCheckpointError,
     ReplayCheckpointStore,
@@ -51,33 +55,37 @@ P1_REPLAY_04 = pytest.mark.__getattr__("P1-REPLAY-04")
 P1_REPLAY_05 = pytest.mark.__getattr__("P1-REPLAY-05")
 P1_REPLAY_06 = pytest.mark.__getattr__("P1-REPLAY-06")
 CODE_VERSION = "1" * 40
-BASE = 1_700_000_000_000_000_000
+BASE = local_to_utc_ns(
+    dt.date(2026, 6, 16),
+    "10:00",
+    ZoneInfo("America/New_York"),
+)
 
 
-def entitlement_registry() -> EntitlementRegistry:
-    entitlement = ProviderEntitlement.model_validate(
-        {
-            "schema_version": "1.0.0",
-            "entitlement_policy": "entitlement:synthetic-options",
-            "source": "synthetic-provider",
-            "tier": "synthetic-fixture-only",
-            "data_classification": "normalized",
-            "delivery_mode": "offline",
-            "delay_seconds": 0,
-            "storage_right": "allowed",
-            "display_right": "allowed",
-            "retention_right": "allowed",
-            "redistribution_right": "denied",
-            "provider_payload_right": "denied",
-            "retention_days": 30,
-            "rate_limits": ("fixture-only",),
-            "live_history_schema_consistent": "yes",
-            "verification_status": "owner-confirmed",
-            "evidence_refs": ("owner-synthetic:replay",),
-            "reviewed_at_utc": 0,
-            "expires_at_utc": 9_223_372_036_854_775_807,
-        }
-    )
+def entitlement_registry(**updates: object) -> EntitlementRegistry:
+    payload: dict[str, object] = {
+        "schema_version": "1.0.0",
+        "entitlement_policy": "entitlement:synthetic-options",
+        "source": "synthetic-provider",
+        "tier": "synthetic-fixture-only",
+        "data_classification": "normalized",
+        "delivery_mode": "offline",
+        "delay_seconds": 0,
+        "storage_right": "allowed",
+        "display_right": "allowed",
+        "retention_right": "allowed",
+        "redistribution_right": "denied",
+        "provider_payload_right": "denied",
+        "retention_days": 30,
+        "rate_limits": ("fixture-only",),
+        "live_history_schema_consistent": "yes",
+        "verification_status": "owner-confirmed",
+        "evidence_refs": ("owner-synthetic:replay",),
+        "reviewed_at_utc": 0,
+        "expires_at_utc": 9_223_372_036_854_775_807,
+    }
+    payload.update(updates)
+    entitlement = ProviderEntitlement.model_validate(payload)
     return EntitlementRegistry(schema_version="1.0.0", records=(entitlement,))
 
 
@@ -236,16 +244,24 @@ def sentinel_factory(
         evidence_refs=("fixture:quote",),
     )
     observations = [observation]
-    if "sequence-gap" in context.classifications:
+    if {"sequence-gap", "time-gap"} & set(context.classifications):
+        previous_sequence = event.sequence_number - (
+            2 if "sequence-gap" in context.classifications else 1
+        )
+        previous_event_delta = (
+            thresholds().event_time_gap_limit_ns + 1
+            if "time-gap" in context.classifications
+            else 4
+        )
         previous = observation.model_copy(
             update={
                 "event_id": f"event:prior-{event.sequence_number}",
-                "event_time_utc": event.event_time_utc - 4,
-                "provider_time_utc": event.provider_time_utc - 4,
-                "received_time_utc": event.received_time_utc - 4,
-                "available_time_utc": event.available_time_utc - 4,
-                "sequence_number": event.sequence_number - 2,
-                "source_watermark": event.sequence_number - 2,
+                "event_time_utc": event.event_time_utc - previous_event_delta,
+                "provider_time_utc": event.provider_time_utc - previous_event_delta,
+                "received_time_utc": event.received_time_utc - previous_event_delta,
+                "available_time_utc": (event.available_time_utc - previous_event_delta),
+                "sequence_number": previous_sequence,
+                "source_watermark": previous_sequence,
             }
         )
         observations.insert(0, previous.model_validate(previous.model_dump()))
@@ -276,14 +292,19 @@ def sentinel_factory(
         evidence_refs=("fixture:feed-requirement",),
     )
     required = [feed_requirement]
-    recovery = [
-        recovery_evidence(
-            feed.dependency_id,
-            available,
-            event.sequence_number,
-            hashlib.sha256(feed.model_dump_json().encode("utf-8")).hexdigest(),
+    previous_ids = {
+        health.dependency_id for health in context.previous_dependency_health
+    }
+    recovery = []
+    if feed.dependency_id not in previous_ids:
+        recovery.append(
+            recovery_evidence(
+                feed.dependency_id,
+                available,
+                event.sequence_number,
+                hashlib.sha256(feed.model_dump_json().encode("utf-8")).hexdigest(),
+            )
         )
-    ]
     sessions = ()
     if context.registry is not None:
         session = session_signal(
@@ -306,14 +327,17 @@ def sentinel_factory(
         sessions = (session,)
         if session.source_watermark is None:
             raise AssertionError("registry session watermark is missing")
-        recovery.append(
-            recovery_evidence(
-                session.dependency_id,
-                available,
-                session.source_watermark,
-                hashlib.sha256(session.model_dump_json().encode("utf-8")).hexdigest(),
+        if session.dependency_id not in previous_ids:
+            recovery.append(
+                recovery_evidence(
+                    session.dependency_id,
+                    available,
+                    session.source_watermark,
+                    hashlib.sha256(
+                        session.model_dump_json().encode("utf-8")
+                    ).hexdigest(),
+                )
             )
-        )
     return SentinelEvaluationRequest(
         schema_version="1.0.0",
         evaluation_id=f"evaluation:{context.order_index}",
@@ -366,18 +390,28 @@ def run_records(
     engine: ReplayEngine | None = None,
     factory=sentinel_factory,
     as_of_utc: int | None = None,
+    seed: int = 0,
     checkpoint=None,
     stop_after: int | None = None,
 ):
-    return (engine or ReplayEngine(code_version=CODE_VERSION)).run(
+    return (
+        engine
+        or ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        )
+    ).run(
         records,
         replay_id="replay:synthetic",
         source="synthetic-provider",
         record_type="option-quote",
         as_of_utc=as_of_utc or BASE + 1000,
+        entitlement=entitlement_registry(),
+        timestamp_contract=timestamp_contract(),
         sentinel_request_factory=factory,
         authorization=synthetic_authorization(),
-        seed=0,
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        seed=seed,
         checkpoint=checkpoint,
         stop_after=stop_after,
     )
@@ -385,16 +419,21 @@ def run_records(
 
 @P1_REPLAY_01
 def test_available_time_ordering_classifies_duplicate_out_of_order_and_late() -> None:
-    first = storage_record(1, sequence=1)
-    second = storage_record(2, sequence=2)
-    result = run_records((second, first, first))
+    on_time = storage_record(2, sequence=2)
+    late = storage_record(
+        1,
+        sequence=1,
+        event_time_utc=BASE + 10,
+        available_time_utc=BASE + 30,
+    )
+    result = run_records((late, on_time, on_time))
     dispositions = result.state.dispositions
 
     assert any("late-arrival" in item.classifications for item in dispositions)
     assert any("out-of-order" in item.classifications for item in dispositions)
     assert any("duplicate" in item.classifications for item in dispositions)
     assert result.state.source_watermarks == {
-        "synthetic-provider": second.available_time_utc
+        "synthetic-provider": on_time.available_time_utc
     }
     watermarks = [item.source_watermark for item in dispositions]
     assert watermarks == sorted(watermarks)
@@ -406,7 +445,7 @@ def test_sequence_data_gap_and_correction_are_explicit() -> None:
     gap = storage_record(3, sequence=3)
     correction = storage_record(
         4,
-        sequence=3,
+        sequence=4,
         revision=1,
         record_id="event:corrected",
     )
@@ -471,6 +510,52 @@ def test_sentinel_green_amber_red_and_unknown_are_gated() -> None:
     assert unknown_result.state.dispositions[0].analysis_permitted is False
 
 
+@P1_REPLAY_01
+def test_red_health_is_carried_and_stays_suppressed_without_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_previous_health: list[tuple[object, ...]] = []
+    evaluate_sentinel = replay_engine_module.evaluate_sentinel
+
+    def capture(request):
+        seen_previous_health.append(request.previous_health)
+        return evaluate_sentinel(request)
+
+    monkeypatch.setattr(replay_engine_module, "evaluate_sentinel", capture)
+
+    def no_ongoing_recovery(context: ReplayEvaluationContext):
+        request = sentinel_factory(context)
+        return request.model_copy(
+            update={
+                "recovery_evidence": (
+                    () if context.order_index else request.recovery_evidence
+                )
+            }
+        )
+
+    red = storage_record(1, sequence=1, quality="red")
+    recovered_data = storage_record(2, sequence=2)
+    result = run_records(
+        (red, recovered_data),
+        factory=no_ongoing_recovery,
+    )
+
+    assert seen_previous_health[0] == ()
+    previous_by_id = {
+        health.dependency_id: health for health in seen_previous_health[1]
+    }
+    assert set(previous_by_id) == {"dependency:feed", "dependency:session"}
+    assert previous_by_id["dependency:feed"].status == "RED"
+    assert result.state.dispositions[1].analysis_permitted is False
+    assert result.state.dispositions[1].snapshot.quality_state == "red"
+    assert "recovery-proof-incomplete" in {
+        reason.reason_code
+        for reason in result.state.dispositions[1]
+        .sentinel_evaluation.dependency_health[0]
+        .reason_codes
+    }
+
+
 @P1_REPLAY_02
 def test_repeated_runs_are_canonical_byte_identical() -> None:
     records = tuple(storage_record(index) for index in range(1, 5))
@@ -485,10 +570,28 @@ def test_repeated_runs_are_canonical_byte_identical() -> None:
     )
 
 
+@P1_REPLAY_02
+def test_shuffled_clean_input_has_identical_canonical_replay_bytes() -> None:
+    records = tuple(storage_record(index) for index in range(1, 8))
+    shuffled = (
+        records[4],
+        records[0],
+        records[6],
+        records[2],
+        records[5],
+        records[1],
+        records[3],
+    )
+
+    assert canonical_model_bytes(run_records(records)) == canonical_model_bytes(
+        run_records(shuffled)
+    )
+
+
 @P1_REPLAY_03
 def test_checkpoint_resume_matches_uninterrupted_bytes(tmp_path: Path) -> None:
     records = tuple(storage_record(index) for index in range(1, 6))
-    engine = ReplayEngine(code_version=CODE_VERSION)
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
     uninterrupted = run_records(records, engine=engine)
     prefix = run_records(records, engine=engine, stop_after=3)
     checkpoint = engine.checkpoint(prefix)
@@ -512,11 +615,74 @@ def test_checkpoint_resume_matches_uninterrupted_bytes(tmp_path: Path) -> None:
 
 
 @P1_REPLAY_03
+def test_checkpoint_resume_does_not_reprocess_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = tuple(storage_record(index) for index in range(1, 7))
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    prefix = run_records(records, engine=engine, stop_after=4)
+    checkpoint = engine.checkpoint(prefix)
+    calls = 0
+    evaluate_sentinel = replay_engine_module.evaluate_sentinel
+
+    def count(request):
+        nonlocal calls
+        calls += 1
+        return evaluate_sentinel(request)
+
+    monkeypatch.setattr(replay_engine_module, "evaluate_sentinel", count)
+    resumed = run_records(records, engine=engine, checkpoint=checkpoint)
+
+    assert calls == 2
+    assert resumed.state.processed_count == 6
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_mismatched_seed() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    prefix = run_records(records, engine=engine, seed=7, stop_after=2)
+    checkpoint = engine.checkpoint(prefix)
+
+    with pytest.raises(ReplayCheckpointError, match="another run"):
+        run_records(
+            records,
+            engine=engine,
+            seed=8,
+            checkpoint=checkpoint,
+        )
+
+
+@P1_REPLAY_03
+def test_replay_materializes_strict_state_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = tuple(storage_record(index) for index in range(1, 101))
+    materializations = 0
+    original = replay_engine_module._ReplayAccumulator.to_state
+
+    def count_materializations(self):
+        nonlocal materializations
+        materializations += 1
+        return original(self)
+
+    monkeypatch.setattr(
+        replay_engine_module._ReplayAccumulator,
+        "to_state",
+        count_materializations,
+    )
+    result = run_records(records, as_of_utc=BASE + 2000)
+
+    assert result.state.processed_count == 100
+    assert materializations == 1
+
+
+@P1_REPLAY_03
 def test_checkpoint_fails_closed_for_corruption_staleness_and_wrong_epoch(
     tmp_path: Path,
 ) -> None:
     records = tuple(storage_record(index) for index in range(1, 4))
-    engine = ReplayEngine(code_version=CODE_VERSION)
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
     checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
     corrupt = checkpoint.model_copy(update={"state_sha256": "0" * 64})
     with pytest.raises(ValidationError):
@@ -625,6 +791,7 @@ def test_storage_replay_matches_synthetic_sequential_live_processing(
         as_of_utc=event_time + 100,
         timestamp_contract=contract,
         sentinel_request_factory=sentinel_factory,
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
         replay_id="replay:storage",
     )
     sequential = engine.run(
@@ -633,8 +800,11 @@ def test_storage_replay_matches_synthetic_sequential_live_processing(
         source="synthetic-provider",
         record_type="option-quote",
         as_of_utc=event_time + 100,
+        entitlement=entitlement,
+        timestamp_contract=contract,
         sentinel_request_factory=sentinel_factory,
         authorization=synthetic_authorization(),
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
         segment_manifest_sha256=reader.manifest_fingerprint(
             "silver",
             "synthetic-provider",
@@ -698,6 +868,7 @@ def test_manifest_provenance_change_invalidates_checkpoint(tmp_path: Path) -> No
         "as_of_utc": event_time + 200,
         "timestamp_contract": contract,
         "sentinel_request_factory": sentinel_factory,
+        "event_time_gap_limit_ns": thresholds().event_time_gap_limit_ns,
         "replay_id": "replay:provenance",
     }
     first = engine.run_storage(first_reader, **common)
@@ -707,6 +878,86 @@ def test_manifest_provenance_change_invalidates_checkpoint(tmp_path: Path) -> No
     assert first.state.segment_manifest_sha256 != (second.state.segment_manifest_sha256)
     with pytest.raises(ReplayCheckpointError, match="stale|manifest"):
         engine.run_storage(second_reader, checkpoint=checkpoint, **common)
+
+
+@P1_REPLAY_04
+def test_storage_segment_write_order_does_not_change_replay_bytes(
+    tmp_path: Path,
+) -> None:
+    records = tuple(storage_record(index) for index in range(1, 5))
+    entitlement = entitlement_registry()
+    with ParquetSegmentStorage(tmp_path / "forward") as storage:
+        for record in records:
+            storage.write_segment((record,), entitlement, BASE + 1000)
+    with ParquetSegmentStorage(tmp_path / "reverse") as storage:
+        for record in reversed(records):
+            storage.write_segment((record,), entitlement, BASE + 1000)
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    common = {
+        "layer": "silver",
+        "source": "synthetic-provider",
+        "record_type": "option-quote",
+        "available_from_utc": records[0].available_time_utc,
+        "available_to_utc": records[-1].available_time_utc,
+        "entitlement": entitlement,
+        "as_of_utc": BASE + 1000,
+        "timestamp_contract": timestamp_contract(),
+        "sentinel_request_factory": sentinel_factory,
+        "event_time_gap_limit_ns": thresholds().event_time_gap_limit_ns,
+        "replay_id": "replay:segment-order",
+    }
+    forward = engine.run_storage(
+        DuckDBHistoryReader(StorageLayout(tmp_path / "forward")),
+        **common,
+    )
+    reverse = engine.run_storage(
+        DuckDBHistoryReader(StorageLayout(tmp_path / "reverse")),
+        **common,
+    )
+
+    assert canonical_model_bytes(forward) == canonical_model_bytes(reverse)
+
+
+@P1_REPLAY_04
+def test_storage_future_rows_are_excluded_from_manifest_and_checkpoints(
+    tmp_path: Path,
+) -> None:
+    known = storage_record(1)
+    future = storage_record(
+        2,
+        available_time_utc=BASE + 5000,
+    )
+    entitlement = entitlement_registry()
+    write_time = BASE + 6000
+    with ParquetSegmentStorage(tmp_path / "known") as storage:
+        storage.write_segment((known,), entitlement, write_time)
+    with ParquetSegmentStorage(tmp_path / "mixed") as storage:
+        storage.write_segment((known, future), entitlement, write_time)
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    common = {
+        "layer": "silver",
+        "source": "synthetic-provider",
+        "record_type": "option-quote",
+        "available_from_utc": known.available_time_utc,
+        "available_to_utc": known.available_time_utc,
+        "entitlement": entitlement,
+        "as_of_utc": BASE + 1000,
+        "timestamp_contract": timestamp_contract(),
+        "sentinel_request_factory": sentinel_factory,
+        "event_time_gap_limit_ns": thresholds().event_time_gap_limit_ns,
+        "replay_id": "replay:storage-future",
+    }
+    known_result = engine.run_storage(
+        DuckDBHistoryReader(StorageLayout(tmp_path / "known")),
+        **common,
+    )
+    mixed_result = engine.run_storage(
+        DuckDBHistoryReader(StorageLayout(tmp_path / "mixed")),
+        **common,
+    )
+
+    assert canonical_model_bytes(known_result) == canonical_model_bytes(mixed_result)
+    assert engine.checkpoint(known_result) == engine.checkpoint(mixed_result)
 
 
 @P1_REPLAY_04
@@ -727,6 +978,7 @@ def test_manifest_backed_replay_rejects_raw_storage_layers(
             as_of_utc=BASE + 20,
             timestamp_contract=timestamp_contract(),
             sentinel_request_factory=sentinel_factory,
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
             replay_id="replay:raw",
         )
 
@@ -738,14 +990,107 @@ def test_direct_replay_rejects_raw_storage_classification() -> None:
     payload["data_classification"] = "raw-provider"
     raw = StorageRecord.model_validate(payload)
     with pytest.raises(ReplayCheckpointError, match="normalized Silver"):
-        ReplayEngine(code_version=CODE_VERSION).run(
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
             (raw,),
             replay_id="replay:raw-direct",
             source="synthetic-provider",
             record_type="option-quote",
             as_of_utc=BASE + 100,
+            entitlement=entitlement_registry(),
+            timestamp_contract=timestamp_contract(),
             sentinel_request_factory=sentinel_factory,
             authorization=synthetic_authorization(),
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        )
+
+
+@P1_REPLAY_04
+def test_direct_replay_enforces_closed_session_and_unregistered_entitlement() -> None:
+    saturday = local_to_utc_ns(
+        dt.date(2026, 6, 20),
+        "10:00",
+        ZoneInfo("America/New_York"),
+    )
+    closed = storage_record(
+        1,
+        event_time_utc=saturday,
+        available_time_utc=saturday + 3,
+    )
+    result = ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+    ).run(
+        (closed,),
+        replay_id="replay:closed-session",
+        source="synthetic-provider",
+        record_type="option-quote",
+        as_of_utc=saturday + 100,
+        entitlement=entitlement_registry(),
+        timestamp_contract=timestamp_contract(),
+        sentinel_request_factory=sentinel_factory,
+        authorization=synthetic_authorization(),
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+    )
+    assert result.state.last_snapshot.quality_state == "red"
+    assert result.state.dispositions[-1].analysis_permitted is False
+
+    with pytest.raises(ReplayCheckpointError, match="entitlement registry"):
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
+            (closed,),
+            replay_id="replay:unregistered-policy",
+            source="synthetic-provider",
+            record_type="option-quote",
+            as_of_utc=saturday + 100,
+            entitlement=entitlement_registry(
+                entitlement_policy="entitlement:other-policy"
+            ),
+            timestamp_contract=timestamp_contract(),
+            sentinel_request_factory=sentinel_factory,
+            authorization=synthetic_authorization(),
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        )
+
+
+@P1_REPLAY_04
+def test_direct_replay_fails_closed_on_unverified_calendar_fact() -> None:
+    record = storage_record(1)
+    event = MarketEvent.model_validate_json(record.payload_json)
+    spy_event = event.model_copy(
+        update={
+            "event_id": "event:spy-unverified",
+            "source_symbol": "SPY-SYNTHETIC",
+            "canonical_symbol": "SPY",
+        }
+    )
+    spy_record = record.model_copy(
+        update={
+            "record_id": spy_event.event_id,
+            "source_symbol": spy_event.source_symbol,
+            "canonical_symbol": spy_event.canonical_symbol,
+            "payload_json": spy_event.model_dump_json(),
+        }
+    )
+    with pytest.raises(ReplayCheckpointError, match="calendar"):
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
+            (spy_record,),
+            replay_id="replay:todo-calendar",
+            source="synthetic-provider",
+            record_type="option-quote",
+            as_of_utc=BASE + 100,
+            entitlement=entitlement_registry(),
+            timestamp_contract=timestamp_contract(),
+            sentinel_request_factory=sentinel_factory,
+            authorization=synthetic_authorization(),
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
         )
 
 
@@ -757,12 +1102,195 @@ def test_future_unavailable_event_cannot_change_as_known_snapshot() -> None:
     known_only = run_records((known,), as_of_utc=as_of)
     with_future = run_records((known, future), as_of_utc=as_of)
 
-    assert "unavailable" in with_future.state.dispositions[-1].classifications
+    assert len(with_future.state.dispositions) == len(known_only.state.dispositions)
     assert canonical_model_bytes(
         with_future.state.last_snapshot
     ) == canonical_model_bytes(known_only.state.last_snapshot)
     assert with_future.state.active_event_ids == known_only.state.active_event_ids
     assert with_future.state.source_watermarks == known_only.state.source_watermarks
+
+
+@P1_REPLAY_06
+def test_future_rows_are_byte_excluded_from_results_and_checkpoints() -> None:
+    known = tuple(storage_record(index) for index in range(1, 4))
+    future = storage_record(4, available_time_utc=BASE + 5000)
+    as_of = BASE + 100
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    admitted = run_records(known, engine=engine, as_of_utc=as_of)
+    with_future = run_records((*known, future), engine=engine, as_of_utc=as_of)
+    raw_future = {
+        "available_time_utc": BASE + 6000,
+        "payload_json": "{not-json}",
+        "unexpected_future_only": True,
+    }
+    with_raw_future = run_records(
+        (*known, raw_future),
+        engine=engine,
+        as_of_utc=as_of,
+    )
+
+    assert canonical_model_bytes(admitted) == canonical_model_bytes(with_future)
+    assert canonical_model_bytes(admitted) == canonical_model_bytes(with_raw_future)
+    assert engine.checkpoint(with_future) == engine.checkpoint(admitted)
+    assert with_future.state.run_input_sha256 == admitted.state.run_input_sha256
+    assert with_future.state.segment_manifest_sha256 == (
+        admitted.state.segment_manifest_sha256
+    )
+
+
+@P1_REPLAY_06
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("event_time_utc", BASE + 11),
+        ("provider_time_utc", BASE + 12),
+        ("received_time_utc", BASE + 13),
+        ("available_time_utc", BASE + 14),
+        ("correlation_id", "correlation-forged"),
+        ("entitlement_policy", "entitlement:forged"),
+    ],
+)
+def test_outer_storage_header_must_match_inner_event_payload(
+    field: str,
+    value: object,
+) -> None:
+    record = storage_record(1)
+    forged = record.model_copy(update={field: value})
+    authorization = synthetic_authorization()
+    entitlement = entitlement_registry()
+    if field == "entitlement_policy":
+        authorization = authorization.model_copy(update={"entitlement_policy": value})
+        entitlement = entitlement_registry(entitlement_policy=value)
+    with pytest.raises(ReplayCheckpointError, match="envelope"):
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
+            (forged,),
+            replay_id="replay:forged-header",
+            source="synthetic-provider",
+            record_type="option-quote",
+            as_of_utc=BASE + 100,
+            entitlement=entitlement,
+            timestamp_contract=timestamp_contract(),
+            sentinel_request_factory=sentinel_factory,
+            authorization=authorization,
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        )
+
+
+@P1_REPLAY_01
+def test_conflicting_duplicate_sequence_fails_closed_with_evidence() -> None:
+    first = storage_record(1, sequence=1)
+    conflicting = storage_record(2, sequence=1)
+    with pytest.raises(ReplayCheckpointError, match="sequence conflict") as error:
+        run_records((first, conflicting))
+
+    assert error.value.reason_code == "sequence-conflict"
+    assert len(error.value.evidence_refs) == 2
+
+
+@P1_REPLAY_01
+def test_same_record_id_conflicting_sequence_payload_fails_closed() -> None:
+    original = storage_record(
+        1,
+        sequence=1,
+        revision=0,
+        record_id="event:conflict",
+    )
+    revised = storage_record(
+        2,
+        sequence=1,
+        revision=1,
+        record_id="event:conflict",
+    )
+    with pytest.raises(ReplayCheckpointError, match="sequence conflict"):
+        run_records((original, revised))
+
+
+@P1_REPLAY_06
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("event_time_utc", BASE + 11),
+        ("provider_time_utc", BASE + 12),
+        ("received_time_utc", BASE + 13),
+        ("available_time_utc", BASE + 31),
+        ("correlation_id", "correlation-forged-late"),
+        ("entitlement_policy", "entitlement:forged-late"),
+    ],
+)
+def test_ignored_late_rows_still_require_header_payload_identity(
+    field: str,
+    value: object,
+) -> None:
+    on_time = storage_record(2, sequence=2)
+    late = storage_record(
+        1,
+        sequence=1,
+        event_time_utc=BASE + 10,
+        available_time_utc=BASE + 30,
+    )
+    forged_late = late.model_copy(update={field: value})
+    authorization = synthetic_authorization()
+    entitlement = entitlement_registry()
+    if field == "entitlement_policy":
+        authorization = authorization.model_copy(update={"entitlement_policy": value})
+        entitlement = entitlement_registry(entitlement_policy=value)
+        accepted_event = MarketEvent.model_validate_json(
+            on_time.payload_json
+        ).model_copy(update={"entitlement_policy": value})
+        on_time = on_time.model_copy(
+            update={
+                "entitlement_policy": value,
+                "payload_json": accepted_event.model_dump_json(),
+            }
+        )
+    with pytest.raises(ReplayCheckpointError, match="envelope"):
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
+            (on_time, forged_late),
+            replay_id="replay:forged-late",
+            source="synthetic-provider",
+            record_type="option-quote",
+            as_of_utc=BASE + 100,
+            entitlement=entitlement,
+            timestamp_contract=timestamp_contract(),
+            sentinel_request_factory=sentinel_factory,
+            authorization=authorization,
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        )
+
+
+@P1_REPLAY_01
+def test_standalone_event_time_gap_is_explicit_and_partial() -> None:
+    first = storage_record(1, sequence=1)
+    delayed = storage_record(
+        2,
+        sequence=2,
+        event_time_utc=BASE + 500,
+        available_time_utc=BASE + 503,
+    )
+    result = ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+    ).run(
+        (first, delayed),
+        replay_id="replay:time-gap",
+        source="synthetic-provider",
+        record_type="option-quote",
+        as_of_utc=BASE + 1000,
+        entitlement=entitlement_registry(),
+        timestamp_contract=timestamp_contract(),
+        sentinel_request_factory=sentinel_factory,
+        authorization=synthetic_authorization(),
+        event_time_gap_limit_ns=100,
+    )
+
+    assert "time-gap" in result.state.dispositions[-1].classifications
+    assert result.state.dispositions[-1].snapshot.missing_data_state == "partial"
 
 
 @P1_REPLAY_06
@@ -774,9 +1302,10 @@ def test_replay_contracts_are_strict_and_have_schema_definitions() -> None:
         "ReplayCheckpoint",
         "ReplayResult",
     } <= set(schema["$defs"])
-    checkpoint = ReplayEngine(code_version=CODE_VERSION).checkpoint(
-        run_records((storage_record(1),), stop_after=1)
-    )
+    checkpoint = ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+    ).checkpoint(run_records((storage_record(1),), stop_after=1))
     invalid = checkpoint.model_dump()
     invalid["unexpected"] = True
     with pytest.raises(ValidationError):
@@ -789,15 +1318,70 @@ def test_direct_replay_requires_matching_synthetic_authorization() -> None:
         update={"source": "unauthorized-provider"}
     )
     with pytest.raises(ReplayCheckpointError, match="authorization"):
-        ReplayEngine(code_version=CODE_VERSION).run(
+        ReplayEngine(
+            code_version=CODE_VERSION,
+            registry=load_registry(),
+        ).run(
             (storage_record(1),),
             replay_id="replay:unauthorized",
             source="synthetic-provider",
             record_type="option-quote",
             as_of_utc=BASE + 100,
+            entitlement=entitlement_registry(),
+            timestamp_contract=timestamp_contract(),
             sentinel_request_factory=sentinel_factory,
             authorization=authorization,
+            event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
         )
+
+
+@P1_REPLAY_05
+@settings(max_examples=20, deadline=None)
+@given(
+    count=st.integers(min_value=2, max_value=10),
+    checkpoint_index=st.integers(min_value=1, max_value=9),
+    data=st.data(),
+)
+def test_property_shuffled_replay_resumes_at_random_checkpoints(
+    count: int,
+    checkpoint_index: int,
+    data,
+) -> None:
+    records = tuple(storage_record(index) for index in range(1, count + 1))
+    order = data.draw(st.permutations(tuple(range(count))))
+    shuffled = tuple(records[index] for index in order)
+    split = min(checkpoint_index, count - 1)
+    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    uninterrupted = run_records(shuffled, engine=engine)
+    prefix = run_records(shuffled, engine=engine, stop_after=split)
+    resumed = run_records(
+        shuffled,
+        engine=engine,
+        checkpoint=engine.checkpoint(prefix),
+    )
+
+    assert canonical_model_bytes(resumed) == canonical_model_bytes(uninterrupted)
+
+
+@P1_REPLAY_05
+@settings(max_examples=20, deadline=None)
+@given(sequences=st.lists(st.integers(1, 20), min_size=2, max_size=10, unique=True))
+def test_property_future_rows_never_change_canonical_bytes(
+    sequences: list[int],
+) -> None:
+    records = tuple(
+        storage_record(index, sequence=sequence)
+        for index, sequence in enumerate(sequences, start=1)
+    )
+    future = storage_record(
+        len(records) + 1,
+        sequence=max(sequences) + 1,
+        available_time_utc=BASE + 50_000,
+    )
+    admitted = run_records(records, as_of_utc=BASE + 1000)
+    with_future = run_records((*records, future), as_of_utc=BASE + 1000)
+
+    assert canonical_model_bytes(admitted) == canonical_model_bytes(with_future)
 
 
 @P1_REPLAY_05
@@ -807,6 +1391,7 @@ def test_direct_replay_requires_matching_synthetic_authorization() -> None:
         st.integers(min_value=1, max_value=12),
         min_size=1,
         max_size=12,
+        unique=True,
     )
 )
 def test_property_replay_is_deterministic_and_watermark_monotone(
@@ -827,6 +1412,11 @@ def test_property_replay_is_deterministic_and_watermark_monotone(
     assert all(watermark <= first.state.as_of_utc for watermark in watermarks)
 
 
+@settings(
+    max_examples=20,
+    stateful_step_count=10,
+    deadline=None,
+)
 class ReplayStateMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
@@ -842,15 +1432,15 @@ class ReplayStateMachine(RuleBasedStateMachine):
         prior = self.records[-1].sequence_number
         sequence = prior + (2 if gap else 1)
         self.records.append(storage_record(index, sequence=sequence))
-        result = run_records(tuple(self.records), factory=unknown_factory)
-        replayed = run_records(tuple(self.records), factory=unknown_factory)
+        result = run_records(tuple(self.records))
+        replayed = run_records(tuple(self.records))
         assert canonical_model_bytes(result) == canonical_model_bytes(replayed)
         assert result.state.processed_count == len(self.records)
 
     @rule()
     def append_duplicate(self) -> None:
         self.records.append(self.records[-1])
-        result = run_records(tuple(self.records), factory=unknown_factory)
+        result = run_records(tuple(self.records))
         assert (
             sum(
                 "duplicate" in item.classifications
@@ -858,6 +1448,23 @@ class ReplayStateMachine(RuleBasedStateMachine):
             )
             >= 1
         )
+
+    @rule(data=st.data())
+    def resume_from_random_prefix(self, data) -> None:
+        split = data.draw(st.integers(min_value=1, max_value=len(self.records)))
+        engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+        uninterrupted = run_records(tuple(self.records), engine=engine)
+        prefix = run_records(
+            tuple(self.records),
+            engine=engine,
+            stop_after=split,
+        )
+        resumed = run_records(
+            tuple(self.records),
+            engine=engine,
+            checkpoint=engine.checkpoint(prefix),
+        )
+        assert canonical_model_bytes(uninterrupted) == canonical_model_bytes(resumed)
 
 
 TestReplayStateMachine = ReplayStateMachine.TestCase
