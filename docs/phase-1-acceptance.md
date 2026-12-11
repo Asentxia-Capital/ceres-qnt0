@@ -44,6 +44,7 @@ after execution:
 | `uv run ruff format --check .` | Exit 0; 48 files already formatted. |
 | `uv run python -m ceres_contracts.schema --check` | Exit 0; schema is current. |
 | `uv run pytest -q` | Exit 0; 1109 passed, 0 skipped. |
+| GitHub pull-request checks | 8/8 green, including Ubuntu and Windows Python jobs. |
 | `git hash-object uv.lock` | `f8bf753757c5f8da04f3d952f29b9abc83e9f798`, identical to base SHA `207ae4c192194da5148d8c66814ed4141bba807e`. |
 
 **VERIFIED (repository evidence)** — Mandatory acceptance tests contain no
@@ -130,9 +131,9 @@ invariants.
 - **TODO: verify** — Live IBKR disconnect/recovery codes and historical-request
   behavior are deferred; Phase 1 evidence uses synthetic offline connection
   states only.
-- **PROPOSAL** — Windows and Ubuntu evidence must both be green in the PR
-  workflow before this implementation evidence is complete. No local run
-  substitutes for the other operating system.
+- **VERIFIED (CI evidence)** — Markdown, dependency review, CodeQL, and both
+  Ubuntu and Windows Python jobs completed successfully. CI does not replace
+  the separate owner approval gate.
 
 ## Owner Phase 1 Sign-Off
 
