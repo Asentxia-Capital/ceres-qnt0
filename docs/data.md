@@ -33,15 +33,35 @@
 - **TODO: verify** — Reported by owner research (unverified): Robinhood's MCP gives read access to accounts, positions, balances, and order history while exposing `place_option_order`, `cancel_option_order`, and `exercise_option`; confirm these exact scopes/tools and whether a read-only credential exists. Do not use unless read-only scope is officially documented. [External-agent onboarding](https://robinhood.com/us/en/support/articles/onboarding-an-external-agent/), [trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/), accessed Dec 10, 2026.
 - **TODO: verify** — Robinhood Crypto Trading API is reported crypto-only. [Robinhood Crypto API](https://docs.robinhood.com/crypto/), accessed Dec 10, 2026.
 
-**PROPOSAL** — The live intraday SPXW quote source remains an open owner decision: paid ThetaData Options Standard (reported $80/month, tick-level real-time OPRA NBBO) or Value (reported $40/month, one-minute); Databento OPRA history from 2023-03-28 and disabled under the $0 baseline; or moomoo LV1 if the owner meets its threshold. **TODO: verify** — Price source not yet linked.
+**Owner-confirmed (Dec 10, 2026)** — IBKR is the approved live SPXW source
+target. WP-4 implements only a pure-data, synthetic-fixture adapter boundary;
+it does not connect to IBKR or select a paid market-data package.
+
+**TODO: verify** — The selected IBKR subscription, live SPXW/index coverage,
+timestamp timezone and precision, chain completeness, pacing, licensing,
+retention, display rights, and costs remain unverified. No live or paid call is
+permitted until those checks are approved.
 
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, its exact delays/coverage, all provider entitlements, history, and costs.
 
-**PROPOSAL** — Record a source capability matrix before purchase: live index and option NBBO; RTH/GTH; timestamp meanings; chain completeness; trade/size data; expiration reference; history depth; license/redistribution; local latency; quotas; monthly and one-off cost. Run identical coverage/cost tests for each authorized source. New recurring spend defaults to zero. Live actionable SPXW suggestions stay blocked until the owner selects and approves a validated source. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness. The strict matrix schema requires every dimension and is empty by default in `config/source-capabilities.yaml`.
+**PROPOSAL** — Record a source capability matrix before purchase: live index and option NBBO; RTH/GTH; timestamp meanings; chain completeness; trade/size data; expiration reference; history depth; license/redistribution; local latency; quotas; monthly and one-off cost. Run identical coverage/cost tests for each authorized source. New recurring spend defaults to zero. Live actionable SPXW suggestions stay blocked until the owner selects and approves a validated source. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness. The strict matrix schema requires every dimension. Its IBKR row is
+Owner-confirmed for source selection but all live capability dimensions remain
+`unknown`.
 
-**PROPOSAL** — `config/entitlements.yaml` is required before storage or display. It records storage, display, retention, redistribution, real-time/delayed status, tier, limits, and live/history schema consistency. Explicit `unknown` rights are fail-closed, and an empty default registry authorizes no source. Raw OPRA redistribution is rejected by schema. WP-4 storage and WP-6 display/replay consumers will enforce these rights at their boundaries; WP-3 does not implement those consumers.
+**PROPOSAL** — `config/entitlements.yaml` is required before storage or
+display. It records storage, display, retention, redistribution,
+real-time/delayed status, tier, limits, and live/history schema consistency.
+Explicit `unknown` rights are fail-closed. The IBKR row records owner approval
+of the target source while keeping live storage and display unauthorized. Raw
+OPRA redistribution is rejected by schema. WP-4's synthetic adapter enforces
+the storage decision; WP-6 will enforce display and replay admission.
 
-**PROPOSAL** — `config/timestamp-contracts.yaml` records source/record-specific mappings to `event_time_utc`, `provider_time_utc`, `received_time_utc`, and `available_time_utc`. Its initial empty registry makes all provider intraday records strict-replay ineligible. Unknown intraday availability is excluded, never inferred.
+**PROPOSAL** — `config/timestamp-contracts.yaml` records source/record-specific
+mappings to `event_time_utc`, `provider_time_utc`, `received_time_utc`, and
+`available_time_utc`. The IBKR `option-quote` mapping keeps event, provider,
+and availability semantics `unavailable` with `unknown` timezone/precision.
+It is therefore strict-replay ineligible until official evidence and fixtures
+approve a mapping. Unknown intraday availability is excluded, never inferred.
 
 **PROPOSAL** — WP-3 uses PyYAML's `SafeLoader` subclass to reject duplicate YAML
 keys and Pydantic-validate the three local governance documents. This is
@@ -49,11 +69,32 @@ configuration parsing only; no provider adapter is added. Quote every YAML
 string because YAML 1.1-compatible values such as `yes`, `no`, and dates can
 otherwise be coerced to booleans or date objects.
 
-**TODO: verify** — Databento remains inactive at the documented TODO/$0
-baseline. WP-3 schemas reject Databento storage, display, and strict-replay
-eligibility; a future owner decision and provider-specific evidence remain
-required. Provider adapters, storage admission, display admission, and replay
-admission are deferred to WP-4 and WP-6.
+**PROPOSAL** — WP-4 adds a pure-data `IbkrSyntheticReadOnlyAdapter` that
+accepts only SPXW synthetic fixtures, assigns the system receipt boundary, and
+fails closed on unknown entitlement, disconnect, stale state, red/unknown
+quality, or an ineffective synthetic timestamp contract. The `todo-verify`
+synthetic mapping permits only fixture normalization; it fails closed for
+strict-replay eligibility and never authorizes live or replay use. The adapter
+has no transport, credential, network, order, staging, transmission,
+cancellation, modification, exercise, paper-routing, or broker-write
+operation.
+
+**TODO: verify** — Actual IBKR live admission, provider timestamp semantics,
+licensing, storage/display boundaries, and strict-replay admission remain
+outside this synthetic-only WP-4 slice. Databento remains inactive at the
+documented TODO/$0 baseline.
+
+**TODO: verify** — Live IBKR disconnect/recovery codes (`1100`, `1101`, `1102`,
+`2103`, and `2104`), the historical request 100-line cap, and stateful
+duplicate/out-of-order detection are deferred follow-ups. The WP-4 synthetic
+boundary models only an envelope connection state and per-record order fields;
+it does not claim live recovery or continuity semantics.
+
+**TODO: verify** — Live IBKR option quotes lack an exchange event timestamp and
+a provider sequence number, while the canonical `MarketEvent` currently
+requires `event_time_utc` and `sequence_number`. Resolving that live boundary
+without inventing source facts is deferred; the synthetic fixture fills both
+fields only with explicitly fictional values.
 
 ## Deterministic outputs
 

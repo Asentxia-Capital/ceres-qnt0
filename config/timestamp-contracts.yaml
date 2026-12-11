@@ -1,3 +1,43 @@
 schema_version: "1.0.0"
-# PROPOSAL: Provider records are strict-replay ineligible until mapped here.
-contracts: []
+# Actual IBKR timestamp semantics are unverified. Unknown availability is
+# deliberately fail-closed for strict replay.
+contracts:
+  - schema_version: "1.0.0"
+    contract_id: "timestamp:ibkr-option-quote"
+    source: "ibkr"
+    record_type: "option-quote"
+    mappings:
+      - schema_version: "1.0.0"
+        canonical_field: "event_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "TODO: verify IBKR option quote event timestamp and timezone."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "provider_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "TODO: verify IBKR option quote provider publication timestamp."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "received_time_utc"
+        mapping_kind: "system-receipt"
+        source_field: null
+        meaning: "Local system receipt boundary normalized to UTC nanoseconds."
+        precision: "nanosecond"
+        timezone: "UTC"
+      - schema_version: "1.0.0"
+        canonical_field: "available_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Unknown IBKR intraday availability; excluded from strict replay."
+        precision: "unknown"
+        timezone: "unknown"
+    strict_replay_eligible: false
+    unknown_intraday_availability: "exclude-from-strict-replay"
+    verification_status: "todo-verify"
+    evidence_refs: []
+    reviewed_at_utc: 1796860800000000000
+    expires_at_utc: 1828396800000000000

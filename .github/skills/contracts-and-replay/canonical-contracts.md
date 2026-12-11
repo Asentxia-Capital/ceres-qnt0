@@ -41,6 +41,7 @@ canonical market records:
 - `ProviderEntitlement` and `EntitlementRegistry`
 - `CapabilityAssessment`, `SourceCapabilityRow`, and `SourceCapabilityMatrix`
 - `TimestampMapping`, `ProviderTimestampContract`, and `TimestampContractRegistry`
+- `SyntheticIbkrOptionQuote` and `ProviderAdapterResult`
 
 **PROPOSAL** — Entitlements use explicit `allowed`, `denied`, or `unknown`
 rights. Unknown is fail-closed: it never permits storage or display. An empty
@@ -54,19 +55,21 @@ cost. Missing dimensions or duplicate dimensions are schema-invalid.
 
 **PROPOSAL** — Operational documents are
 `config/entitlements.yaml`, `config/source-capabilities.yaml`, and
-`config/timestamp-contracts.yaml`. Their initial empty registries intentionally
-authorize no data source or strict-replay input. PyYAML is required in WP-3
-only to strictly parse and validate these owner-controlled YAML documents with
-`SafeLoader`; provider/network code remains out of scope.
+`config/timestamp-contracts.yaml`. The IBKR target registries intentionally
+authorize no live storage, display, or strict-replay input. PyYAML is required
+to parse and validate these owner-controlled YAML documents with `SafeLoader`;
+provider/network code remains out of scope.
 
 **PROPOSAL** — Quote all YAML strings. The loader deliberately follows YAML 1.1
 compatibility behavior, so unquoted `yes`, `no`, and date-like values may be
 coerced instead of parsed as strings.
 
-**TODO: verify** — Runtime storage/display boundaries and strict-replay
-admission are not implemented in WP-3. Their consumers will enforce these
-decisions in WP-4 and WP-6; WP-3 provides only Pydantic validation and
-cross-document bundle checks.
+**PROPOSAL** — WP-4's `IbkrSyntheticReadOnlyAdapter` is a pure-data boundary
+over the existing canonical and governance contracts. It accepts only
+`SyntheticIbkrOptionQuote` fixtures, an approved offline synthetic
+entitlement, and a matching synthetic timestamp contract. It returns a
+`ProviderAdapterResult`; a suppressed result never carries a `MarketEvent`.
+Operational live IBKR rights remain fail-closed.
 
 ## MarketEvent timestamps
 
@@ -96,8 +99,15 @@ replay eligibility. Mappings are source-record-specific and versioned.
 | OPRA definition expiration | date-only, normalized at UTC midnight; settlement timing follows Cboe rules |
 | Pre-2023-03-28 Databento | subsampled; ts_recv equals event time, so do not use it for tick or delay tests; require F_BAD_TS_RECV visibility |
 | FRED/ALFRED | dates only; default research availability is 08:00 ET next business day, pending exact calendars |
+| IBKR option quote | actual event/provider/availability fields, timezone, and precision are unknown; strict-replay ineligible |
 
 **PROPOSAL** — These mappings become active only after source-specific parsing and golden fixtures pass. Sources to verify: [Databento OPRA dataset docs](https://databento.com/docs/venues-and-datasets/opra-pillar), [FRED release documentation](https://fred.stlouisfed.org/docs/api/fred/releases.html), and [Cboe SPX specifications](https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications).
+
+**Owner-confirmed (Dec 10, 2026)** — IBKR is the approved live SPXW source
+target, but no live or paid IBKR call was made. The checked-in `option-quote`
+contract deliberately has `unavailable` source mappings and `unknown`
+timezone/precision. The adapter's fictional synthetic contract is
+non-equivalent evidence and cannot enable strict replay.
 
 ## EvidenceClaim
 

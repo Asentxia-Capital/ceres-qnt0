@@ -45,7 +45,16 @@ FORBIDDEN_BROKER_MODULES = (
     "tastytrade",
     "tradier",
 )
-FORBIDDEN_NETWORK_MODULES = ("requests", "httpx")
+FORBIDDEN_NETWORK_MODULES = (
+    "aiohttp",
+    "http",
+    "httpx",
+    "requests",
+    "socket",
+    "subprocess",
+    "urllib",
+    "websockets",
+)
 FORBIDDEN_DIRECTORY_NAMES = ("adapter", "adapters", "broker", "simulator")
 
 
@@ -159,6 +168,14 @@ def scan_source_tree(source_dir: Path) -> None:
         )
         tree = ast.parse(source)
         for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id == "__import__")
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "import_module"
+                )
+            ):
+                raise AssertionError("dynamic imports are not permitted")
             if isinstance(node, ast.Import):
                 modules = [alias.name.split(".")[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:

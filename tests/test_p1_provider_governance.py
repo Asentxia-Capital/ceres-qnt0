@@ -238,10 +238,14 @@ def test_entitlement_registry_rejects_duplicate_sources() -> None:
 
 
 @P1_ENTITLEMENTS
-def test_empty_operational_entitlement_registry_is_fail_closed() -> None:
+def test_operational_entitlement_registry_is_fail_closed() -> None:
     registry = load_yaml_model(CONFIG_DIR / "entitlements.yaml", EntitlementRegistry)
 
-    assert registry.records == ()
+    assert len(registry.records) == 1
+    entitlement = registry.records[0]
+    assert entitlement.source == "ibkr"
+    assert entitlement.allows_storage(1796860800000000000) is False
+    assert entitlement.allows_display(1796860800000000000) is False
 
 
 @P1_CAPABILITIES
@@ -276,12 +280,15 @@ def test_source_capability_matrix_rejects_duplicate_rows() -> None:
 
 
 @P1_CAPABILITIES
-def test_empty_operational_source_matrix_is_valid_but_unassessed() -> None:
+def test_operational_source_matrix_keeps_live_ibkr_capabilities_unverified() -> None:
     matrix = load_yaml_model(
         CONFIG_DIR / "source-capabilities.yaml", SourceCapabilityMatrix
     )
 
-    assert matrix.rows == ()
+    assert [row.source for row in matrix.rows] == ["ibkr"]
+    assert all(
+        assessment.result == "unknown" for assessment in matrix.rows[0].assessments
+    )
 
 
 @P1_TIMESTAMPS
@@ -442,12 +449,24 @@ def test_timestamp_registry_rejects_duplicate_source_records() -> None:
 
 
 @P1_TIMESTAMPS
-def test_empty_operational_timestamp_registry_blocks_strict_replay() -> None:
+def test_operational_timestamp_registry_keeps_ibkr_strict_replay_fail_closed() -> None:
     registry = load_yaml_model(
         CONFIG_DIR / "timestamp-contracts.yaml", TimestampContractRegistry
     )
 
-    assert registry.contracts == ()
+    assert len(registry.contracts) == 1
+    contract = registry.contracts[0]
+    assert contract.source == "ibkr"
+    assert contract.record_type == "option-quote"
+    assert contract.is_strict_replay_eligible(1796860800000000000) is False
+    available = next(
+        mapping
+        for mapping in contract.mappings
+        if mapping.canonical_field == "available_time_utc"
+    )
+    assert available.mapping_kind == "unavailable"
+    assert available.precision == "unknown"
+    assert available.timezone == "unknown"
 
 
 @P1_ENTITLEMENTS

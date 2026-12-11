@@ -48,6 +48,7 @@ markers = [
   "P1-CALENDAR-04: Cboe half-day and expiration calendar",
   "P1-CALENDAR-05: revision propagation and invalidation",
   "P1-CALENDAR-06: no hard-coded market-hours value in src",
+  "P1-ADAPTER: pure-data synthetic provider adapter boundary",
 ]
 
 [tool.ruff]
