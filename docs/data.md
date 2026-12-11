@@ -148,6 +148,45 @@ fields only with explicitly fictional values.
   latest-revision-only selection. DuckDB's `memory_limit` configures its
   buffer manager only; it is not a process-wide memory cap.
 
+## Deterministic replay and checkpoints
+
+**PROPOSAL** — WP-8 `ceres_replay` consumes only normalized Silver from the
+validated Arrow output of `DuckDBHistoryReader` with `purpose="replay"`.
+Bronze remains append-only raw capture and is not a canonical replay input.
+This preserves WP-6 segment checksums, exact manifest/revision-index identity,
+current storage/display entitlements, strict timestamp-contract admission,
+availability bounds, and retention. Direct sequential processing is limited
+to an explicit owner-confirmed `SyntheticReplayAuthorization`; the replay
+does not import a provider SDK, open a network connection, or access a
+broker/order surface.
+
+**PROPOSAL** — Replay orders each admitted `StorageRecord` by availability,
+receipt, provider time, event time, source, sequence, record/revision identity,
+then original arrival index. `available_time_utc` is the sole monotonic source
+watermark. Duplicates, out-of-order and late arrivals, sequence/data gaps,
+corrections, unavailable rows, and invalid canonical payloads remain explicit
+wire dispositions. A late correction can affect only a later snapshot; an
+as-known snapshot is immutable.
+
+**PROPOSAL** — The engine sends a bounded request to the existing pure
+`ceres_sentinel` service at each accepted availability boundary. It also
+requires effective-dated `ceres_registry.Registry` state for manifest-backed
+replay. GREEN retains full certainty, AMBER applies the configured exact
+certainty multiplier, and RED/UNKNOWN emits suppressed snapshots with no
+reliable conclusion. The engine fails closed if a supplied Sentinel result
+contradicts explicit red/unknown event quality, a data gap, or registry
+session closure.
+
+**PROPOSAL** — WP-8 checkpoints are strict Pydantic records stored as
+`scheduler-job` ledger entries in the existing APSW database. State and
+envelope SHA-256 hashes bind checkpoint epoch, code version, source, record
+type, availability cutoff, full input, selected manifest and revision-index
+identity, and replay state. Ledger record ID, correlation ID, creation time,
+and exact checkpoint payload must match the embedded envelope. Resume proves
+the stored prefix by deterministic re-evaluation before continuing.
+Repeated-run, synthetic sequential/storage-replay, and resume parity compare
+canonical UTF-8 JSON bytes.
+
 ## Deterministic outputs
 
 - Validated `MarketEvent` and immutable `MarketSnapshot` records.

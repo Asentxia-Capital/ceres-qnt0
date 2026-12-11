@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -849,6 +850,54 @@ class DuckDBHistoryReader:
             raise ValueError("memory_limit must use an explicit KB, MB, or GB value")
         self.layout = layout
         self.memory_limit = memory_limit
+
+    def manifest_fingerprint(
+        self,
+        layer: StorageLayer,
+        source: str,
+        *,
+        available_from_utc: NanosecondTimestamp,
+        available_to_utc: NanosecondTimestamp,
+    ) -> str:
+        """Hash exact manifest and revision-index evidence for one read window."""
+        available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
+        available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
+        if available_to_utc < available_from_utc:
+            raise ValueError("available_to_utc must not precede available_from_utc")
+        if not source.strip():
+            raise ValueError("source cannot be blank")
+        self.layout.for_layer(layer)
+        manifest_path = self.layout.state / "storage.sqlite3"
+        if not manifest_path.is_file():
+            return hashlib.sha256(b"[]").hexdigest()
+        with SqliteStorage(
+            manifest_path,
+            initialize=False,
+            read_only=True,
+        ) as manifest:
+            selected = tuple(
+                entry
+                for entry in manifest.segment_manifest()
+                if entry.storage_layer == layer
+                and entry.source == source
+                and entry.available_time_end_utc >= available_from_utc
+                and entry.available_time_start_utc <= available_to_utc
+            )
+            evidence = [
+                {
+                    "entry": entry.model_dump(mode="json"),
+                    "records": manifest.segment_records(entry.segment_id),
+                }
+                for entry in selected
+            ]
+        content = json.dumps(
+            evidence,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(content).hexdigest()
 
     def read(
         self,

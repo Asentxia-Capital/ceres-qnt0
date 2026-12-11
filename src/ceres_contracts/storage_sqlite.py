@@ -623,6 +623,44 @@ class SqliteStorage:
             raise ValueError("manual fill commit requires ledger_kind=manual-fill")
         return self.commit_ledger_entry(record)
 
+    def ledger_record(
+        self,
+        ledger_kind: LedgerKind,
+        record_id: str,
+    ) -> LedgerRecord | None:
+        """Read one strict ledger envelope without bypassing durable storage."""
+        table = LEDGER_TABLES.get(ledger_kind)
+        if table is None:
+            raise ValueError(f"unsupported ledger kind: {ledger_kind}")
+        if not isinstance(record_id, str) or not record_id:
+            raise ValueError("record_id cannot be blank")
+        rows = tuple(
+            self.connection.execute(
+                f"""
+                SELECT ledger_kind, record_id, correlation_id,
+                       created_time_utc, payload_json
+                FROM {table}
+                WHERE record_id = ?
+                """,
+                (record_id,),
+            )
+        )
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0][0] != ledger_kind:
+            raise StorageTransactionError(
+                "ledger row identity is inconsistent with its durable key"
+            )
+        row = rows[0]
+        return LedgerRecord(
+            schema_version="1.0.0",
+            ledger_kind=str(row[0]),
+            record_id=str(row[1]),
+            correlation_id=str(row[2]),
+            created_time_utc=int(row[3]),
+            payload_json=str(row[4]),
+        )
+
     def pending_outbox(
         self,
         consumer_id: str,

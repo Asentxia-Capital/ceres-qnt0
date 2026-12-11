@@ -430,6 +430,44 @@ The replay engine supports:
 - Source watermarks and a run manifest.
 - Late-correction revisions that do not alter an as-known snapshot.
 
+**PROPOSAL** — WP-8 reads only checksum-verified, entitlement-authorized,
+manifest-backed normalized Silver Parquet rows through `DuckDBHistoryReader`
+and persists resumable state through the APSW `SqliteStorage` ledger. Bronze
+remains the immutable raw storage boundary and is not admitted into canonical
+replay; it never provides a raw-provider or raw-OPRA bypass. Direct sequential
+synthetic processing requires an explicit owner-confirmed,
+`synthetic-only=True` authorization bound to the source, record type, and
+entitlement policy. Its strict ordering key
+is `(available_time_utc, received_time_utc, provider_time_utc,
+event_time_utc, source, sequence_number, record_id, revision, arrival_index)`;
+the order is prefix-stable and independent of Python hash iteration. The
+source watermark is the maximum admitted `available_time_utc`. Equal
+availability ties are resolved only by the remaining key.
+
+**PROPOSAL** — WP-8 exposes accepted, duplicate, out-of-order, late-arrival,
+sequence-gap, data-gap, correction, unavailable, and invalid dispositions.
+Duplicates, late arrivals, and arrivals older than the persisted availability
+watermark do not mutate as-known state. Revisions with a higher record revision
+publish only a later snapshot and retain the prior snapshot disposition.
+Future or otherwise unavailable rows never enter source watermarks or active
+event identity.
+
+**PROPOSAL** — Every accepted boundary is gated by a deterministic
+`ceres_sentinel` request bound to the same correlation ID, code version, and
+`available_time_utc`. GREEN permits the informational snapshot, AMBER degrades
+its certainty, and RED/UNKNOWN suppress its analysis; a replay aborts if the
+verdict conflicts with red/unknown event quality, an explicit data gap, or a
+closed/halted registry session.
+
+**PROPOSAL** — WP-8 checkpoints contain the full strict replay state plus
+run-input, exact selected manifest/revision-index, state, and envelope SHA-256
+evidence. Resume validates the
+checkpoint envelope with Pydantic, replays and compares the persisted prefix,
+then continues from that exact state. Wrong epoch, source, code version, run
+input, manifest, stale checkpoint, corruption, or non-deterministic Sentinel
+prefix fails closed. Canonical JSON bytes, rather than Python object equality,
+are the live/replay and repeated-run parity evidence.
+
 ### 4.8 Instrument registry and trading calendar
 
 **PROPOSAL** — The instrument registry is versioned and effective-dated. Store product identity, multiplier, price increment, settlement style and value, expiration calendar, session schedule, source, and valid-from/valid-to timestamps. Do not hard-code market hours in code.

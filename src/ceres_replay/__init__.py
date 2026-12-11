@@ -1,0 +1,33 @@
+"""Deterministic, availability-time replay for CERES Phase 1."""
+
+from .engine import (
+    ReplayCheckpointError,
+    ReplayCheckpointStore,
+    ReplayEngine,
+    ReplayEvaluationContext,
+    SentinelRequestFactory,
+    canonical_model_bytes,
+)
+from .models import (
+    REPLAY_MODELS,
+    ReplayCheckpoint,
+    ReplayEventDisposition,
+    ReplayResult,
+    ReplayState,
+    SyntheticReplayAuthorization,
+)
+
+__all__ = [
+    "REPLAY_MODELS",
+    "ReplayCheckpoint",
+    "ReplayCheckpointError",
+    "ReplayCheckpointStore",
+    "ReplayEngine",
+    "ReplayEvaluationContext",
+    "ReplayEventDisposition",
+    "ReplayResult",
+    "ReplayState",
+    "SyntheticReplayAuthorization",
+    "SentinelRequestFactory",
+    "canonical_model_bytes",
+]
