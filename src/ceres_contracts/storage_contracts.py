@@ -44,6 +44,20 @@ Sha256Checksum = Annotated[
     ),
     absolute_end_json_schema(r"^[0-9a-f]{64}\z"),
 ]
+ManifestRelativePath = Annotated[
+    str,
+    Field(
+        strict=True,
+        pattern=(
+            r"^(bronze|silver|gold)/[a-z0-9]+(?:-[a-z0-9]+)*/"
+            r"[0-9a-f]{64}\.parquet\z"
+        ),
+    ),
+    absolute_end_json_schema(
+        r"^(bronze|silver|gold)/[a-z0-9]+(?:-[a-z0-9]+)*/"
+        r"[0-9a-f]{64}\.parquet\z"
+    ),
+]
 
 
 def validate_json_object_payload(value: str) -> str:
@@ -133,10 +147,13 @@ class StorageRecord(CeresBaseModel):
 class SegmentManifestEntry(CeresBaseModel):
     segment_id: VersionedIdentifier
     storage_layer: StorageLayer
-    relative_path: str = Field(min_length=1)
+    relative_path: ManifestRelativePath
     source: str = Field(min_length=1)
     record_type: str = Field(min_length=1)
     entitlement_policy: EntitlementPolicy
+    entitlement_snapshot_json: str | None = None
+    entitlement_fingerprint: Sha256Checksum | None = None
+    authorization_time_utc: NanosecondTimestamp | None = None
     sequence_start: int = Field(strict=True, ge=0)
     sequence_end: int = Field(strict=True, ge=0)
     event_time_start_utc: NanosecondTimestamp
@@ -158,11 +175,18 @@ class SegmentManifestEntry(CeresBaseModel):
             raise ValueError("available_time_end_utc must not precede start")
         if self.available_time_start_utc < self.event_time_start_utc:
             raise ValueError("available time cannot precede event time")
-        if "\\" in self.relative_path or self.relative_path.startswith("/"):
-            raise ValueError("manifest path must be relative with POSIX separators")
         parts = self.relative_path.split("/")
-        if ".." in parts or "." in parts or parts[0] != self.storage_layer:
+        if parts[0] != self.storage_layer:
             raise ValueError("manifest path must stay inside its storage layer")
+        optional_evidence = (
+            self.entitlement_snapshot_json,
+            self.entitlement_fingerprint,
+            self.authorization_time_utc,
+        )
+        if any(value is not None for value in optional_evidence) and not all(
+            value is not None for value in optional_evidence
+        ):
+            raise ValueError("entitlement snapshot evidence must be complete or absent")
         return self
 
 

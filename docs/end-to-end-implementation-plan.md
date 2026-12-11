@@ -323,18 +323,27 @@ Durability is at-least-once, never claimed exactly-once:
 - Acknowledge a manual fill only after the durable commit, with a separately
   sampled commit-boundary timestamp.
 - Deduplicate consumer redelivery; at-least-once does not imply exactly-once.
-- Write Parquet segments to temp files, checksum and flush/fsync, atomically
-  rename, directory-sync the completed name, then register the manifest and
-  record/revision index in one APSW transaction.
+- Write Parquet segments through an exclusively created temp descriptor,
+  flush/fsync and checksum, publish with an atomic no-clobber hard link, remove
+  the temp link, directory-sync the completed name, then register the manifest
+  and record/revision index in one APSW transaction. Rollback removes only the
+  inode owned by that publication attempt.
 - Reject source records that are not unique and contiguous within a segment.
 - Read historical Parquet only through checksum-verified manifest entries after
-  current storage/display entitlement and, for replay, strict timestamp
-  admission.
+  reading each exact file into memory, hashing those bytes, and parsing the
+  same buffer through PyArrow; never pass storage paths through DuckDB glob
+  expansion. Require current storage/display entitlement and, for replay,
+  strict timestamp admission. Silver consumers may explicitly request
+  latest-revision-only rows.
 - Recover and quarantine orphan temp, unlisted, and checksum-mismatched
   segments; validate rows and record/revision indexes, and report malformed
   rows, internal gaps, missing files, and cross-segment sequence/time ranges.
 - Back up with the SQLite backup API, run `PRAGMA integrity_check`, and test
-  restore round trips regularly.
+  restore round trips regularly. Restores refuse an existing database or
+  sidecars unless replacement is explicit. The restore writer lock is acquired
+  before a second destination check. Replacement preserves the old database
+  and sidecars until the new main file and directory sync are durable, and
+  rolls them back on any pre-commit failure.
 
 ### 4.6 Data-quality and Sentinel service
 

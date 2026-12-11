@@ -2171,6 +2171,20 @@
     "SegmentManifestEntry": {
       "additionalProperties": false,
       "properties": {
+        "authorization_time_utc": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authorization Time Utc"
+        },
         "available_time_end_utc": {
           "maximum": 9223372036854775807,
           "minimum": 0,
@@ -2194,10 +2208,35 @@
           "title": "Created Time Utc",
           "type": "integer"
         },
+        "entitlement_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entitlement Fingerprint"
+        },
         "entitlement_policy": {
           "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
           "title": "Entitlement Policy",
           "type": "string"
+        },
+        "entitlement_snapshot_json": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entitlement Snapshot Json"
         },
         "event_time_end_utc": {
           "maximum": 9223372036854775807,
@@ -2217,7 +2256,7 @@
           "type": "string"
         },
         "relative_path": {
-          "minLength": 1,
+          "pattern": "^(?:(bronze|silver|gold)/[a-z0-9]+(?:-[a-z0-9]+)*/[0-9a-f]{64}\\.parquet)(?![\\s\\S])",
           "title": "Relative Path",
           "type": "string"
         },

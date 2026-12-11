@@ -122,13 +122,17 @@ fields only with explicitly fictional values.
   state, audit records, and a transactional outbox. A ledger row and outbox
   message commit atomically; manual-fill acknowledgement is returned only
   after that commit and carries a separately sampled, validated commit-boundary
-  time rather than the caller's record creation time.
+  time rather than the caller's record creation time. Schema upgrades are
+  versioned with `PRAGMA user_version`; the original segment record index is
+  transactionally rebuilt with a layer-scoped primary key.
 - **PROPOSAL** — Outbox processing is at-least-once. Consumers deduplicate by
   `(message_id, consumer_id)` after commit; CERES never claims exactly-once
   delivery. Durable SQLite backups use the SQLite backup API and are accepted
   only after `PRAGMA integrity_check`.
-- **PROPOSAL** — Parquet segments are written to a temp file, flushed/fsynced,
-  checksummed, atomically renamed, and directory-synced before registration.
+- **PROPOSAL** — Parquet segments are written through an exclusively created
+  temp descriptor, flushed/fsynced, checksummed, published with a no-clobber
+  hard link, temp-unlinked, and directory-synced before registration. Rollback
+  removes only the inode owned by the publication attempt.
   Recovery validates row counts, identity, exact in-segment sequence
   continuity, time bounds, and the record/revision index; it quarantines temp,
   unlisted, checksum-mismatched, or malformed files and reports missing
@@ -136,8 +140,13 @@ fields only with explicitly fictional values.
 - **PROPOSAL** — DuckDB historical reads use only checksum-verified
   manifest-listed local files, require current storage and display
   entitlement, and require a strict timestamp contract for replay purpose.
-  They return an Arrow table. DuckDB's `memory_limit` configures its buffer
-  manager only; it is not a process-wide memory cap.
+  Files are read and checksummed once as bytes, parsed through in-memory
+  PyArrow, and registered as an in-memory Arrow table before DuckDB queries;
+  storage path glob expansion is therefore not used. Every decoded row is
+  revalidated against its manifest, entitlement policy, layer, source, record
+  type, and classification before registration. Silver readers may opt into
+  latest-revision-only selection. DuckDB's `memory_limit` configures its
+  buffer manager only; it is not a process-wide memory cap.
 
 ## Deterministic outputs
 

@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import stat
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Final, Literal
@@ -16,10 +19,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from .contracts import NanosecondTimestamp
 from .provider_governance import (
+    EntitlementRegistry,
     ProviderEntitlement,
     ProviderTimestampContract,
 )
 from .storage_contracts import (
+    ManifestRelativePath,
     RecoveryIssue,
     RecoveryReport,
     SegmentManifestEntry,
@@ -27,9 +32,10 @@ from .storage_contracts import (
     StorageRecord,
 )
 from .storage_io import fsync_directory
-from .storage_sqlite import SqliteStorage
+from .storage_sqlite import SqliteStorage, StorageTransactionError
 
 NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
+MANIFEST_PATH_ADAPTER = TypeAdapter(ManifestRelativePath)
 MEMORY_LIMIT_PATTERN = re.compile(r"^[1-9][0-9]*(?:KB|MB|GB)$")
 STORAGE_LAYERS: Final[tuple[StorageLayer, ...]] = ("bronze", "silver", "gold")
 
@@ -118,20 +124,36 @@ class ParquetSegmentStorage:
     def write_segment(
         self,
         records: tuple[StorageRecord, ...],
-        entitlement: ProviderEntitlement,
+        entitlement: EntitlementRegistry,
         as_of_utc: NanosecondTimestamp,
     ) -> SegmentManifestEntry:
         """Write an immutable segment and then register it transactionally."""
         as_of_utc = NANOSECOND_ADAPTER.validate_python(as_of_utc)
-        if not isinstance(entitlement, ProviderEntitlement):
-            raise TypeError("entitlement must be a validated ProviderEntitlement")
-        entitlement = ProviderEntitlement.model_validate(entitlement.model_dump())
         if not records:
             raise ValueError("a segment requires at least one record")
-        validated = tuple(
-            self._validate_record(record, entitlement, as_of_utc) for record in records
+        prevalidated = tuple(
+            record
+            if isinstance(record, StorageRecord)
+            else StorageRecord.model_validate(record)
+            for record in records
         )
-        self._validate_segment_consistency(validated)
+        validated_without_entitlement = tuple(
+            StorageRecord.model_validate(record.model_dump()) for record in prevalidated
+        )
+        self._validate_segment_consistency(validated_without_entitlement)
+        entitlement = ParquetSegmentStorage._resolve_entitlement(
+            entitlement,
+            source=validated_without_entitlement[0].source,
+            policy=validated_without_entitlement[0].entitlement_policy,
+        )
+        validated = tuple(
+            self._validate_record(
+                record,
+                entitlement,
+                as_of_utc,
+            )
+            for record in validated_without_entitlement
+        )
         record_payloads = [record.model_dump(mode="json") for record in validated]
         canonical_rows = "\n".join(
             record.model_dump_json() for record in validated
@@ -145,49 +167,159 @@ class ParquetSegmentStorage:
             .relative_to(self.layout.root)
             .as_posix()
         )
+        relative_path = MANIFEST_PATH_ADAPTER.validate_python(relative_path)
         destination = self.layout.root / relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            raise FileExistsError(f"immutable segment already exists: {destination}")
-        temporary = destination.with_suffix(".parquet.tmp")
-        if temporary.exists():
-            raise FileExistsError(f"segment temp path already exists: {temporary}")
         table = pa.Table.from_pylist(
             record_payloads,
             schema=storage_arrow_schema(),
         )
-        with temporary.open("wb") as parquet_file:
-            pq.write_table(table, parquet_file)
-            parquet_file.flush()
-            os.fsync(parquet_file.fileno())
-        checksum = self._sha256(temporary)
-        os.replace(temporary, destination)
-        fsync_directory(destination.parent)
-        entry = SegmentManifestEntry(
-            schema_version="1.0.0",
-            segment_id=segment_id,
-            storage_layer=first.storage_layer,
-            relative_path=relative_path,
-            source=first.source,
-            record_type=first.record_type,
-            entitlement_policy=first.entitlement_policy,
-            sequence_start=min(record.sequence_number for record in validated),
-            sequence_end=max(record.sequence_number for record in validated),
-            event_time_start_utc=min(record.event_time_utc for record in validated),
-            event_time_end_utc=max(record.event_time_utc for record in validated),
-            available_time_start_utc=min(
-                record.available_time_utc for record in validated
-            ),
-            available_time_end_utc=max(
-                record.available_time_utc for record in validated
-            ),
-            row_count=len(validated),
-            byte_size=destination.stat().st_size,
-            sha256=checksum,
-            created_time_utc=as_of_utc,
+        if destination.exists():
+            existing_entries = [
+                entry
+                for entry in self.manifest.segment_manifest()
+                if entry.relative_path == relative_path
+            ]
+            if len(existing_entries) != 1:
+                raise FileExistsError(
+                    f"immutable segment has no unique manifest entry: {destination}"
+                )
+            existing_entry = existing_entries[0]
+            content = destination.read_bytes()
+            if (
+                existing_entry.segment_id != segment_id
+                or hashlib.sha256(content).hexdigest() != existing_entry.sha256
+                or len(content) != existing_entry.byte_size
+            ):
+                raise StorageTransactionError(
+                    "existing immutable segment does not match the requested records"
+                )
+            self.manifest.validate_entry_records(existing_entry, validated)
+            existing_table = pq.read_table(pa.BufferReader(content))
+            DuckDBHistoryReader._validate_read_table(
+                existing_table,
+                existing_entry,
+                entitlement,
+                self.manifest.segment_records(existing_entry.segment_id),
+                as_of_utc,
+            )
+            return existing_entry
+        staging_directory = Path(
+            tempfile.mkdtemp(
+                prefix=f".{destination.name}.",
+                dir=destination.parent,
+            )
         )
-        self.manifest.register_segment(entry, validated)
+        temporary = staging_directory / "segment.parquet"
+        published_inode: tuple[int, int] | None = None
+        try:
+            no_follow = getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(
+                temporary,
+                os.O_CREAT
+                | os.O_EXCL
+                | os.O_RDWR
+                | getattr(os, "O_BINARY", 0)
+                | no_follow,
+            )
+            temporary_stat = os.fstat(descriptor)
+            if not stat.S_ISREG(temporary_stat.st_mode):
+                os.close(descriptor)
+                raise StorageTransactionError(
+                    "segment staging path is not a regular file"
+                )
+            with os.fdopen(os.dup(descriptor), "wb") as parquet_file:
+                pq.write_table(table, parquet_file)
+                parquet_file.flush()
+                os.fsync(parquet_file.fileno())
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            chunks: list[bytes] = []
+            while True:
+                chunk = os.read(descriptor, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            content = b"".join(chunks)
+            checksum = hashlib.sha256(content).hexdigest()
+            owned_stat = os.fstat(descriptor)
+            if (
+                temporary.stat().st_dev,
+                temporary.stat().st_ino,
+            ) != (owned_stat.st_dev, owned_stat.st_ino):
+                raise StorageTransactionError(
+                    "segment staging path changed before publication"
+                )
+            os.link(temporary, destination)
+            destination_stat = destination.stat()
+            published_inode = (destination_stat.st_dev, destination_stat.st_ino)
+            os.close(descriptor)
+            descriptor = -1
+            self._unlink_if_owned(
+                temporary,
+                (owned_stat.st_dev, owned_stat.st_ino),
+            )
+            fsync_directory(destination.parent)
+            entry = SegmentManifestEntry(
+                schema_version="1.0.0",
+                segment_id=segment_id,
+                storage_layer=first.storage_layer,
+                relative_path=relative_path,
+                source=first.source,
+                record_type=first.record_type,
+                entitlement_policy=first.entitlement_policy,
+                entitlement_snapshot_json=entitlement.model_dump_json(),
+                entitlement_fingerprint=hashlib.sha256(
+                    entitlement.model_dump_json().encode("utf-8")
+                ).hexdigest(),
+                authorization_time_utc=as_of_utc,
+                sequence_start=min(record.sequence_number for record in validated),
+                sequence_end=max(record.sequence_number for record in validated),
+                event_time_start_utc=min(record.event_time_utc for record in validated),
+                event_time_end_utc=max(record.event_time_utc for record in validated),
+                available_time_start_utc=min(
+                    record.available_time_utc for record in validated
+                ),
+                available_time_end_utc=max(
+                    record.available_time_utc for record in validated
+                ),
+                row_count=len(validated),
+                byte_size=len(content),
+                sha256=checksum,
+                created_time_utc=as_of_utc,
+            )
+            self.manifest.register_segment(entry, validated)
+        except BaseException as error:
+            if "descriptor" in locals() and descriptor >= 0:
+                os.close(descriptor)
+                descriptor = -1
+            shutil.rmtree(staging_directory, ignore_errors=True)
+            if published_inode is not None:
+                try:
+                    destination_stat = destination.stat()
+                    if (
+                        destination_stat.st_dev,
+                        destination_stat.st_ino,
+                    ) == published_inode:
+                        destination.unlink()
+                        fsync_directory(destination.parent)
+                except FileNotFoundError:
+                    pass
+            raise StorageTransactionError(
+                "segment manifest registration failed; immutable file removed"
+            ) from error
+        shutil.rmtree(staging_directory, ignore_errors=True)
         return entry
+
+    @staticmethod
+    def _unlink_if_owned(path: Path, inode: tuple[int, int]) -> bool:
+        try:
+            current = path.stat()
+        except FileNotFoundError:
+            return False
+        if (current.st_dev, current.st_ino) != inode:
+            return False
+        path.unlink()
+        return True
 
     def recover(
         self,
@@ -239,7 +371,8 @@ class ParquetSegmentStorage:
                         )
                     )
                     continue
-                if self._sha256(path) != entry.sha256:
+                content = path.read_bytes()
+                if hashlib.sha256(content).hexdigest() != entry.sha256:
                     quarantined = self._quarantine(path) if quarantine else None
                     issues.append(
                         RecoveryIssue(
@@ -251,7 +384,12 @@ class ParquetSegmentStorage:
                         )
                     )
                     continue
-                segment_issues = self._inspect_manifest_segment(path, entry)
+                segment_issues = self._inspect_manifest_segment(
+                    path,
+                    entry,
+                    content,
+                    recovered_time_utc,
+                )
                 if segment_issues and quarantine:
                     quarantined = self._quarantine(path)
                     segment_issues = [
@@ -417,14 +555,65 @@ class ParquetSegmentStorage:
             )
         if record.available_time_utc > as_of_utc:
             raise StorageEntitlementError("record is not available at storage time")
+        if (
+            entitlement.retention_right != "allowed"
+            or entitlement.retention_days is None
+        ):
+            raise StorageEntitlementError(
+                "durable segments require explicitly bounded retention"
+            )
+        retention_ns = entitlement.retention_days * 86_400_000_000_000
+        if as_of_utc - record.available_time_utc > retention_ns:
+            raise StorageEntitlementError(
+                "record is outside the authorized retention window"
+            )
+        if record.data_classification != entitlement.data_classification:
+            raise StorageEntitlementError(
+                "storage record classification does not match entitlement"
+            )
+        allowed_layer_classification = {
+            "bronze": {"raw-provider", "raw-opra"},
+            "silver": {"normalized"},
+            "gold": {"derived"},
+        }
+        if (
+            record.data_classification
+            not in allowed_layer_classification[record.storage_layer]
+        ):
+            raise StorageEntitlementError(
+                f"{record.storage_layer} classification is not permitted"
+            )
         if record.storage_layer == "bronze" and (
             entitlement.provider_payload_right != "allowed"
-            or not entitlement.data_classification.startswith("raw-")
         ):
             raise StorageEntitlementError(
                 "Bronze requires raw-provider storage payload permission"
             )
         return record
+
+    @staticmethod
+    def _resolve_entitlement(
+        entitlement: EntitlementRegistry,
+        *,
+        source: str,
+        policy: str | None,
+    ) -> ProviderEntitlement:
+        if not isinstance(entitlement, EntitlementRegistry):
+            raise TypeError(
+                "storage authorization requires a validated EntitlementRegistry"
+            )
+        registry = EntitlementRegistry.model_validate(entitlement.model_dump())
+        matches = [
+            record
+            for record in registry.records
+            if record.source == source
+            and (policy is None or record.entitlement_policy == policy)
+        ]
+        if len(matches) != 1:
+            raise StorageEntitlementError(
+                "entitlement registry does not contain one exact source/policy row"
+            )
+        return matches[0]
 
     @staticmethod
     def _validate_segment_consistency(records: tuple[StorageRecord, ...]) -> None:
@@ -453,9 +642,11 @@ class ParquetSegmentStorage:
         self,
         path: Path,
         entry: SegmentManifestEntry,
+        content: bytes,
+        recovered_time_utc: int,
     ) -> list[RecoveryIssue]:
         try:
-            rows = pq.read_table(path).to_pylist()
+            rows = pq.read_table(pa.BufferReader(content)).to_pylist()
             records = tuple(StorageRecord.model_validate(row) for row in rows)
         except (pa.ArrowException, OSError, ValidationError) as error:
             return [
@@ -467,7 +658,65 @@ class ParquetSegmentStorage:
                 )
             ]
         issues: list[RecoveryIssue] = []
-        if path.stat().st_size != entry.byte_size:
+        if (
+            entry.entitlement_snapshot_json is None
+            or entry.entitlement_fingerprint is None
+            or entry.authorization_time_utc is None
+        ):
+            issues.append(
+                RecoveryIssue(
+                    schema_version="1.0.0",
+                    issue_kind="segment-row-mismatch",
+                    relative_path=entry.relative_path,
+                    detail="manifest is missing write-time entitlement evidence",
+                )
+            )
+        else:
+            snapshot_fingerprint = hashlib.sha256(
+                entry.entitlement_snapshot_json.encode("utf-8")
+            ).hexdigest()
+            try:
+                snapshot = ProviderEntitlement.model_validate_json(
+                    entry.entitlement_snapshot_json
+                )
+            except ValidationError:
+                snapshot = None
+            retention_expired = False
+            if (
+                snapshot is not None
+                and snapshot.retention_right == "allowed"
+                and snapshot.retention_days is not None
+            ):
+                retention_ns = snapshot.retention_days * 86_400_000_000_000
+                retention_expired = any(
+                    recovered_time_utc - record.available_time_utc > retention_ns
+                    for record in records
+                )
+            if (
+                snapshot_fingerprint != entry.entitlement_fingerprint
+                or snapshot is None
+                or snapshot.entitlement_policy != entry.entitlement_policy
+                or snapshot.source != entry.source
+                or not snapshot.allows_storage(entry.authorization_time_utc)
+                or snapshot.retention_right != "allowed"
+                or retention_expired
+                or any(
+                    record.data_classification != snapshot.data_classification
+                    for record in records
+                )
+            ):
+                issues.append(
+                    RecoveryIssue(
+                        schema_version="1.0.0",
+                        issue_kind="segment-row-mismatch",
+                        relative_path=entry.relative_path,
+                        detail=(
+                            "manifest entitlement snapshot is invalid, mismatched, "
+                            "or expired"
+                        ),
+                    )
+                )
+        if len(content) != entry.byte_size:
             issues.append(
                 RecoveryIssue(
                     schema_version="1.0.0",
@@ -475,7 +724,7 @@ class ParquetSegmentStorage:
                     relative_path=entry.relative_path,
                     detail=(
                         f"manifest byte size {entry.byte_size} does not match "
-                        f"segment byte size {path.stat().st_size}"
+                        f"segment byte size {len(content)}"
                     ),
                 )
             )
@@ -608,16 +857,21 @@ class DuckDBHistoryReader:
         *,
         available_from_utc: NanosecondTimestamp,
         available_to_utc: NanosecondTimestamp,
-        entitlement: ProviderEntitlement,
+        entitlement: EntitlementRegistry,
         as_of_utc: NanosecondTimestamp,
         purpose: Literal["display", "replay"] = "display",
         timestamp_contract: ProviderTimestampContract | None = None,
+        latest_revisions_only: bool = False,
     ) -> pa.Table:
         available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
         available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
         as_of_utc = NANOSECOND_ADAPTER.validate_python(as_of_utc)
         if purpose not in {"display", "replay"}:
             raise ValueError("purpose must be display or replay")
+        if not isinstance(latest_revisions_only, bool):
+            raise TypeError("latest_revisions_only must be boolean")
+        if latest_revisions_only and layer != "silver":
+            raise ValueError("latest revision reads are available only for Silver")
         if available_to_utc < available_from_utc:
             raise ValueError("available_to_utc must not precede available_from_utc")
         if purpose == "replay" and available_to_utc > as_of_utc:
@@ -626,9 +880,11 @@ class DuckDBHistoryReader:
             )
         if not source.strip():
             raise ValueError("source cannot be blank")
-        if not isinstance(entitlement, ProviderEntitlement):
-            raise TypeError("entitlement must be a validated ProviderEntitlement")
-        entitlement = ProviderEntitlement.model_validate(entitlement.model_dump())
+        entitlement = ParquetSegmentStorage._resolve_entitlement(
+            entitlement,
+            source=source,
+            policy=None,
+        )
         if entitlement.source != source:
             raise StorageEntitlementError(
                 "read source does not match provider entitlement"
@@ -666,6 +922,7 @@ class DuckDBHistoryReader:
             with SqliteStorage(
                 manifest_path,
                 initialize=False,
+                read_only=True,
             ) as manifest:
                 entries = tuple(
                     entry
@@ -675,6 +932,10 @@ class DuckDBHistoryReader:
                     and entry.available_time_end_utc >= available_from_utc
                     and entry.available_time_start_utc <= available_to_utc
                 )
+                indexed_records = {
+                    entry.segment_id: manifest.segment_records(entry.segment_id)
+                    for entry in entries
+                }
             mismatched = [
                 entry
                 for entry in entries
@@ -690,38 +951,189 @@ class DuckDBHistoryReader:
                 raise StorageEntitlementError(
                     "timestamp record type does not match the read records"
                 )
-            paths: list[str] = []
+            segment_tables: list[pa.Table] = []
             for entry in entries:
                 path = self.layout.root / entry.relative_path
                 if not path.is_file():
                     raise StorageReadError(
                         f"manifest segment is missing: {entry.relative_path}"
                     )
-                if self._sha256(path) != entry.sha256:
+                content = path.read_bytes()
+                if hashlib.sha256(content).hexdigest() != entry.sha256:
                     raise StorageReadError(
                         f"manifest checksum mismatch: {entry.relative_path}"
                     )
-                paths.append(path.as_posix())
-            if not paths:
+                if len(content) != entry.byte_size:
+                    raise StorageReadError(
+                        f"manifest byte size mismatch: {entry.relative_path}"
+                    )
+                try:
+                    segment_table = pq.read_table(pa.BufferReader(content))
+                except pa.ArrowException as error:
+                    raise StorageReadError(
+                        f"manifest segment is invalid Parquet: {entry.relative_path}"
+                    ) from error
+                self._validate_read_table(
+                    segment_table,
+                    entry,
+                    entitlement,
+                    indexed_records[entry.segment_id],
+                    as_of_utc,
+                )
+                segment_tables.append(segment_table)
+            if not segment_tables:
                 return pa.Table.from_pylist([], schema=storage_arrow_schema())
-            return connection.execute(
+            arrow_table = (
+                segment_tables[0]
+                if len(segment_tables) == 1
+                else pa.concat_tables(segment_tables)
+            )
+            connection.register("manifest_segments", arrow_table)
+            revision_clause = (
                 """
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY storage_layer, record_id
+                    ORDER BY revision DESC, sequence_number DESC,
+                             received_time_utc DESC
+                ) = 1
+                """
+                if latest_revisions_only
+                else ""
+            )
+            return connection.execute(
+                f"""
                 SELECT *
-                FROM read_parquet(?)
+                FROM manifest_segments
                 WHERE storage_layer = ?
                   AND source = ?
                   AND available_time_utc >= ?
                   AND available_time_utc <= ?
+                {revision_clause}
                 ORDER BY available_time_utc, sequence_number
                 """,
                 [
-                    paths,
                     layer,
                     source,
                     available_from_utc,
                     available_to_utc,
                 ],
             ).to_arrow_table()
+
+    @staticmethod
+    def _validate_read_table(
+        table: pa.Table,
+        entry: SegmentManifestEntry,
+        entitlement: ProviderEntitlement,
+        indexed_records: tuple[tuple[str, int, int], ...],
+        as_of_utc: int,
+    ) -> None:
+        if (
+            entry.entitlement_snapshot_json is None
+            or entry.entitlement_fingerprint is None
+            or entry.authorization_time_utc is None
+        ):
+            raise StorageReadError(
+                "manifest is missing write-time entitlement evidence"
+            )
+        if (
+            hashlib.sha256(entry.entitlement_snapshot_json.encode("utf-8")).hexdigest()
+            != entry.entitlement_fingerprint
+        ):
+            raise StorageReadError("manifest entitlement snapshot fingerprint mismatch")
+        try:
+            write_entitlement = ProviderEntitlement.model_validate_json(
+                entry.entitlement_snapshot_json
+            )
+        except ValidationError as error:
+            raise StorageReadError(
+                "manifest entitlement snapshot is invalid"
+            ) from error
+        if (
+            write_entitlement.entitlement_policy != entry.entitlement_policy
+            or write_entitlement.source != entry.source
+            or not write_entitlement.allows_storage(entry.authorization_time_utc)
+            or write_entitlement.retention_right != "allowed"
+            or write_entitlement.retention_days is None
+            or entitlement.retention_right != "allowed"
+            or entitlement.retention_days is None
+            or write_entitlement.source != entitlement.source
+            or write_entitlement.entitlement_policy != entitlement.entitlement_policy
+            or write_entitlement.data_classification != entitlement.data_classification
+            or write_entitlement.retention_days != entitlement.retention_days
+        ):
+            raise StorageReadError(
+                "manifest entitlement snapshot did not authorize storage"
+            )
+        expected_classification = {
+            "bronze": entitlement.data_classification,
+            "silver": "normalized",
+            "gold": "derived",
+        }[entry.storage_layer]
+        if entitlement.data_classification != expected_classification:
+            raise StorageEntitlementError(
+                "read layer classification does not match entitlement"
+            )
+        try:
+            records = tuple(
+                StorageRecord.model_validate(row) for row in table.to_pylist()
+            )
+        except ValidationError as error:
+            raise StorageReadError("manifest segment contains invalid rows") from error
+        if len(records) != entry.row_count:
+            raise StorageReadError(
+                "manifest segment row count changed between write and read"
+            )
+        for record in records:
+            retention_ns = (
+                min(
+                    write_entitlement.retention_days,
+                    entitlement.retention_days,
+                )
+                * 86_400_000_000_000
+            )
+            if as_of_utc - record.available_time_utc > retention_ns:
+                raise StorageReadError(
+                    "manifest record is outside the authorized retention window"
+                )
+            identity = (
+                record.storage_layer,
+                record.source,
+                record.record_type,
+                record.entitlement_policy,
+                record.data_classification,
+            )
+            expected = (
+                entry.storage_layer,
+                entry.source,
+                entry.record_type,
+                entry.entitlement_policy,
+                expected_classification,
+            )
+            if identity != expected:
+                raise StorageReadError(
+                    "manifest segment row identity does not match admission policy"
+                )
+        sequences = [record.sequence_number for record in records]
+        expected_sequences = list(range(entry.sequence_start, entry.sequence_end + 1))
+        actual_index = tuple(
+            (record.record_id, record.revision, record.sequence_number)
+            for record in records
+        )
+        if (
+            sequences != expected_sequences
+            or actual_index != indexed_records
+            or min(record.event_time_utc for record in records)
+            != entry.event_time_start_utc
+            or max(record.event_time_utc for record in records)
+            != entry.event_time_end_utc
+            or min(record.available_time_utc for record in records)
+            != entry.available_time_start_utc
+            or max(record.available_time_utc for record in records)
+            != entry.available_time_end_utc
+        ):
+            raise StorageReadError(
+                "manifest segment rows do not match the manifest ranges"
+            )
 
     @staticmethod
     def _sha256(path: Path) -> str:
