@@ -45,6 +45,22 @@ canonical market records:
 - `SyntheticIbkrOptionQuote` and `ProviderAdapterResult`
 - `StorageRecord`, `SegmentManifestEntry`, and `RecoveryReport`
 - `LedgerRecord`, `LedgerCommit`, `OutboxMessage`, and `OutboxDelivery`
+- `SentinelReason`, `DependencyRequirement`, `SentinelThresholds`, and
+  `SentinelConfiguration`
+- `FeedObservation`, `ReferenceQuote`, `FeedDependencySignal`,
+  `EntitlementDependencySignal`, `SessionDependencySignal`, and
+  `StorageDependencySignal`
+- `RecoveryEvidence`, `DependencyHealth`, `SentinelTransition`,
+  `SuppressionDecision`, `SentinelGate`, `SentinelEvaluationRequest`, and
+  `SentinelEvaluation`
+
+**PROPOSAL** — Sentinel wire additions do not rename or replace canonical
+records. `1.0.0` adoption is additive; legacy consumers abstain on unknown
+Sentinel behavior, and strict consumers reject extra fields. Producers and
+consumers require synthetic round-trip/JSON Schema/state-transition coverage.
+Replay manifests and recovery retain evaluation/correlation IDs, source
+watermarks, registry revisions, and evidence references so an elapsed timer
+cannot reconstruct an approved state.
 
 **PROPOSAL** — Entitlements use explicit `allowed`, `denied`, or `unknown`
 rights. Unknown is fail-closed: it never permits storage or display. An empty
@@ -183,6 +199,15 @@ non-equivalent evidence and cannot enable strict replay.
 | Amber | warns, narrows applicability, lowers certainty |
 | Red | suppresses affected new advice |
 | Unknown | treated as Red |
+
+**PROPOSAL** — WP-7 Sentinel inputs remain pure signals. WP-3
+`EntitlementRegistry`, WP-5 registry session results, and WP-6
+`RecoveryReport` are consumed through narrow translations rather than copied
+into parallel governance, calendar, or recovery types. Every transition and
+suppression record includes source/evaluation times, watermarks, structured
+reason codes, and evidence references. Recovery from Red/Unknown requires
+reconnect, verified backfill or explicit baseline, reconciliation, and
+watermark match.
 
 ## Replay gate
 

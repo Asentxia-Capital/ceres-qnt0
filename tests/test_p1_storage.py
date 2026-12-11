@@ -1616,8 +1616,8 @@ def test_duckdb_arrow_reads_synthetic_history_without_mutation(
     ("root_marker", "forged_root"),
     [
         ("[x]", "rootx"),
-        ("*", "rootforged"),
-        ("?", "rootq"),
+        ("[ab]", "roota"),
+        ("[a-c]", "rootb"),
     ],
 )
 def test_duckdb_reads_exact_manifest_paths_without_glob_expansion(
@@ -1625,8 +1625,6 @@ def test_duckdb_reads_exact_manifest_paths_without_glob_expansion(
     root_marker: str,
     forged_root: str,
 ) -> None:
-    if os.name == "nt" and root_marker in {"*", "?"}:
-        pytest.skip("Windows filenames cannot contain * or ?")
     entitlement = entitlement_fixture()
     root = tmp_path / f"root{root_marker}"
     with ParquetSegmentStorage(root) as storage:

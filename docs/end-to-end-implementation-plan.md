@@ -358,6 +358,66 @@ Checks include heartbeat, gaps, stale or invalid quotes, missing instruments, pa
 
 Recovery requires reconnect plus verified backfill or an explicit baseline, reconciliation, and watermark match. A timer is not proof of recovery.
 
+**PROPOSAL** — WP-7 evaluates quote staleness independently per
+`source_symbol`, using that symbol's newest `event_time_utc`. Required
+instruments, chain membership, and the expected watermark source/value come
+from versioned `DependencyRequirement` configuration rather than the feed
+signal. Reference quotes are bounded by the same staleness window and
+compared to the matching source symbol only.
+
+**PROPOSAL** — WP-7 implements this gate as the pure `ceres_sentinel`
+package. Strict contracts keep source and evaluation nanosecond UTC times,
+dependency identity, source watermarks, structured reason evidence,
+transitions, and suppression decisions. Thresholds have finite int64-safe
+upper bounds; exact Decimal values remain strings on the wire. Missing
+signals/configuration, unverified registry gaps, and unknown entitlement or
+storage state cannot silently authorize analysis.
+
+**PROPOSAL** — WP-7 consumes WP-3 `EntitlementRegistry`, WP-5
+`ceres_registry.Registry.session_at()`, and WP-6 `RecoveryReport` values
+through narrow translations. It does not copy provider rights, market hours,
+or storage recovery rules. The session translation therefore follows
+effective-dated registry revisions and treats `todo-verify` calendar facts
+as fail-closed Unknown. Storage translation combines WP-6 recovery,
+quarantine, and gap evidence with explicit disk/queue observations.
+
+**PROPOSAL** — A state moving from Red/Unknown to Green must carry reconnect
+evidence, a verified backfill or explicit owner/system baseline,
+reconciliation completion, and matching observed/expected/current
+watermarks. The gate stays Red while any proof is absent, even if the clock
+advances. Synthetic tests cover the negative timer-only case and every
+recovery proof independently.
+
+**PROPOSAL** — The evaluator revalidates each request from wire values at
+entry, preventing `model_copy`/`model_construct` from bypassing strict enums
+or bounds. `DependencyHealth` validates that status, effective status,
+publication action, suppression flag, and certainty are mutually consistent.
+A previous record is continuity evidence only when dependency ID, kind, and
+source match, its evaluation precedes the current evaluation, and its age is
+within `heartbeat_timeout_ns`; otherwise it is treated as absent and all four
+recovery proofs are required. The prior record carries an exact
+evaluation/configuration/requirement/dependency continuity token; a
+caller-mutated token is treated as absent. `DependencyHealth` rejects a
+reported source time later than its own evaluation. Cold-start reconnect age
+is bounded by the same window. Expected watermark configuration is accepted
+only for provider-feed and storage dependencies; session and entitlement
+requirements reject ambiguous watermark expectations.
+
+**PROPOSAL** — Previous health is a quarantine input at the wire boundary,
+not a request-fatal nested contract. Malformed members are discarded
+individually, every occurrence of a duplicated dependency ID is discarded,
+and AMBER history whose certainty does not match the current configuration
+is discarded. Strict `DependencyHealth` remains required for every accepted
+record. If no usable prior remains, current Green/Amber diagnostics require
+the complete reconnect, baseline, reconciliation, and watermark proof set.
+
+**PROPOSAL** — Reconciliation and watermark fingerprints are computable
+SHA-256 values over purpose, dependency ID, observed watermark, and the
+deterministic dependency fingerprint. Raw-OPRA entitlement use requires
+`verified` status. Sequence gaps are Amber only through the configured
+100-record maximum; larger gaps are Red. Cross-source disagreement and Amber
+certainty constraints are explicit exclusive decimal bounds in JSON Schema.
+
 ### 4.7 Replay engine
 
 **PROPOSAL** — Replay is event-time ordered and prefix deterministic. It shares live feature code and never grants future visibility.
