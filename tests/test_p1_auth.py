@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 
+import apsw
 import pytest
 from pydantic import ValidationError
 
@@ -254,6 +255,34 @@ def test_sqlite_guard_versions(version: tuple[int, ...], safe: bool) -> None:
 def test_sqlite_guard_rejects_vulnerable_build() -> None:
     with pytest.raises(SQLiteGuardError):
         require_safe_sqlite((3, 49, 1))
+
+
+@P1_SQLITE
+def test_runtime_uses_safe_bundled_apsw_sqlite() -> None:
+    expected = tuple(int(part) for part in apsw.sqlitelibversion().split("."))
+
+    assert require_safe_sqlite() == expected
+    assert is_safe_sqlite_version(expected) is True
+
+
+@P1_SQLITE
+def test_sqlite_guard_rejects_non_amalgamated_runtime() -> None:
+    with pytest.raises(SQLiteGuardError, match="bundled SQLite amalgamation"):
+        require_safe_sqlite((3, 54, 1), using_amalgamation=False)
+
+
+@P1_SQLITE
+def test_non_amalgamated_runtime_requires_logged_owner_override(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="ceres_contracts.sqlite_guard"):
+        assert require_safe_sqlite(
+            (3, 54, 1),
+            using_amalgamation=False,
+            owner_override=True,
+        ) == (3, 54, 1)
+
+    assert "Owner override accepted for non-amalgamated APSW SQLite" in caplog.text
 
 
 @P1_SQLITE

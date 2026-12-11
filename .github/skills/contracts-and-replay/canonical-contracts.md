@@ -2,8 +2,9 @@
 
 ## VERIFICATION STATUS
 
-- **PROPOSAL** — The canonical and provider-governance Pydantic/JSON Schema
-  representations are implemented; storage mappings remain future work.
+- **PROPOSAL** — The canonical, provider-governance, and WP-6 storage/recovery
+  Pydantic/JSON Schema representations are implemented; live provider
+  eligibility remains separately entitlement- and timestamp-gated.
 - **PROPOSAL** — Use the canonical vocabulary defined in [implementation plan section 4.3](../../../docs/end-to-end-implementation-plan.md#43-canonical-data-contracts).
 
 ## Canonical contracts
@@ -42,6 +43,8 @@ canonical market records:
 - `CapabilityAssessment`, `SourceCapabilityRow`, and `SourceCapabilityMatrix`
 - `TimestampMapping`, `ProviderTimestampContract`, and `TimestampContractRegistry`
 - `SyntheticIbkrOptionQuote` and `ProviderAdapterResult`
+- `StorageRecord`, `SegmentManifestEntry`, and `RecoveryReport`
+- `LedgerRecord`, `LedgerCommit`, `OutboxMessage`, and `OutboxDelivery`
 
 **PROPOSAL** — Entitlements use explicit `allowed`, `denied`, or `unknown`
 rights. Unknown is fail-closed: it never permits storage or display. An empty
@@ -70,6 +73,32 @@ over the existing canonical and governance contracts. It accepts only
 entitlement, and a matching synthetic timestamp contract. It returns a
 `ProviderAdapterResult`; a suppressed result never carries a `MarketEvent`.
 Operational live IBKR rights remain fail-closed.
+
+## Storage records
+
+**PROPOSAL** — Storage metadata reuses canonical provider and entitlement
+fields rather than creating market-event aliases. `StorageRecord` wraps a
+versioned canonical payload as JSON, preserving record identity, source and
+canonical symbols, four UTC nanosecond timestamps, explicit raw/normalized/
+derived classification, sequence/revision, and entitlement policy. Decimal
+values remain strings on that wire.
+
+**PROPOSAL** — Bronze, Silver, and Gold segments are represented by
+`SegmentManifestEntry` and linked to a checksum, sequence/time range, and
+immutable relative path. The SQLite manifest also indexes Silver record
+ID/revision pairs. `RecoveryReport` distinguishes unlisted, orphaned,
+corrupted, missing, in-segment continuity, and cross-segment continuity
+conditions.
+
+**PROPOSAL** — `LedgerRecord` is committed with `OutboxMessage` atomically.
+`LedgerCommit` is an acknowledgement only after that transaction. Delivery is
+at-least-once and idempotence is `(message_id, consumer_id)` in
+`OutboxDelivery`; no exactly-once claim is made.
+
+**PROPOSAL** — DuckDB historical reads are admitted by current storage/display
+rights. A replay-purpose read additionally requires an effective strict
+`ProviderTimestampContract`; checksums are verified before any Arrow rows are
+returned.
 
 ## MarketEvent timestamps
 
