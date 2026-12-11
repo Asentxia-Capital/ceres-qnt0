@@ -18,13 +18,19 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  "hypothesis>=6.130,<7",
   "jsonschema>=4.23,<5",
   "pytest>=8.3,<10",
   "ruff>=0.8,<1",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ceres_contracts", "src/ceres_registry", "src/ceres_sentinel"]
+packages = [
+  "src/ceres_contracts",
+  "src/ceres_registry",
+  "src/ceres_replay",
+  "src/ceres_sentinel",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
@@ -58,6 +64,12 @@ markers = [
   "P1-STORAGE-04: atomic Parquet manifest and crash recovery",
   "P1-STORAGE-05: DuckDB Arrow synthetic historical read path",
   "P1-SENTINEL: deterministic fail-closed dependency health and recovery",
+  "P1-REPLAY-01: availability-time ordering and classifications",
+  "P1-REPLAY-02: live/replay parity and exact canonical bytes",
+  "P1-REPLAY-03: checkpoint resume integrity and bit identity",
+  "P1-REPLAY-04: storage, calendar, entitlement, and Sentinel integration",
+  "P1-REPLAY-05: property and stateful replay invariants",
+  "P1-REPLAY-06: negative look-ahead and execution-capability boundaries",
 ]
 
 [tool.ruff]

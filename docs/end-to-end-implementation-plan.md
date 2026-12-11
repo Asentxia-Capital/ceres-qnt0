@@ -420,7 +420,8 @@ certainty constraints are explicit exclusive decimal bounds in JSON Schema.
 
 ### 4.7 Replay engine
 
-**PROPOSAL** — Replay is event-time ordered and prefix deterministic. It shares live feature code and never grants future visibility.
+**PROPOSAL** — Replay is availability-time ordered and prefix deterministic.
+It shares live feature code and never grants future visibility.
 
 The replay engine supports:
 
@@ -429,6 +430,69 @@ The replay engine supports:
 - Exact snapshot reconstruction.
 - Source watermarks and a run manifest.
 - Late-correction revisions that do not alter an as-known snapshot.
+
+**PROPOSAL** — WP-8 reads only checksum-verified, entitlement-authorized,
+manifest-backed normalized Silver Parquet rows through `DuckDBHistoryReader`
+and persists resumable state through the APSW `SqliteStorage` ledger. Bronze
+remains the immutable raw storage boundary and is not admitted into canonical
+replay; it never provides a raw-provider or raw-OPRA bypass. Direct sequential
+synthetic processing requires an explicit owner-confirmed,
+`synthetic-only=True` authorization bound to the source, record type, and
+entitlement policy. Its strict ordering key
+is `(available_time_utc, received_time_utc, provider_time_utc,
+event_time_utc, source, canonical_symbol, source_symbol, sequence_number,
+record_id, revision, correlation_id, entitlement policy, storage
+classification, canonical record SHA-256)`;
+the order is prefix-stable and independent of Python hash iteration. The
+source watermark is the maximum admitted `available_time_utc`. Equal
+availability ties are resolved only by the remaining key.
+
+**PROPOSAL** — WP-8 exposes accepted, duplicate, out-of-order, late-arrival,
+sequence-gap, data-gap, time-gap, correction, sequence-conflict, and invalid
+dispositions.
+Duplicates, late arrivals, and arrivals older than the persisted availability
+watermark do not mutate as-known state. Revisions with a higher record revision
+publish only a later snapshot and retain the prior snapshot disposition.
+Conflicting records for the same source/instrument/sequence fail closed with
+both payload fingerprints. Future rows are removed before validation,
+ordering, hashing, manifest identity, state mutation, result emission, or
+checkpointing; they do not create an `unavailable` result record.
+
+**PROPOSAL** — Direct sequential and manifest-backed replay apply the same
+entitlement registry, strict timestamp contract, and effective-dated registry
+session/calendar boundary. Closed, halted, unknown, `todo-verify`, expired, or
+unregistered facts cannot become permitted output. The inner canonical
+`MarketEvent` must match the outer stored record's four UTC timestamps,
+correlation ID, entitlement policy, identity, source/symbols, and sequence.
+
+**PROPOSAL** — Every accepted boundary is gated by a deterministic
+`ceres_sentinel` request bound to the same correlation ID, code version, and
+`available_time_utc`. GREEN permits the informational snapshot, AMBER degrades
+its certainty, and RED/UNKNOWN suppress its analysis; a replay aborts if the
+verdict conflicts with red/unknown event quality, an explicit data gap, or a
+closed/halted registry session. The newest validated health record for each
+dependency is persisted in replay state and supplied as `previous_health` on
+the next boundary. A changing operational expected watermark does not erase
+dependency continuity; configuration, source, dependency identity, code,
+evaluation ordering, age, and continuity token remain strict. Consequently
+RED/UNKNOWN remains suppressed until genuine reconnect, baseline,
+reconciliation, and watermark proofs are supplied.
+
+**PROPOSAL** — WP-8 checkpoints contain the full strict replay state plus
+run-input, exact selected manifest/revision-index, state, and envelope SHA-256
+evidence. Resume validates the checkpoint envelope with Pydantic, verifies its
+caller-injected HMAC-SHA-256, and linearly re-derives gate suppression,
+snapshots, source watermarks, active events, dependency health, requirements,
+and replay counters from the canonical admitted prefix. It then continues
+without re-evaluating Sentinel for pre-checkpoint events. Mutable replay
+accumulation plus one final strict model materialization keeps the state-update
+path linear after canonical log-linear sorting. No checkpoint key is stored in
+code, schema, or durable output; synthetic tests use a non-secret test vector
+and a real local runtime must inject owner-local key material. Missing or wrong
+key, wrong epoch, seed, source, code version, run input, manifest, gap limit,
+stale checkpoint, corruption, prefix mismatch, or derived safety-invariant
+mismatch fails closed. Canonical JSON bytes, rather than Python object
+equality, are the live/replay and repeated-run parity evidence.
 
 ### 4.8 Instrument registry and trading calendar
 

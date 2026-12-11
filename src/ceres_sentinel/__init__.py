@@ -20,7 +20,12 @@ from .models import (
     StorageDependencySignal,
     SuppressionDecision,
 )
-from .service import compute_recovery_fingerprint, evaluate_sentinel
+from .service import (
+    compute_recovery_fingerprint,
+    evaluate_sentinel,
+    rebind_dependency_continuity,
+    validate_dependency_continuity,
+)
 
 __all__ = [
     "DependencyHealth",
@@ -43,6 +48,8 @@ __all__ = [
     "entitlement_signal",
     "compute_recovery_fingerprint",
     "evaluate_sentinel",
+    "rebind_dependency_continuity",
+    "validate_dependency_continuity",
     "session_signal",
     "storage_signal",
 ]

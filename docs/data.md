@@ -148,6 +148,65 @@ fields only with explicitly fictional values.
   latest-revision-only selection. DuckDB's `memory_limit` configures its
   buffer manager only; it is not a process-wide memory cap.
 
+## Deterministic replay and checkpoints
+
+**PROPOSAL** — WP-8 `ceres_replay` consumes only normalized Silver from the
+validated Arrow output of `DuckDBHistoryReader` with `purpose="replay"`.
+Bronze remains append-only raw capture and is not a canonical replay input.
+This preserves WP-6 segment checksums, exact manifest/revision-index identity,
+current storage/display entitlements, strict timestamp-contract admission,
+availability bounds, and retention. Direct sequential processing is limited
+to an explicit owner-confirmed `SyntheticReplayAuthorization`; the replay
+does not import a provider SDK, open a network connection, or access a
+broker/order surface.
+
+**PROPOSAL** — Replay orders each admitted `StorageRecord` by availability,
+receipt, provider time, event time, source, sequence, record/revision identity,
+then the canonical record SHA-256. The original container order is never a
+tie-breaker. `available_time_utc` is the sole monotonic source watermark.
+Duplicates, out-of-order and late arrivals, sequence/data/time gaps,
+corrections, and invalid canonical payloads remain explicit dispositions;
+conflicting payloads for the same source/instrument/sequence fail closed with
+their payload fingerprints. Future rows are excluded before validation,
+ordering, hashing, state, result, or checkpoint identity. A late correction
+can affect only a later snapshot; an as-known snapshot is immutable.
+
+**PROPOSAL** — The engine sends a bounded request to the existing pure
+`ceres_sentinel` service at each accepted availability boundary. It also
+requires effective-dated `ceres_registry.Registry` state for manifest-backed
+replay, and direct synthetic replay uses the same registry, entitlement, and
+timestamp-contract gates. GREEN retains full certainty, AMBER applies the configured exact
+certainty multiplier, and RED/UNKNOWN emits suppressed snapshots with no
+reliable conclusion. The engine fails closed if a supplied Sentinel result
+contradicts explicit red/unknown event quality, a data gap, or registry
+session closure. Newest per-dependency Sentinel health is checkpointed and
+passed as `previous_health`; normal expected-watermark progression retains
+continuity, while recovery from RED/UNKNOWN still requires all four proofs.
+
+**PROPOSAL** — WP-8 checkpoints are strict Pydantic records stored as
+`scheduler-job` ledger entries in the existing APSW database. State and
+envelope SHA-256 hashes bind checkpoint epoch, code version, source, record
+type, availability cutoff, full input, selected manifest and revision-index
+identity, replay state, gap threshold, and newest per-dependency Sentinel
+health. Checkpoint operations additionally require a caller-supplied local
+`ReplayCheckpointAuthenticator`; its HMAC-SHA-256 authenticates the complete
+canonical checkpoint envelope. No key belongs in the repository, schema,
+checkpoint, or deterministic output. WP-8 synthetic tests use an explicitly
+non-secret test vector, while a restart-capable runtime must inject owner-local
+key material outside this package. Without that key, checkpoint creation and
+resume fail closed.
+
+**PROPOSAL** — Ledger record ID, correlation ID, creation time, authenticated
+payload, and exact checkpoint envelope must match. Resume performs a linear
+structural re-derivation of safety-critical prefix state: authoritative input
+membership and ordering, all source watermarks and cutoff, accepted/ignored
+events, active IDs, revisions, Sentinel gate suppression, snapshots, newest
+dependency health, and requirement continuity. It does not re-run Sentinel for
+pre-checkpoint events, and continues from the mutable accumulator. The replay
+materializes strict state once per run after log-linear ordering.
+Repeated-run, synthetic sequential/storage-replay, and resume parity compare
+canonical UTF-8 JSON bytes.
+
 ## Deterministic outputs
 
 - Validated `MarketEvent` and immutable `MarketSnapshot` records.

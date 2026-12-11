@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -850,6 +851,103 @@ class DuckDBHistoryReader:
         self.layout = layout
         self.memory_limit = memory_limit
 
+    def manifest_fingerprint(
+        self,
+        layer: StorageLayer,
+        source: str,
+        *,
+        available_from_utc: NanosecondTimestamp,
+        available_to_utc: NanosecondTimestamp,
+    ) -> str:
+        """Hash exact manifest and revision-index evidence for one read window."""
+        available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
+        available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
+        if available_to_utc < available_from_utc:
+            raise ValueError("available_to_utc must not precede available_from_utc")
+        if not source.strip():
+            raise ValueError("source cannot be blank")
+        self.layout.for_layer(layer)
+        manifest_path = self.layout.state / "storage.sqlite3"
+        if not manifest_path.is_file():
+            return hashlib.sha256(b"[]").hexdigest()
+        with SqliteStorage(
+            manifest_path,
+            initialize=False,
+            read_only=True,
+        ) as manifest:
+            selected = tuple(
+                (entry, manifest.segment_records(entry.segment_id))
+                for entry in manifest.segment_manifest()
+                if entry.storage_layer == layer
+                and entry.source == source
+                and entry.available_time_end_utc >= available_from_utc
+                and entry.available_time_start_utc <= available_to_utc
+            )
+        evidence: list[dict[str, object]] = []
+        for entry, indexed_records in selected:
+            path = self.layout.root / entry.relative_path
+            if not path.is_file():
+                raise StorageReadError(
+                    f"manifest segment is missing: {entry.relative_path}"
+                )
+            content = path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != entry.sha256:
+                raise StorageReadError(
+                    f"manifest checksum mismatch: {entry.relative_path}"
+                )
+            if len(content) != entry.byte_size:
+                raise StorageReadError(
+                    f"manifest byte size mismatch: {entry.relative_path}"
+                )
+            try:
+                table = pq.read_table(pa.BufferReader(content))
+            except pa.ArrowException as error:
+                raise StorageReadError(
+                    f"manifest segment is invalid Parquet: {entry.relative_path}"
+                ) from error
+            records = self._records_in_available_window(
+                table,
+                available_from_utc,
+                available_to_utc,
+            )
+            indexed = set(indexed_records)
+            for record in records:
+                index = (
+                    record.record_id,
+                    record.revision,
+                    record.sequence_number,
+                )
+                if index not in indexed:
+                    raise StorageReadError(
+                        "manifest record/revision index is missing a replay row"
+                    )
+                evidence.append(
+                    {
+                        "authorization_time_utc": entry.authorization_time_utc,
+                        "entitlement_fingerprint": entry.entitlement_fingerprint,
+                        "entitlement_snapshot_json": entry.entitlement_snapshot_json,
+                        "index": list(index),
+                        "record": record.model_dump(mode="json"),
+                    }
+                )
+        evidence.sort(
+            key=lambda item: json.dumps(
+                item,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                allow_nan=False,
+            )
+        )
+        content = json.dumps(
+            evidence,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(content).hexdigest()
+
     def read(
         self,
         layer: StorageLayer,
@@ -973,13 +1071,24 @@ class DuckDBHistoryReader:
                     raise StorageReadError(
                         f"manifest segment is invalid Parquet: {entry.relative_path}"
                     ) from error
-                self._validate_read_table(
-                    segment_table,
-                    entry,
-                    entitlement,
-                    indexed_records[entry.segment_id],
-                    as_of_utc,
-                )
+                if purpose == "replay":
+                    segment_table = self._validate_replay_read_table(
+                        segment_table,
+                        entry,
+                        entitlement,
+                        indexed_records[entry.segment_id],
+                        as_of_utc,
+                        available_from_utc,
+                        available_to_utc,
+                    )
+                else:
+                    self._validate_read_table(
+                        segment_table,
+                        entry,
+                        entitlement,
+                        indexed_records[entry.segment_id],
+                        as_of_utc,
+                    )
                 segment_tables.append(segment_table)
             if not segment_tables:
                 return pa.Table.from_pylist([], schema=storage_arrow_schema())
@@ -994,7 +1103,12 @@ class DuckDBHistoryReader:
                 QUALIFY ROW_NUMBER() OVER (
                     PARTITION BY storage_layer, record_id
                     ORDER BY revision DESC, sequence_number DESC,
-                             received_time_utc DESC
+                             available_time_utc DESC, received_time_utc DESC,
+                             provider_time_utc DESC, event_time_utc DESC,
+                             correlation_id DESC, entitlement_policy DESC,
+                             source DESC, source_symbol DESC,
+                             canonical_symbol DESC, record_type DESC,
+                             data_classification DESC, payload_json DESC
                 ) = 1
                 """
                 if latest_revisions_only
@@ -1009,7 +1123,12 @@ class DuckDBHistoryReader:
                   AND available_time_utc >= ?
                   AND available_time_utc <= ?
                 {revision_clause}
-                ORDER BY available_time_utc, sequence_number
+                ORDER BY available_time_utc, received_time_utc,
+                         provider_time_utc, event_time_utc, source,
+                         canonical_symbol, source_symbol, sequence_number,
+                         record_id, revision, correlation_id,
+                         entitlement_policy, storage_layer, data_classification,
+                         record_type, payload_json
                 """,
                 [
                     layer,
@@ -1027,52 +1146,9 @@ class DuckDBHistoryReader:
         indexed_records: tuple[tuple[str, int, int], ...],
         as_of_utc: int,
     ) -> None:
-        if (
-            entry.entitlement_snapshot_json is None
-            or entry.entitlement_fingerprint is None
-            or entry.authorization_time_utc is None
-        ):
-            raise StorageReadError(
-                "manifest is missing write-time entitlement evidence"
-            )
-        if (
-            hashlib.sha256(entry.entitlement_snapshot_json.encode("utf-8")).hexdigest()
-            != entry.entitlement_fingerprint
-        ):
-            raise StorageReadError("manifest entitlement snapshot fingerprint mismatch")
-        try:
-            write_entitlement = ProviderEntitlement.model_validate_json(
-                entry.entitlement_snapshot_json
-            )
-        except ValidationError as error:
-            raise StorageReadError(
-                "manifest entitlement snapshot is invalid"
-            ) from error
-        if (
-            write_entitlement.entitlement_policy != entry.entitlement_policy
-            or write_entitlement.source != entry.source
-            or not write_entitlement.allows_storage(entry.authorization_time_utc)
-            or write_entitlement.retention_right != "allowed"
-            or write_entitlement.retention_days is None
-            or entitlement.retention_right != "allowed"
-            or entitlement.retention_days is None
-            or write_entitlement.source != entitlement.source
-            or write_entitlement.entitlement_policy != entitlement.entitlement_policy
-            or write_entitlement.data_classification != entitlement.data_classification
-            or write_entitlement.retention_days != entitlement.retention_days
-        ):
-            raise StorageReadError(
-                "manifest entitlement snapshot did not authorize storage"
-            )
-        expected_classification = {
-            "bronze": entitlement.data_classification,
-            "silver": "normalized",
-            "gold": "derived",
-        }[entry.storage_layer]
-        if entitlement.data_classification != expected_classification:
-            raise StorageEntitlementError(
-                "read layer classification does not match entitlement"
-            )
+        write_entitlement, expected_classification = (
+            DuckDBHistoryReader._validate_manifest_entitlement(entry, entitlement)
+        )
         try:
             records = tuple(
                 StorageRecord.model_validate(row) for row in table.to_pylist()
@@ -1134,6 +1210,145 @@ class DuckDBHistoryReader:
             raise StorageReadError(
                 "manifest segment rows do not match the manifest ranges"
             )
+
+    @staticmethod
+    def _validate_replay_read_table(
+        table: pa.Table,
+        entry: SegmentManifestEntry,
+        entitlement: ProviderEntitlement,
+        indexed_records: tuple[tuple[str, int, int], ...],
+        as_of_utc: int,
+        available_from_utc: int,
+        available_to_utc: int,
+    ) -> pa.Table:
+        write_entitlement, expected_classification = (
+            DuckDBHistoryReader._validate_manifest_entitlement(entry, entitlement)
+        )
+        records = DuckDBHistoryReader._records_in_available_window(
+            table,
+            available_from_utc,
+            available_to_utc,
+        )
+        if (
+            write_entitlement.retention_days is None
+            or entitlement.retention_days is None
+        ):
+            raise StorageReadError("replay retention evidence is incomplete")
+        retention_days = min(
+            write_entitlement.retention_days,
+            entitlement.retention_days,
+        )
+        indexed = set(indexed_records)
+        for record in records:
+            retention_ns = retention_days * 86_400_000_000_000
+            if as_of_utc - record.available_time_utc > retention_ns:
+                raise StorageReadError(
+                    "manifest record is outside the authorized retention window"
+                )
+            identity = (
+                record.storage_layer,
+                record.source,
+                record.record_type,
+                record.entitlement_policy,
+                record.data_classification,
+            )
+            expected = (
+                entry.storage_layer,
+                entry.source,
+                entry.record_type,
+                entry.entitlement_policy,
+                expected_classification,
+            )
+            if identity != expected:
+                raise StorageReadError(
+                    "manifest segment row identity does not match admission policy"
+                )
+            index = (
+                record.record_id,
+                record.revision,
+                record.sequence_number,
+            )
+            if index not in indexed:
+                raise StorageReadError(
+                    "manifest record/revision index is missing a replay row"
+                )
+        if not records:
+            return pa.Table.from_pylist([], schema=storage_arrow_schema())
+        return pa.Table.from_pylist(
+            [record.model_dump(mode="json") for record in records],
+            schema=storage_arrow_schema(),
+        )
+
+    @staticmethod
+    def _records_in_available_window(
+        table: pa.Table,
+        available_from_utc: int,
+        available_to_utc: int,
+    ) -> tuple[StorageRecord, ...]:
+        admitted_rows = [
+            row
+            for row in table.to_pylist()
+            if available_from_utc <= row.get("available_time_utc") <= available_to_utc
+        ]
+        try:
+            return tuple(StorageRecord.model_validate(row) for row in admitted_rows)
+        except ValidationError as error:
+            raise StorageReadError(
+                "manifest segment contains invalid replay rows"
+            ) from error
+
+    @staticmethod
+    def _validate_manifest_entitlement(
+        entry: SegmentManifestEntry,
+        entitlement: ProviderEntitlement,
+    ) -> tuple[ProviderEntitlement, str]:
+        if (
+            entry.entitlement_snapshot_json is None
+            or entry.entitlement_fingerprint is None
+            or entry.authorization_time_utc is None
+        ):
+            raise StorageReadError(
+                "manifest is missing write-time entitlement evidence"
+            )
+        if (
+            hashlib.sha256(entry.entitlement_snapshot_json.encode("utf-8")).hexdigest()
+            != entry.entitlement_fingerprint
+        ):
+            raise StorageReadError("manifest entitlement snapshot fingerprint mismatch")
+        try:
+            write_entitlement = ProviderEntitlement.model_validate_json(
+                entry.entitlement_snapshot_json
+            )
+        except ValidationError as error:
+            raise StorageReadError(
+                "manifest entitlement snapshot is invalid"
+            ) from error
+        if (
+            write_entitlement.entitlement_policy != entry.entitlement_policy
+            or write_entitlement.source != entry.source
+            or not write_entitlement.allows_storage(entry.authorization_time_utc)
+            or write_entitlement.retention_right != "allowed"
+            or write_entitlement.retention_days is None
+            or entitlement.retention_right != "allowed"
+            or entitlement.retention_days is None
+            or write_entitlement.source != entitlement.source
+            or write_entitlement.entitlement_policy != entitlement.entitlement_policy
+            or write_entitlement.data_classification != entitlement.data_classification
+            or write_entitlement.retention_days != entitlement.retention_days
+        ):
+            raise StorageReadError(
+                "manifest entitlement snapshot did not authorize storage"
+            )
+        expected_classification = {
+            "bronze": entitlement.data_classification,
+            "silver": "normalized",
+            "gold": "derived",
+        }[entry.storage_layer]
+        if entitlement.data_classification != expected_classification:
+            raise StorageEntitlementError(
+                "read layer classification does not match entitlement"
+            )
+        return write_entitlement, expected_classification
 
     @staticmethod
     def _sha256(path: Path) -> str:

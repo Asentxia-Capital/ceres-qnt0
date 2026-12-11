@@ -35,6 +35,7 @@ from ceres_sentinel import (
     compute_recovery_fingerprint,
     entitlement_signal,
     evaluate_sentinel,
+    rebind_dependency_continuity,
     session_signal,
     storage_signal,
 )
@@ -1878,6 +1879,54 @@ def healthy_evaluation_request() -> SentinelEvaluationRequest:
             ),
         ),
     )
+
+
+@P1_SENTINEL
+def test_operational_watermark_progress_keeps_dependency_continuity() -> None:
+    previous_request = healthy_evaluation_request()
+    previous = evaluate_sentinel(previous_request).dependency_health[0]
+    current_observation = observation(
+        event_id="event:two",
+        sequence_number=11,
+        source_watermark=11,
+    )
+    current_requirement = requirement(expected_watermark=11)
+    request = evaluation_request(
+        (current_requirement,),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(
+            feed_signal(
+                observations=(current_observation,),
+                evaluation_time_utc=EVALUATION_TIME + 1,
+                source_watermark=11,
+            ),
+        ),
+        previous=(previous,),
+    )
+    unbound = evaluate_sentinel(request)
+    assert unbound.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(unbound)
+
+    rebound = rebind_dependency_continuity(
+        previous,
+        previous_request.configuration.required_dependencies[0],
+        current_requirement,
+    )
+    rebound_request = evaluation_request(
+        (current_requirement,),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(
+            feed_signal(
+                observations=(current_observation,),
+                evaluation_time_utc=EVALUATION_TIME + 1,
+                source_watermark=11,
+            ),
+        ),
+        previous=(rebound,),
+    )
+    result = evaluate_sentinel(rebound_request)
+    assert result.gate.status == "GREEN"
+    assert "recovery-proof-incomplete" not in reason_codes(result)
 
 
 def assert_unusable_previous_requires_recovery(

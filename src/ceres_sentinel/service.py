@@ -1370,9 +1370,74 @@ def _dependency_continuity_token(
         f"{health.effective_status}:{health.action}:{health.suppress_new_advice}:"
         f"{health.certainty_multiplier}:{health.dependency_fingerprint}:"
         f"{health.source_time_utc}:{health.evaluation_time_utc}:"
+        f"{sorted(health.source_watermarks.items())!s}:"
         f"{requirement_fingerprint}"
     )
     return hashlib.sha256(provenance.encode()).hexdigest()
+
+
+def rebind_dependency_continuity(
+    health: DependencyHealth,
+    previous_requirement: DependencyRequirement,
+    current_requirement: DependencyRequirement,
+) -> DependencyHealth:
+    """Rebind health to an otherwise-identical operational watermark value."""
+    if (
+        health.dependency_id != previous_requirement.dependency_id
+        or health.kind != previous_requirement.kind
+        or health.source != previous_requirement.source
+    ):
+        raise ValueError(
+            "dependency health identity does not match its prior requirement"
+        )
+    if previous_requirement.dependency_id != current_requirement.dependency_id:
+        raise ValueError("dependency requirement ID changed")
+    if previous_requirement.model_dump(exclude={"expected_watermark"}) != (
+        current_requirement.model_dump(exclude={"expected_watermark"})
+    ):
+        raise ValueError(
+            "dependency continuity cannot cross a non-watermark requirement change"
+        )
+    if health.continuity_token != _dependency_continuity_token(
+        health,
+        previous_requirement,
+    ):
+        raise ValueError("previous dependency health continuity token is invalid")
+    return health.model_copy(
+        update={
+            "continuity_token": _dependency_continuity_token(
+                health,
+                current_requirement,
+            )
+        }
+    )
+
+
+def validate_dependency_continuity(
+    health: DependencyHealth,
+    requirement: DependencyRequirement,
+) -> None:
+    """Validate strict health identity and continuity against its requirement."""
+    if (
+        health.dependency_id != requirement.dependency_id
+        or health.kind != requirement.kind
+        or health.source != requirement.source
+    ):
+        raise ValueError("dependency health identity does not match requirement")
+    if requirement.expected_watermark_source is not None:
+        if (
+            requirement.expected_watermark is None
+            or health.source_watermarks.get(requirement.expected_watermark_source)
+            != requirement.expected_watermark
+        ):
+            raise ValueError(
+                "dependency health source watermark does not match requirement"
+            )
+    if health.continuity_token != _dependency_continuity_token(
+        health,
+        requirement,
+    ):
+        raise ValueError("dependency health continuity token is invalid")
 
 
 def _without_green_reasons(
