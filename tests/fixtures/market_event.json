@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "event_id": "market-event:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "event_type": "quote",
+  "source": "synthetic",
+  "source_symbol": "SYN",
+  "canonical_symbol": "SPX",
+  "event_time_utc": 1767225600000000000,
+  "provider_time_utc": 1767225600000000001,
+  "received_time_utc": 1767225600000000002,
+  "available_time_utc": 1767225600000000003,
+  "sequence_number": 1,
+  "quality_state": "green",
+  "entitlement_policy": "entitlement:synthetic",
+  "raw_payload_ref": null
+}

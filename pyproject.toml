@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.27.0,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ceres-contracts"
+version = "0.1.0"
+description = "Pydantic v2 contracts and authority boundary for CERES"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "pydantic>=2.10,<3",
+]
+
+[dependency-groups]
+dev = [
+  "jsonschema>=4.23,<5",
+  "pytest>=8.3,<9",
+  "ruff>=0.8,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ceres_contracts"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+markers = [
+  "P1-CONTRACT-01: canonical contract round-trip and schema drift",
+  "P1-CONTRACT-02: subordinate contract round-trip",
+  "P1-CONTRACT-03: canonical names and anti-aliasing",
+  "P1-CONTRACT-04: timestamp, pattern, and exact-decimal parity",
+  "P1-CONTRACT-05: EvidenceClaim actionability",
+  "P1-CONTRACT-06: bounded TradeSuggestion loss",
+  "P1-CONTRACT-07: malformed policy/publication lineage",
+  "P1-CONTRACT-08: separate PolicyDecision and AuditRecord",
+  "P1-AUTH-01: negative execution-capability scan",
+  "P1-AUTH-02: no order-capable credential",
+  "P1-AUTH-03: no broker adapter or simulator path",
+  "P1-SQLITE: SQLite version guard and owner override",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"

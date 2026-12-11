@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "audit_id": "audit-record:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "publication_action": "published",
+  "record_id": "trade-suggestion:synthetic-001",
+  "record_type": "TradeSuggestion",
+  "policy_decision_id": "policy-decision:synthetic-001",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "actor": "deterministic-publisher",
+  "reason_codes": [
+    "synthetic-published"
+  ],
+  "code_version": "0123456789abcdef0123456789abcdef01234567",
+  "created_time_utc": 1767225600000000018
+}

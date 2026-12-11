@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "canonical_symbol": "SPX",
+  "source_watermarks": {
+    "synthetic": 1
+  },
+  "creation_time_utc": 1767225600000000004,
+  "valid_from_utc": 1767225600000000005,
+  "valid_until_utc": 1767225600000000006,
+  "expiration_time_utc": 1767225600000000007,
+  "feature_versions": [
+    "feature:1"
+  ],
+  "model_versions": [
+    "model:baseline-1"
+  ],
+  "uncertainty": "0.10",
+  "invalidation": {
+    "schema_version": "1.0.0",
+    "reason": "synthetic invalidation",
+    "expires_at_utc": 1767225600000000008
+  },
+  "missing_data_state": "none",
+  "actionability": "suggestion-owner-manual",
+  "quality_state": "green",
+  "entitlement_policy": "entitlement:synthetic",
+  "market_event_ids": [
+    "market-event:synthetic-001"
+  ]
+}

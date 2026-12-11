@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0.0",
+  "claim_id": "evidence-claim:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "claim_type": "suggestion",
+  "actionability": "suggestion-owner-manual",
+  "metric": "synthetic_score",
+  "unit": "index",
+  "relation": "gte",
+  "observed_value": "1.250",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "freshness": "fresh",
+  "uncertainty": "0.10",
+  "evidence_ids": [
+    "feature-set:synthetic-001"
+  ],
+  "invalidation": {
+    "schema_version": "1.0.0",
+    "reason": "synthetic invalidation",
+    "expires_at_utc": 1767225600000000014
+  },
+  "expires_at_utc": 1767225600000000015,
+  "created_time_utc": 1767225600000000012
+}

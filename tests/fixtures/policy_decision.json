@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0.0",
+  "decision_id": "policy-decision:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "decision": "allow",
+  "reason_codes": [
+    "synthetic-policy-pass"
+  ],
+  "owner_config_version": "owner-config:1",
+  "policy_version": "policy:1",
+  "bounded_maximum_loss": {
+    "schema_version": "1.0.0",
+    "amount": "250.00",
+    "currency": "USD"
+  },
+  "created_time_utc": 1767225600000000017
+}

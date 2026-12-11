@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "feature_set_id": "feature-set:synthetic-001",
+  "correlation_id": "correlation-synthetic-001",
+  "snapshot_id": "market-snapshot:synthetic-001",
+  "feature_version": "feature:1",
+  "feature_values": {
+    "synthetic_score": "1.250"
+  },
+  "created_time_utc": 1767225600000000009,
+  "valid_from_utc": 1767225600000000010,
+  "valid_until_utc": 1767225600000000011,
+  "missing_data_state": "none",
+  "quality_state": "green",
+  "entitlement_policy": "entitlement:synthetic",
+  "uncertainty": "0.10"
+}

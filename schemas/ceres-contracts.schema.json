@@ -1,0 +1,1730 @@
+{
+  "$defs": {
+    "AnalysisResult": {
+      "additionalProperties": false,
+      "properties": {
+        "abstention": {
+          "title": "Abstention",
+          "type": "boolean"
+        },
+        "abstention_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Abstention Reasons",
+          "type": "array"
+        },
+        "analysis_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "code_version": {
+          "pattern": "^(?:[0-9a-f]{40})(?![\\s\\S])",
+          "title": "Code Version",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "model_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Model Ids",
+          "type": "array"
+        },
+        "owner_config_version": {
+          "pattern": "^(?:owner-config:[0-9]+)(?![\\s\\S])",
+          "title": "Owner Config Version",
+          "type": "string"
+        },
+        "policy_decision_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Policy Decision Ids",
+          "type": "array"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/TradeSuggestion"
+          },
+          "title": "Suggestions",
+          "type": "array"
+        },
+        "uncertainty": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Uncertainty",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "analysis_id",
+        "correlation_id",
+        "snapshot_id",
+        "owner_config_version",
+        "abstention",
+        "abstention_reasons",
+        "suggestions",
+        "policy_decision_ids",
+        "model_ids",
+        "code_version",
+        "created_time_utc",
+        "quality_state",
+        "uncertainty"
+      ],
+      "title": "AnalysisResult",
+      "type": "object"
+    },
+    "AuditRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "enum": [
+            "deterministic-publisher",
+            "owner"
+          ],
+          "title": "Actor",
+          "type": "string"
+        },
+        "audit_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Audit Id",
+          "type": "string"
+        },
+        "code_version": {
+          "pattern": "^(?:[0-9a-f]{40})(?![\\s\\S])",
+          "title": "Code Version",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "policy_decision_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Policy Decision Id",
+          "type": "string"
+        },
+        "publication_action": {
+          "enum": [
+            "published",
+            "suppressed",
+            "expired",
+            "superseded"
+          ],
+          "title": "Publication Action",
+          "type": "string"
+        },
+        "reason_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
+        },
+        "record_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "record_type": {
+          "enum": [
+            "TradeSuggestion",
+            "AnalysisResult",
+            "MarketSnapshot"
+          ],
+          "title": "Record Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "audit_id",
+        "correlation_id",
+        "publication_action",
+        "record_id",
+        "record_type",
+        "policy_decision_id",
+        "snapshot_id",
+        "actor",
+        "reason_codes",
+        "code_version",
+        "created_time_utc"
+      ],
+      "title": "AuditRecord",
+      "type": "object"
+    },
+    "Bar": {
+      "additionalProperties": false,
+      "properties": {
+        "available_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Available Time Utc",
+          "type": "integer"
+        },
+        "bar_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Bar Id",
+          "type": "string"
+        },
+        "close": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "end_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "End Time Utc",
+          "type": "integer"
+        },
+        "event_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Event Time Utc",
+          "type": "integer"
+        },
+        "high": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "instrument_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "low": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "open": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "received_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Received Time Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sequence_number": {
+          "minimum": 0,
+          "title": "Sequence Number",
+          "type": "integer"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "start_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Start Time Utc",
+          "type": "integer"
+        },
+        "volume": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Volume",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "bar_id",
+        "instrument_id",
+        "start_time_utc",
+        "end_time_utc",
+        "event_time_utc",
+        "received_time_utc",
+        "available_time_utc",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "source",
+        "sequence_number"
+      ],
+      "title": "Bar",
+      "type": "object"
+    },
+    "ChartDelta": {
+      "additionalProperties": false,
+      "properties": {
+        "base_snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Base Snapshot Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "delta_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Delta Id",
+          "type": "string"
+        },
+        "new_snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "New Snapshot Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "tombstones": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Tombstones",
+          "type": "array"
+        },
+        "upserts": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Upserts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "delta_id",
+        "base_snapshot_id",
+        "new_snapshot_id",
+        "upserts",
+        "tombstones",
+        "created_time_utc"
+      ],
+      "title": "ChartDelta",
+      "type": "object"
+    },
+    "EvidenceClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "actionability": {
+          "enum": [
+            "informational-only",
+            "suggestion-owner-manual"
+          ],
+          "title": "Actionability",
+          "type": "string"
+        },
+        "claim_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "claim_type": {
+          "enum": [
+            "observation",
+            "inference",
+            "contradiction",
+            "suggestion"
+          ],
+          "title": "Claim Type",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "evidence_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "freshness": {
+          "enum": [
+            "fresh",
+            "stale",
+            "unknown"
+          ],
+          "title": "Freshness",
+          "type": "string"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "metric": {
+          "minLength": 1,
+          "title": "Metric",
+          "type": "string"
+        },
+        "observed_value": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Observed Value",
+          "type": "string"
+        },
+        "relation": {
+          "enum": [
+            "gte",
+            "lte",
+            "gt",
+            "lt",
+            "eq",
+            "neq"
+          ],
+          "title": "Relation",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "uncertainty": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Uncertainty",
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "claim_id",
+        "correlation_id",
+        "claim_type",
+        "actionability",
+        "metric",
+        "unit",
+        "relation",
+        "observed_value",
+        "snapshot_id",
+        "freshness",
+        "uncertainty",
+        "evidence_ids",
+        "invalidation",
+        "expires_at_utc",
+        "created_time_utc"
+      ],
+      "title": "EvidenceClaim",
+      "type": "object"
+    },
+    "FeatureSet": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "feature_set_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Feature Set Id",
+          "type": "string"
+        },
+        "feature_values": {
+          "additionalProperties": {
+            "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Feature Values",
+          "type": "object"
+        },
+        "feature_version": {
+          "pattern": "^(?:feature:[0-9]+)(?![\\s\\S])",
+          "title": "Feature Version",
+          "type": "string"
+        },
+        "missing_data_state": {
+          "enum": [
+            "none",
+            "missing",
+            "partial",
+            "unknown"
+          ],
+          "title": "Missing Data State",
+          "type": "string"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "uncertainty": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Uncertainty",
+          "type": "string"
+        },
+        "valid_from_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Valid From Utc",
+          "type": "integer"
+        },
+        "valid_until_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Valid Until Utc",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "feature_set_id",
+        "correlation_id",
+        "snapshot_id",
+        "feature_version",
+        "feature_values",
+        "created_time_utc",
+        "valid_from_utc",
+        "valid_until_utc",
+        "missing_data_state",
+        "quality_state",
+        "entitlement_policy",
+        "uncertainty"
+      ],
+      "title": "FeatureSet",
+      "type": "object"
+    },
+    "FlowState": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Confidence",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "buying",
+            "selling",
+            "balanced",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "state_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "State Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "state_id",
+        "snapshot_id",
+        "state",
+        "confidence",
+        "invalidation",
+        "created_time_utc"
+      ],
+      "title": "FlowState",
+      "type": "object"
+    },
+    "InstrumentDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_symbol": {
+          "minLength": 1,
+          "title": "Canonical Symbol",
+          "type": "string"
+        },
+        "currency": {
+          "const": "USD",
+          "title": "Currency",
+          "type": "string"
+        },
+        "effective_from_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Effective From Utc",
+          "type": "integer"
+        },
+        "effective_to_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Effective To Utc",
+          "type": "integer"
+        },
+        "expiration_utc": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expiration Utc"
+        },
+        "instrument_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "multiplier": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Multiplier",
+          "type": "string"
+        },
+        "product_type": {
+          "enum": [
+            "option",
+            "underlying",
+            "index",
+            "future"
+          ],
+          "title": "Product Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "settlement_style": {
+          "enum": [
+            "cash",
+            "physical"
+          ],
+          "title": "Settlement Style",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "source_symbol": {
+          "minLength": 1,
+          "title": "Source Symbol",
+          "type": "string"
+        },
+        "tick_size": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Tick Size",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "instrument_id",
+        "canonical_symbol",
+        "source_symbol",
+        "product_type",
+        "multiplier",
+        "tick_size",
+        "currency",
+        "settlement_style",
+        "effective_from_utc",
+        "effective_to_utc",
+        "source"
+      ],
+      "title": "InstrumentDefinition",
+      "type": "object"
+    },
+    "InvalidationRule": {
+      "additionalProperties": false,
+      "properties": {
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "reason",
+        "expires_at_utc"
+      ],
+      "title": "InvalidationRule",
+      "type": "object"
+    },
+    "MarketEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "available_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Available Time Utc",
+          "type": "integer"
+        },
+        "canonical_symbol": {
+          "minLength": 1,
+          "title": "Canonical Symbol",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "event_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Event Time Utc",
+          "type": "integer"
+        },
+        "event_type": {
+          "enum": [
+            "quote",
+            "trade",
+            "flow",
+            "news",
+            "filing",
+            "macro",
+            "position",
+            "fill",
+            "bar",
+            "instrument-definition"
+          ],
+          "title": "Event Type",
+          "type": "string"
+        },
+        "provider_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Provider Time Utc",
+          "type": "integer"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "raw_payload_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Raw Payload Ref"
+        },
+        "received_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Received Time Utc",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sequence_number": {
+          "minimum": 0,
+          "title": "Sequence Number",
+          "type": "integer"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "source_symbol": {
+          "minLength": 1,
+          "title": "Source Symbol",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "correlation_id",
+        "event_type",
+        "source",
+        "source_symbol",
+        "canonical_symbol",
+        "event_time_utc",
+        "provider_time_utc",
+        "received_time_utc",
+        "available_time_utc",
+        "sequence_number",
+        "quality_state",
+        "entitlement_policy"
+      ],
+      "title": "MarketEvent",
+      "type": "object"
+    },
+    "MarketSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "actionability": {
+          "enum": [
+            "informational-only",
+            "suggestion-owner-manual"
+          ],
+          "title": "Actionability",
+          "type": "string"
+        },
+        "canonical_symbol": {
+          "minLength": 1,
+          "title": "Canonical Symbol",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "creation_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Creation Time Utc",
+          "type": "integer"
+        },
+        "entitlement_policy": {
+          "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
+          "title": "Entitlement Policy",
+          "type": "string"
+        },
+        "expiration_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expiration Time Utc",
+          "type": "integer"
+        },
+        "feature_versions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Feature Versions",
+          "type": "array"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "market_event_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Market Event Ids",
+          "type": "array"
+        },
+        "missing_data_state": {
+          "enum": [
+            "none",
+            "missing",
+            "partial",
+            "unknown"
+          ],
+          "title": "Missing Data State",
+          "type": "string"
+        },
+        "model_versions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Model Versions",
+          "type": "array"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "source_watermarks": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Source Watermarks",
+          "type": "object"
+        },
+        "uncertainty": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Uncertainty",
+          "type": "string"
+        },
+        "valid_from_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Valid From Utc",
+          "type": "integer"
+        },
+        "valid_until_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Valid Until Utc",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "snapshot_id",
+        "correlation_id",
+        "canonical_symbol",
+        "source_watermarks",
+        "creation_time_utc",
+        "valid_from_utc",
+        "valid_until_utc",
+        "expiration_time_utc",
+        "feature_versions",
+        "model_versions",
+        "uncertainty",
+        "invalidation",
+        "missing_data_state",
+        "actionability",
+        "quality_state",
+        "entitlement_policy",
+        "market_event_ids"
+      ],
+      "title": "MarketSnapshot",
+      "type": "object"
+    },
+    "MoneyValue": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Amount",
+          "type": "string"
+        },
+        "currency": {
+          "const": "USD",
+          "title": "Currency",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "amount",
+        "currency"
+      ],
+      "title": "MoneyValue",
+      "type": "object"
+    },
+    "PolicyDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "bounded_maximum_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoneyValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "decision": {
+          "enum": [
+            "allow",
+            "deny",
+            "abstain"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "decision_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Decision Id",
+          "type": "string"
+        },
+        "owner_config_version": {
+          "pattern": "^(?:owner-config:[0-9]+)(?![\\s\\S])",
+          "title": "Owner Config Version",
+          "type": "string"
+        },
+        "policy_version": {
+          "pattern": "^(?:policy:[0-9]+)(?![\\s\\S])",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "reason_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "decision_id",
+        "correlation_id",
+        "snapshot_id",
+        "decision",
+        "reason_codes",
+        "owner_config_version",
+        "policy_version",
+        "created_time_utc"
+      ],
+      "title": "PolicyDecision",
+      "type": "object"
+    },
+    "PositionObservation": {
+      "additionalProperties": false,
+      "properties": {
+        "average_cost": {
+          "$ref": "#/$defs/MoneyValue"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "instrument_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "observation_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "observed_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Observed At Utc",
+          "type": "integer"
+        },
+        "quantity": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "reconciled": {
+          "title": "Reconciled",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "owner-confirmed",
+            "statement-import",
+            "read-only-sync"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "observation_id",
+        "instrument_id",
+        "quantity",
+        "average_cost",
+        "source",
+        "observed_at_utc",
+        "reconciled",
+        "correlation_id"
+      ],
+      "title": "PositionObservation",
+      "type": "object"
+    },
+    "PriceRange": {
+      "additionalProperties": false,
+      "properties": {
+        "lower": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "upper": {
+          "$ref": "#/$defs/PriceValue"
+        }
+      },
+      "required": [
+        "schema_version",
+        "lower",
+        "upper"
+      ],
+      "title": "PriceRange",
+      "type": "object"
+    },
+    "PriceValue": {
+      "additionalProperties": false,
+      "properties": {
+        "currency": {
+          "const": "USD",
+          "title": "Currency",
+          "type": "string"
+        },
+        "multiplier": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Multiplier",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "tick_size": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Tick Size",
+          "type": "string"
+        },
+        "value": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "value",
+        "tick_size",
+        "multiplier",
+        "currency"
+      ],
+      "title": "PriceValue",
+      "type": "object"
+    },
+    "ReplayManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "end_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "End Time Utc",
+          "type": "integer"
+        },
+        "event_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Event Ids",
+          "type": "array"
+        },
+        "manifest_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Manifest Id",
+          "type": "string"
+        },
+        "replay_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Replay Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "seed": {
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "source_watermarks": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Source Watermarks",
+          "type": "object"
+        },
+        "start_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Start Time Utc",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "manifest_id",
+        "replay_id",
+        "seed",
+        "source_watermarks",
+        "event_ids",
+        "start_time_utc",
+        "end_time_utc",
+        "created_time_utc"
+      ],
+      "title": "ReplayManifest",
+      "type": "object"
+    },
+    "Scenario": {
+      "additionalProperties": false,
+      "properties": {
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "expires_at_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expires At Utc",
+          "type": "integer"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "probability": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Probability",
+          "type": "string"
+        },
+        "scenario_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Scenario Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "scenario_id",
+        "snapshot_id",
+        "description",
+        "probability",
+        "evidence_ids",
+        "invalidation",
+        "expires_at_utc",
+        "created_time_utc"
+      ],
+      "title": "Scenario",
+      "type": "object"
+    },
+    "StructureState": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Confidence",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "trend",
+            "range",
+            "transition",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "state_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "State Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "state_id",
+        "snapshot_id",
+        "state",
+        "confidence",
+        "invalidation",
+        "created_time_utc"
+      ],
+      "title": "StructureState",
+      "type": "object"
+    },
+    "TradeSuggestion": {
+      "additionalProperties": false,
+      "properties": {
+        "actionability": {
+          "const": "suggestion-owner-manual",
+          "title": "Actionability",
+          "type": "string"
+        },
+        "alternative_contract_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Alternative Contract Ids",
+          "type": "array"
+        },
+        "code_version": {
+          "pattern": "^(?:[0-9a-f]{40})(?![\\s\\S])",
+          "title": "Code Version",
+          "type": "string"
+        },
+        "contract_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Contract Id",
+          "type": "string"
+        },
+        "contract_invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "direction": {
+          "enum": [
+            "long",
+            "short",
+            "neutral"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "entry_range": {
+          "$ref": "#/$defs/PriceRange"
+        },
+        "evidence_ids": {
+          "items": {
+            "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "expiry_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Expiry Time Utc",
+          "type": "integer"
+        },
+        "fees": {
+          "$ref": "#/$defs/MoneyValue"
+        },
+        "instrument_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "maximum_loss": {
+          "$ref": "#/$defs/MoneyValue"
+        },
+        "model_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Model Ids",
+          "type": "array"
+        },
+        "owner_config_version": {
+          "pattern": "^(?:owner-config:[0-9]+)(?![\\s\\S])",
+          "title": "Owner Config Version",
+          "type": "string"
+        },
+        "policy_decision_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Policy Decision Id",
+          "type": "string"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "rejection_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejection Reasons",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "stop": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "suggestion_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Suggestion Id",
+          "type": "string"
+        },
+        "target_ladder": {
+          "items": {
+            "$ref": "#/$defs/PriceValue"
+          },
+          "minItems": 1,
+          "title": "Target Ladder",
+          "type": "array"
+        },
+        "ticker": {
+          "minLength": 1,
+          "title": "Ticker",
+          "type": "string"
+        },
+        "uncertainty": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Uncertainty",
+          "type": "string"
+        },
+        "underlying_invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "whole_contract_size": {
+          "minimum": 1,
+          "title": "Whole Contract Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "suggestion_id",
+        "correlation_id",
+        "ticker",
+        "instrument_id",
+        "contract_id",
+        "alternative_contract_ids",
+        "direction",
+        "entry_range",
+        "stop",
+        "underlying_invalidation",
+        "contract_invalidation",
+        "target_ladder",
+        "fees",
+        "maximum_loss",
+        "whole_contract_size",
+        "evidence_ids",
+        "expiry_time_utc",
+        "rejection_reasons",
+        "owner_config_version",
+        "policy_decision_id",
+        "snapshot_id",
+        "model_ids",
+        "code_version",
+        "actionability",
+        "created_time_utc",
+        "quality_state",
+        "uncertainty"
+      ],
+      "title": "TradeSuggestion",
+      "type": "object"
+    },
+    "Zone": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "pattern": "^(?=(?:[^0-9]*[0-9]){0,28}[^0-9]*(?:[eE]|(?![\\s\\S])))[+-]?[0-9]+(?:\\.[0-9]+)?(?:[eE](?:\\+?(?:[0-9]{1,2}|[0-2][0-9]{2}|30[0-8])|-[0-9]{1,18}))?(?![\\s\\S])",
+          "title": "Confidence",
+          "type": "string"
+        },
+        "created_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Created Time Utc",
+          "type": "integer"
+        },
+        "invalidation": {
+          "$ref": "#/$defs/InvalidationRule"
+        },
+        "lower": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "upper": {
+          "$ref": "#/$defs/PriceValue"
+        },
+        "zone_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Zone Id",
+          "type": "string"
+        },
+        "zone_type": {
+          "enum": [
+            "support",
+            "resistance",
+            "liquidity",
+            "volatility"
+          ],
+          "title": "Zone Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "zone_id",
+        "snapshot_id",
+        "zone_type",
+        "lower",
+        "upper",
+        "confidence",
+        "invalidation",
+        "created_time_utc"
+      ],
+      "title": "Zone",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CERES canonical contracts"
+}

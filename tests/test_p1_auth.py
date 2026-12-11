@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import ast
+import logging
+import os
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from ceres_contracts.authority import (
+    AuthorityBoundary,
+    assert_authority_boundary,
+    assert_no_order_capable_credential,
+)
+from ceres_contracts.sqlite_guard import (
+    SQLiteGuardError,
+    is_safe_sqlite_version,
+    require_safe_sqlite,
+)
+
+P1_AUTH_01 = pytest.mark.__getattr__("P1-AUTH-01")
+P1_AUTH_02 = pytest.mark.__getattr__("P1-AUTH-02")
+P1_AUTH_03 = pytest.mark.__getattr__("P1-AUTH-03")
+P1_SQLITE = pytest.mark.__getattr__("P1-SQLITE")
+
+SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "ceres_contracts"
+FORBIDDEN_CAPABILITY_TOKENS = (
+    "transmit",
+    "stage",
+    "place_order",
+    "submit_order",
+    "cancel_order",
+)
+FORBIDDEN_BROKER_MODULES = (
+    "alpaca",
+    "ib_async",
+    "ibapi",
+    "ib_insync",
+    "ibkr",
+    "moomoo",
+    "robinhood",
+    "snaptrade",
+    "tastytrade",
+    "tradier",
+)
+FORBIDDEN_NETWORK_MODULES = ("requests", "httpx")
+FORBIDDEN_DIRECTORY_NAMES = ("adapter", "adapters", "broker", "simulator")
+
+
+def normalize_identifier(value: str) -> str:
+    camel_split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
+    return re.sub(r"[^a-z0-9]+", "_", camel_split.lower())
+
+
+@P1_AUTH_02
+def test_advisory_authority_boundary() -> None:
+    boundary = assert_authority_boundary({"CERES_READ_ONLY_ACCESS_TOKEN": "synthetic"})
+    assert boundary.advisory_only is True
+    assert boundary.broker_write_allowed is False
+    assert boundary.order_capable_credential_present is False
+    assert set(boundary.allowed_operations) == {
+        "read",
+        "manual-fill-confirmation",
+    }
+
+
+@P1_AUTH_02
+def test_public_boundary_inspects_monkeypatched_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BROKER_EXECUTION_TOKEN", "synthetic")
+    with pytest.raises(ValueError):
+        assert_authority_boundary(os.environ)
+
+
+@P1_AUTH_02
+def test_broker_write_and_order_capability_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AuthorityBoundary(broker_write_allowed=True)
+    with pytest.raises(ValidationError):
+        AuthorityBoundary(order_capable_credential_present=True)
+
+
+@P1_AUTH_02
+@pytest.mark.parametrize(
+    "name",
+    [
+        "BROKER_EXECUTION_TOKEN",
+        "ROBINHOOD_API_KEY",
+        "ROBINHOOD_AUTH",
+        "TRADIER_ACCESS_TOKEN",
+        "OANDA_API_KEY",
+        "TASTYTRADE_AUTH_TOKEN",
+        "BROKER_TOKEN",
+        "BROKER_CREDENTIAL",
+        "OANDA_API_SECRET",
+        "BROKER_PASSWD",
+        "BROKER_PASSPHRASE",
+        "BROKER_PW",
+        "BROKER_BEARER",
+        "BROKER_JWT",
+        "BROKER_SESSION",
+        "BROKER_ACCESS",
+    ],
+)
+def test_order_capable_credential_names_are_rejected(name: str) -> None:
+    assert_no_order_capable_credential({})
+    assert_no_order_capable_credential({"CERES_READ_ONLY_ACCESS_TOKEN": "synthetic"})
+    with pytest.raises(ValueError):
+        assert_no_order_capable_credential({name: "synthetic"})
+
+
+@P1_AUTH_02
+def test_public_boundary_rejects_provider_credential() -> None:
+    with pytest.raises(ValueError):
+        assert_authority_boundary({"ROBINHOOD_API_KEY": "synthetic"})
+
+
+@P1_AUTH_02
+def test_explicit_read_only_and_system_lists_are_configured() -> None:
+    assert_no_order_capable_credential(
+        {"OWNER_READ_ONLY": "synthetic"},
+        read_only_credential_names={"OWNER_READ_ONLY"},
+    )
+    assert_no_order_capable_credential(
+        {
+            "CI": "true",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_TOKEN": "synthetic",
+            "RUNNER_OS": "Linux",
+            "GIT_CONFIG_KEY_4": "synthetic",
+        }
+    )
+
+
+@P1_AUTH_01
+def test_negative_capability_scan() -> None:
+    scan_source_tree(SOURCE_DIR)
+
+
+def scan_source_tree(source_dir: Path) -> None:
+    for path in source_dir.rglob("*"):
+        normalized_parts = [
+            normalize_identifier(part) for part in path.relative_to(source_dir).parts
+        ]
+        assert not any(
+            forbidden in part
+            for part in normalized_parts
+            for forbidden in FORBIDDEN_DIRECTORY_NAMES
+        )
+        if not path.is_file() or path.suffix != ".py":
+            continue
+        source = path.read_text()
+        normalized_source = normalize_identifier(source)
+        assert not any(
+            token in normalized_source for token in FORBIDDEN_CAPABILITY_TOKENS
+        )
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module.split(".")[0]]
+            else:
+                continue
+            assert not set(modules) & (
+                set(FORBIDDEN_BROKER_MODULES) | set(FORBIDDEN_NETWORK_MODULES)
+            )
+
+
+@P1_AUTH_01
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "stage_intent",
+        "order_transmit_flag",
+        "stageOrder",
+        "placeOrder",
+        "submitOrder",
+        "cancelOrder",
+        "adapters/ibkr_client.py",
+        "empty_broker_directory",
+        "import ib_async",
+        "from ibapi.client import EClient",
+    ],
+)
+def test_negative_capability_scan_probes_fail(
+    probe: str,
+    tmp_path: Path,
+) -> None:
+    probe_path = Path(probe)
+    if probe == "empty_broker_directory":
+        (tmp_path / "broker").mkdir()
+    elif "/" in probe:
+        target = tmp_path / probe_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("")
+    else:
+        target = tmp_path / "probe.py"
+        source_by_probe = {
+            "stage_intent": "def stage_intent(): pass",
+            "order_transmit_flag": "ORDER_TRANSMIT_FLAG = True",
+            "stageOrder": "def stageOrder(): pass",
+            "placeOrder": "def placeOrder(): pass",
+            "submitOrder": "def submitOrder(): pass",
+            "cancelOrder": "def cancelOrder(): pass",
+            "import ib_async": "import ib_async",
+            "from ibapi.client import EClient": ("from ibapi.client import EClient"),
+        }
+        target.write_text(source_by_probe[probe])
+    with pytest.raises(AssertionError):
+        scan_source_tree(tmp_path)
+
+
+@P1_AUTH_03
+def test_no_broker_adapter_or_simulator_modules() -> None:
+    scan_source_tree(SOURCE_DIR)
+
+
+@pytest.mark.parametrize(
+    ("version", "safe"),
+    [
+        ((3, 51, 3), True),
+        ((3, 50, 7), True),
+        ((3, 44, 6), True),
+        ((3, 49, 1), False),
+    ],
+)
+@P1_SQLITE
+def test_sqlite_guard_versions(version: tuple[int, ...], safe: bool) -> None:
+    assert is_safe_sqlite_version(version) is safe
+
+
+@P1_SQLITE
+def test_sqlite_guard_rejects_vulnerable_build() -> None:
+    with pytest.raises(SQLiteGuardError):
+        require_safe_sqlite((3, 49, 1))
+
+
+@P1_SQLITE
+def test_sqlite_guard_owner_override_is_explicit() -> None:
+    assert require_safe_sqlite((3, 49, 1), owner_override=True) == (
+        3,
+        49,
+        1,
+    )
+
+
+@P1_SQLITE
+def test_sqlite_guard_owner_override_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="ceres_contracts.sqlite_guard"):
+        require_safe_sqlite((3, 49, 1), owner_override=True)
+    assert "Owner override accepted" in caplog.text
+    assert "3.49.1" in caplog.text
