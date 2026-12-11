@@ -140,7 +140,7 @@ Cash, replay, charting, and research observations remain valid even when live ac
 
 ### 4.2 Data licensing and provider assessment
 
-**PROPOSAL** — Before storage or display, every source has a row in `config/entitlements.yaml`. WP-4 storage and WP-6 display/replay consumers will enforce those decisions at their boundaries. The row records store/display/retain/redistribute rights, live versus delayed status, rate limits, tier, schema consistency between live and history, and permission to retain provider payloads. Rights are `allowed`, `denied`, or `unknown`; unknown is fail-closed. The checked-in empty registry authorizes no provider. Raw OPRA redistribution is schema-invalid.
+**PROPOSAL** — Before storage or display, every source has a row in `config/entitlements.yaml`. WP-4 storage and WP-6 display/replay consumers will enforce those decisions at their boundaries. The row records store/display/retain/redistribute rights, live versus delayed status, rate limits, tier, schema consistency between live and history, and permission to retain provider payloads. Rights are `allowed`, `denied`, or `unknown`; unknown is fail-closed. The IBKR target row keeps live rights unknown and therefore authorizes no live storage or display. Raw OPRA redistribution is schema-invalid.
 
 **PROPOSAL** — Read-only data adapters:
 
@@ -169,7 +169,14 @@ Provider facts and owner decisions:
 
 **PROPOSAL** — Keep open-position symbols pinned in any bounded subscription cache; do not silently evict them.
 
-**PROPOSAL** — The live intraday SPXW source remains an open owner decision among paid ThetaData, Databento OPRA, and moomoo LV1 if the owner meets its threshold. **TODO: verify** — Reported by owner research (unverified): ThetaData Options Standard at $80/month for tick-level real-time OPRA NBBO and Value at $40/month for one-minute data; index data is a separate tier (Standard real-time, Value 15-minute delayed), and whether index data is bundled with an options plan is unknown. Price source not yet linked. No recurring spend is assumed. [Official ThetaData subscriptions](https://www.thetadata.net/docs/Articles/Getting-Started/Subscriptions.html), accessed Dec 10, 2026.
+**Owner-confirmed (Dec 10, 2026)** — IBKR is the approved live SPXW source
+target. WP-4 selects only its provider-adapter boundary; no live connection,
+market-data subscription, paid call, or order-capable library is enabled.
+
+**TODO: verify** — The selected IBKR market-data package, SPX/SPXW NBBO
+coverage, timestamp timezone/precision, chain completeness, pacing, history,
+licensing, retention, display, and cost remain unverified. Synthetic fixtures
+must not be treated as evidence for any live capability.
 
 **PROPOSAL** — Before any purchase, run the same capability matrix for each authorized source: live index plus option NBBO; RTH/GTH; timestamp semantics; chain completeness; trade and size data; expiry reference; history depth; license/redistribution rights; local latency; quotas; monthly and one-off cost. `config/source-capabilities.yaml` requires all matrix dimensions; missing or duplicate dimensions are invalid. Anything requiring live SPXW quotes remains blocked until the owner selects a source and its capability and entitlement tests pass.
 
@@ -209,11 +216,17 @@ Event types include `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `
 
 Provider timestamp mappings must be documented in the canonical contracts reference.
 
+**TODO: verify** — Actual IBKR option-quote event, provider, and availability
+timestamps are unavailable in the initial timestamp contract. Their timezone
+and precision remain `unknown`, and the `option-quote` record is ineligible for
+strict replay. A synthetic fixture uses fictional UTC-nanosecond fields only
+and cannot enable live or replay eligibility.
+
 **PROPOSAL** — `config/timestamp-contracts.yaml` contains versioned,
 source/record-specific mappings for all four canonical timestamps. Every
 contract declares strict-replay eligibility and must exclude unknown intraday
-availability. The checked-in empty registry authorizes no provider record for
-strict replay.
+availability. The checked-in IBKR option-quote mapping has unknown
+availability and authorizes no strict replay.
 
 #### 4.3.2 TradeSuggestion and EvidenceClaim
 
@@ -255,6 +268,13 @@ No unofficial scraper or order-capable credential is allowed.
 - **TODO: verify** — No order, staging, cancel, modify, exercise, or broker-write endpoint may be imported or called in the advisory runtime; a negative capability test must prove no order-capable credential exists on the host.
 
 **PROPOSAL** — Automated sync is an owner decision, not a prerequisite.
+
+**PROPOSAL** — WP-4's `IbkrSyntheticReadOnlyAdapter` is a pure-data boundary.
+It accepts an allowlisted synthetic SPXW fixture, a fail-closed entitlement,
+and a source/record timestamp contract. It assigns receipt and availability
+only at that synthetic system boundary. Disconnect, staleness, red/unknown
+quality, or denied/unknown entitlement suppresses normalized output. The
+adapter exposes no transport, network, credential, or broker-write surface.
 
 ### 4.5 Storage architecture
 

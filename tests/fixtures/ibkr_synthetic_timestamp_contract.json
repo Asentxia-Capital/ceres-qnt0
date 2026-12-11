@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0.0",
+  "contract_id": "timestamp:ibkr-synthetic-option-quote",
+  "source": "ibkr",
+  "record_type": "synthetic-option-quote",
+  "mappings": [
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "event_time_utc",
+      "mapping_kind": "source-field",
+      "source_field": "fixture_event_time_utc",
+      "meaning": "Fictional UTC event time carried only by the synthetic fixture.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "provider_time_utc",
+      "mapping_kind": "source-field",
+      "source_field": "fixture_provider_time_utc",
+      "meaning": "Fictional UTC provider time carried only by the synthetic fixture.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "received_time_utc",
+      "mapping_kind": "system-receipt",
+      "source_field": null,
+      "meaning": "System receipt boundary for the synthetic fixture.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    },
+    {
+      "schema_version": "1.0.0",
+      "canonical_field": "available_time_utc",
+      "mapping_kind": "system-receipt",
+      "source_field": null,
+      "meaning": "Synthetic fixture is observable at the receipt boundary only.",
+      "precision": "nanosecond",
+      "timezone": "UTC"
+    }
+  ],
+  "strict_replay_eligible": false,
+  "unknown_intraday_availability": "exclude-from-strict-replay",
+  "verification_status": "todo-verify",
+  "evidence_refs": [
+    "synthetic-fixture-only; actual IBKR timestamp semantics unverified"
+  ],
+  "reviewed_at_utc": 1704067200000000000,
+  "expires_at_utc": 4102444800000000000
+}

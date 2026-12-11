@@ -1,3 +1,107 @@
 schema_version: "1.0.0"
-# PROPOSAL: A selected source requires a complete, reviewed capability row.
-rows: []
+# Owner selection does not establish market-data coverage, licensing, or rights.
+rows:
+  - schema_version: "1.0.0"
+    source: "ibkr"
+    entitlement_policy: "entitlement:ibkr-read-only-target"
+    evaluated_at_utc: 1796860800000000000
+    expires_at_utc: 1828396800000000000
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify selected IBKR SPX index-market-data entitlement."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify selected IBKR SPXW option-market-data entitlement."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify IBKR RTH SPXW coverage."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify IBKR GTH SPXW coverage."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify IBKR event, provider, timezone, and precision semantics."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify SPXW chain and strike completeness."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify trade, size, bid, and ask field coverage."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify SPXW expiration and settlement references."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify selected IBKR historical depth and schema."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "unknown"
+        observed_value: null
+        notes: "No live or paid call was made; latency remains unmeasured."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify IBKR pacing, subscription, and connection limits."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify storage, display, retention, and redistribution terms."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify owner-approved recurring market-data cost."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "TODO: verify any one-time IBKR market-data cost."
+        verification_status: "todo-verify"
+        evidence_refs: []

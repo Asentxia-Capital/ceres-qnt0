@@ -1,3 +1,25 @@
 schema_version: "1.0.0"
-# PROPOSAL: No source may store or display data until an approved row is added.
-records: []
+# Owner-confirmed (Dec 10, 2026): IBKR is the approved live SPXW source target.
+# Rights remain fail-closed until the selected subscription and terms are verified.
+records:
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:ibkr-read-only-target"
+    source: "ibkr"
+    tier: "TODO: verify selected IBKR market-data subscription"
+    data_classification: "raw-provider"
+    delivery_mode: "unknown"
+    delay_seconds: 0
+    storage_right: "unknown"
+    display_right: "unknown"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "TODO: verify IBKR pacing and subscription limits"
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 10, 2026): IBKR read-only live SPXW target"
+    reviewed_at_utc: 1796860800000000000
+    expires_at_utc: 1828396800000000000

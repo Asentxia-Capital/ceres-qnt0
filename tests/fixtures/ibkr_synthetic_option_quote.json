@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_only": true,
+  "source": "ibkr",
+  "record_type": "synthetic-option-quote",
+  "event_id": "market-event:ibkr-synthetic-001",
+  "correlation_id": "correlation-ibkr-synthetic-001",
+  "source_symbol": "SPXW-SYNTHETIC-OPTION-001",
+  "canonical_symbol": "SPXW",
+  "fixture_event_time_utc": 1796913000000000000,
+  "fixture_provider_time_utc": 1796913000001000000,
+  "last_heartbeat_time_utc": 1796913000001000000,
+  "sequence_number": 101,
+  "stale_after_ns": 5000000000,
+  "connection_state": "connected",
+  "quality_state": "green"
+}

@@ -238,6 +238,7 @@ TimestampPrecision = Literal[
     "millisecond",
     "second",
     "date-only",
+    "unknown",
 ]
 TimestampMappingKind = Literal[
     "source-field",
@@ -254,7 +255,7 @@ class TimestampMapping(CeresBaseModel):
     source_field: StrippedNonEmpty | None = None
     meaning: StrippedNonEmpty
     precision: TimestampPrecision
-    timezone: Literal["UTC", "America/New_York"]
+    timezone: Literal["UTC", "America/New_York", "unknown"]
 
     @model_validator(mode="after")
     def validate_mapping(self) -> TimestampMapping:
@@ -276,6 +277,10 @@ class TimestampMapping(CeresBaseModel):
             raise ValueError(
                 "date-only precision requires a calendar availability mapping"
             )
+        if self.mapping_kind != "unavailable" and (
+            self.precision == "unknown" or self.timezone == "unknown"
+        ):
+            raise ValueError("known timestamp mappings cannot contain unknown metadata")
         return self
 
 

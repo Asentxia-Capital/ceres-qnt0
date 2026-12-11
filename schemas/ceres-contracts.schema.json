@@ -1386,6 +1386,57 @@
       "title": "PriceValue",
       "type": "object"
     },
+    "ProviderAdapterResult": {
+      "additionalProperties": false,
+      "properties": {
+        "market_event": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketEvent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "reason_codes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "strict_replay_eligible": {
+          "const": false,
+          "default": false,
+          "title": "Strict Replay Eligible",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "market_event",
+        "quality_state"
+      ],
+      "title": "ProviderAdapterResult",
+      "type": "object"
+    },
     "ProviderEntitlement": {
       "additionalProperties": false,
       "properties": {
@@ -1926,6 +1977,116 @@
       "title": "StructureState",
       "type": "object"
     },
+    "SyntheticIbkrOptionQuote": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_symbol": {
+          "const": "SPXW",
+          "default": "SPXW",
+          "title": "Canonical Symbol",
+          "type": "string"
+        },
+        "connection_state": {
+          "enum": [
+            "connected",
+            "disconnected"
+          ],
+          "title": "Connection State",
+          "type": "string"
+        },
+        "correlation_id": {
+          "minLength": 1,
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "event_id": {
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "fixture_event_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Fixture Event Time Utc",
+          "type": "integer"
+        },
+        "fixture_only": {
+          "const": true,
+          "default": true,
+          "title": "Fixture Only",
+          "type": "boolean"
+        },
+        "fixture_provider_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Fixture Provider Time Utc",
+          "type": "integer"
+        },
+        "last_heartbeat_time_utc": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Last Heartbeat Time Utc",
+          "type": "integer"
+        },
+        "quality_state": {
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "unknown"
+          ],
+          "title": "Quality State",
+          "type": "string"
+        },
+        "record_type": {
+          "const": "synthetic-option-quote",
+          "default": "synthetic-option-quote",
+          "title": "Record Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sequence_number": {
+          "minimum": 0,
+          "title": "Sequence Number",
+          "type": "integer"
+        },
+        "source": {
+          "const": "ibkr",
+          "default": "ibkr",
+          "title": "Source",
+          "type": "string"
+        },
+        "source_symbol": {
+          "pattern": "^(?:SPXW-SYNTHETIC-[A-Za-z0-9._-]+)(?![\\s\\S])",
+          "title": "Source Symbol",
+          "type": "string"
+        },
+        "stale_after_ns": {
+          "exclusiveMinimum": 0,
+          "title": "Stale After Ns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "correlation_id",
+        "source_symbol",
+        "fixture_event_time_utc",
+        "fixture_provider_time_utc",
+        "last_heartbeat_time_utc",
+        "sequence_number",
+        "stale_after_ns",
+        "connection_state",
+        "quality_state"
+      ],
+      "title": "SyntheticIbkrOptionQuote",
+      "type": "object"
+    },
     "TimestampContractRegistry": {
       "additionalProperties": false,
       "properties": {
@@ -1984,7 +2145,8 @@
             "microsecond",
             "millisecond",
             "second",
-            "date-only"
+            "date-only",
+            "unknown"
           ],
           "title": "Precision",
           "type": "string"
@@ -2010,7 +2172,8 @@
         "timezone": {
           "enum": [
             "UTC",
-            "America/New_York"
+            "America/New_York",
+            "unknown"
           ],
           "title": "Timezone",
           "type": "string"
@@ -2283,5 +2446,5 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CERES contracts and provider governance"
+  "title": "CERES contracts, provider governance, and adapter boundary"
 }

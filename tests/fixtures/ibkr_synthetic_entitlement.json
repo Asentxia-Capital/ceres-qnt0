@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "entitlement_policy": "entitlement:ibkr-synthetic-fixture",
+  "source": "ibkr",
+  "tier": "synthetic-fixture-only",
+  "data_classification": "normalized",
+  "delivery_mode": "offline",
+  "delay_seconds": 0,
+  "storage_right": "allowed",
+  "display_right": "denied",
+  "retention_right": "denied",
+  "redistribution_right": "denied",
+  "provider_payload_right": "denied",
+  "retention_days": null,
+  "rate_limits": [
+    "fixture-only"
+  ],
+  "live_history_schema_consistent": "unknown",
+  "verification_status": "owner-confirmed",
+  "evidence_refs": [
+    "synthetic-fixture-only"
+  ],
+  "reviewed_at_utc": 1704067200000000000,
+  "expires_at_utc": 4102444800000000000
+}

@@ -41,6 +41,11 @@ from .contracts import (
     TradeSuggestion,
     Zone,
 )
+from .provider_boundary import (
+    IbkrSyntheticReadOnlyAdapter,
+    ProviderAdapterResult,
+    SyntheticIbkrOptionQuote,
+)
 from .provider_governance import (
     CAPABILITY_DIMENSIONS,
     CapabilityAssessment,
@@ -86,11 +91,13 @@ __all__ = [
     "FeatureSet",
     "FlowState",
     "InstrumentDefinition",
+    "IbkrSyntheticReadOnlyAdapter",
     "MarketEvent",
     "MarketSnapshot",
     "PolicyDecision",
     "PositionObservation",
     "ProviderEntitlement",
+    "ProviderAdapterResult",
     "ProviderTimestampContract",
     "ReplayManifest",
     "SQLiteGuardError",
@@ -98,6 +105,7 @@ __all__ = [
     "SourceCapabilityMatrix",
     "SourceCapabilityRow",
     "StructureState",
+    "SyntheticIbkrOptionQuote",
     "TradeSuggestion",
     "TimestampContractRegistry",
     "TimestampMapping",
