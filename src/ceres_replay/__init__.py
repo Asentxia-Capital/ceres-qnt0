@@ -1,6 +1,7 @@
 """Deterministic, availability-time replay for CERES Phase 1."""
 
 from .engine import (
+    ReplayCheckpointAuthenticator,
     ReplayCheckpointError,
     ReplayCheckpointStore,
     ReplayEngine,
@@ -22,6 +23,7 @@ __all__ = [
     "REPLAY_MODELS",
     "ReplayCheckpoint",
     "ReplayCheckpointError",
+    "ReplayCheckpointAuthenticator",
     "ReplayCheckpointStore",
     "ReplayEngine",
     "ReplayEvaluationContext",

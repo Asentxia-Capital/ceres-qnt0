@@ -2916,6 +2916,11 @@
           "title": "As Of Utc",
           "type": "integer"
         },
+        "checkpoint_authentication_sha256": {
+          "pattern": "^(?:[0-9a-f]{64})(?![\\s\\S])",
+          "title": "Checkpoint Authentication Sha256",
+          "type": "string"
+        },
         "checkpoint_epoch": {
           "minimum": 0,
           "title": "Checkpoint Epoch",
@@ -2994,6 +2999,7 @@
         "segment_manifest_sha256",
         "state_sha256",
         "checkpoint_sha256",
+        "checkpoint_authentication_sha256",
         "state"
       ],
       "title": "ReplayCheckpoint",
@@ -3098,6 +3104,17 @@
           "title": "Schema Version",
           "type": "string"
         },
+        "sentinel_configuration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SentinelConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "sentinel_evaluation": {
           "anyOf": [
             {
@@ -3108,6 +3125,14 @@
             }
           ],
           "default": null
+        },
+        "sentinel_requirements": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DependencyRequirement"
+          },
+          "title": "Sentinel Requirements",
+          "type": "array"
         },
         "snapshot": {
           "anyOf": [
@@ -3333,6 +3358,13 @@
           "title": "Latest Dependency Health",
           "type": "object"
         },
+        "latest_dependency_requirements": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DependencyRequirement"
+          },
+          "title": "Latest Dependency Requirements",
+          "type": "object"
+        },
         "processed_count": {
           "minimum": 0,
           "title": "Processed Count",
@@ -3418,7 +3450,8 @@
         "active_event_by_record",
         "active_event_ids",
         "dispositions",
-        "latest_dependency_health"
+        "latest_dependency_health",
+        "latest_dependency_requirements"
       ],
       "title": "ReplayState",
       "type": "object"

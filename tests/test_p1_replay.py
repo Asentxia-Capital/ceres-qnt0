@@ -13,6 +13,7 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 from pydantic import ValidationError
 
 import ceres_replay.engine as replay_engine_module
+import ceres_sentinel.service as sentinel_service
 from ceres_contracts import (
     DuckDBHistoryReader,
     EntitlementRegistry,
@@ -29,6 +30,7 @@ from ceres_contracts.schema import SCHEMA_PATH
 from ceres_registry import load_registry
 from ceres_registry.timeutil import local_to_utc_ns
 from ceres_replay import (
+    ReplayCheckpointAuthenticator,
     ReplayCheckpointError,
     ReplayCheckpointStore,
     ReplayEngine,
@@ -36,7 +38,9 @@ from ceres_replay import (
     SyntheticReplayAuthorization,
     canonical_model_bytes,
 )
+from ceres_replay.models import canonical_payload_bytes
 from ceres_sentinel import (
+    DependencyHealth,
     DependencyRequirement,
     FeedDependencySignal,
     FeedObservation,
@@ -55,11 +59,22 @@ P1_REPLAY_04 = pytest.mark.__getattr__("P1-REPLAY-04")
 P1_REPLAY_05 = pytest.mark.__getattr__("P1-REPLAY-05")
 P1_REPLAY_06 = pytest.mark.__getattr__("P1-REPLAY-06")
 CODE_VERSION = "1" * 40
+TEST_CHECKPOINT_AUTHENTICATOR = ReplayCheckpointAuthenticator(
+    hashlib.sha256(b"ceres-synthetic-checkpoint-test-vector").digest()
+)
 BASE = local_to_utc_ns(
     dt.date(2026, 6, 16),
     "10:00",
     ZoneInfo("America/New_York"),
 )
+
+
+def checkpoint_test_engine() -> ReplayEngine:
+    return ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+        checkpoint_authenticator=TEST_CHECKPOINT_AUTHENTICATOR,
+    )
 
 
 def entitlement_registry(**updates: object) -> EntitlementRegistry:
@@ -394,13 +409,7 @@ def run_records(
     checkpoint=None,
     stop_after: int | None = None,
 ):
-    return (
-        engine
-        or ReplayEngine(
-            code_version=CODE_VERSION,
-            registry=load_registry(),
-        )
-    ).run(
+    return (engine or checkpoint_test_engine()).run(
         records,
         replay_id="replay:synthetic",
         source="synthetic-provider",
@@ -591,12 +600,15 @@ def test_shuffled_clean_input_has_identical_canonical_replay_bytes() -> None:
 @P1_REPLAY_03
 def test_checkpoint_resume_matches_uninterrupted_bytes(tmp_path: Path) -> None:
     records = tuple(storage_record(index) for index in range(1, 6))
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     uninterrupted = run_records(records, engine=engine)
     prefix = run_records(records, engine=engine, stop_after=3)
     checkpoint = engine.checkpoint(prefix)
     with SqliteStorage(tmp_path / "replay.sqlite3") as storage:
-        checkpoint_store = ReplayCheckpointStore(storage)
+        checkpoint_store = ReplayCheckpointStore(
+            storage,
+            TEST_CHECKPOINT_AUTHENTICATOR,
+        )
         checkpoint_store.save(checkpoint)
         restored = checkpoint_store.load(
             checkpoint.checkpoint_id,
@@ -619,7 +631,7 @@ def test_checkpoint_resume_does_not_reprocess_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     records = tuple(storage_record(index) for index in range(1, 7))
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     prefix = run_records(records, engine=engine, stop_after=4)
     checkpoint = engine.checkpoint(prefix)
     calls = 0
@@ -640,7 +652,7 @@ def test_checkpoint_resume_does_not_reprocess_prefix(
 @P1_REPLAY_03
 def test_checkpoint_rejects_mismatched_seed() -> None:
     records = tuple(storage_record(index) for index in range(1, 4))
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     prefix = run_records(records, engine=engine, seed=7, stop_after=2)
     checkpoint = engine.checkpoint(prefix)
 
@@ -651,6 +663,386 @@ def test_checkpoint_rejects_mismatched_seed() -> None:
             seed=8,
             checkpoint=checkpoint,
         )
+
+
+def rehash_checkpoint_after_state_tamper(
+    checkpoint,
+    mutate_state,
+    *,
+    authenticate: bool = False,
+):
+    payload = checkpoint.model_dump(mode="json")
+    state_payload = payload["state"]
+    mutate_state(state_payload)
+    state_bytes = canonical_payload_bytes(state_payload)
+    payload["state_sha256"] = hashlib.sha256(state_bytes).hexdigest()
+    identity = hashlib.sha256(
+        canonical_payload_bytes(
+            {
+                "checkpoint_epoch": payload["checkpoint_epoch"],
+                "replay_id": payload["replay_id"],
+                "run_input_sha256": payload["run_input_sha256"],
+                "segment_manifest_sha256": payload["segment_manifest_sha256"],
+                "seed": payload["seed"],
+                "state_sha256": payload["state_sha256"],
+            }
+        )
+    ).hexdigest()
+    payload["checkpoint_id"] = f"checkpoint:{identity}"
+    authentication = payload.pop("checkpoint_authentication_sha256")
+    payload.pop("checkpoint_sha256")
+    payload["checkpoint_sha256"] = hashlib.sha256(
+        canonical_payload_bytes(payload)
+    ).hexdigest()
+    if authenticate:
+        payload["checkpoint_authentication_sha256"] = (
+            TEST_CHECKPOINT_AUTHENTICATOR.authenticate(canonical_payload_bytes(payload))
+        )
+    else:
+        payload["checkpoint_authentication_sha256"] = authentication
+    return checkpoint.__class__.model_validate(payload)
+
+
+@P1_REPLAY_03
+@pytest.mark.parametrize("quality", ["red", "unknown"])
+def test_checkpoint_rejects_rehashed_suppressed_gate_tamper(
+    quality: str,
+) -> None:
+    records = tuple(storage_record(index, quality=quality) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    prefix = run_records(records, engine=engine, stop_after=2)
+    checkpoint = engine.checkpoint(prefix)
+
+    def tamper(state):
+        disposition = state["dispositions"][-1]
+        disposition["analysis_permitted"] = True
+        disposition["sentinel_evaluation"]["gate"]["analysis_permitted"] = True
+        disposition["sentinel_evaluation"]["gate"]["new_advice_suppressed"] = False
+        disposition["sentinel_evaluation"]["gate"]["certainty_multiplier"] = "1"
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(
+        ReplayCheckpointError,
+        match="checkpoint|RED|UNKNOWN|permit",
+    ):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_missing_dependency_health_even_when_signed() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["latest_dependency_health"].pop("dependency:feed")
+        state["latest_dependency_requirements"].pop("dependency:feed")
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="checkpoint|dependency"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_accepted_to_ignored_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        disposition = state["dispositions"][-1]
+        disposition["classifications"] = ["late-arrival"]
+        disposition["event"] = None
+        disposition["snapshot"] = None
+        disposition["sentinel_evaluation"] = None
+        disposition["sentinel_configuration"] = None
+        disposition["sentinel_requirements"] = []
+        disposition["analysis_permitted"] = False
+        disposition["certainty_multiplier"] = "0"
+        disposition["reason_codes"] = ["replay-late-arrival"]
+        disposition["evidence_refs"] = ["record-sha256:forged"]
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="classification|derived"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_ignored_to_accepted_tamper() -> None:
+    first = storage_record(1)
+    records = (first, first, storage_record(2))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        accepted = state["dispositions"][0]
+        ignored = state["dispositions"][1]
+        ignored.update(
+            {
+                "classifications": list(accepted["classifications"]),
+                "event": accepted["event"],
+                "snapshot": accepted["snapshot"],
+                "sentinel_evaluation": accepted["sentinel_evaluation"],
+                "sentinel_configuration": accepted["sentinel_configuration"],
+                "sentinel_requirements": accepted["sentinel_requirements"],
+                "analysis_permitted": accepted["analysis_permitted"],
+                "certainty_multiplier": accepted["certainty_multiplier"],
+                "reason_codes": accepted["reason_codes"],
+                "evidence_refs": accepted["evidence_refs"],
+            }
+        )
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="classification|ignored"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_mixed_classification_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["dispositions"][-1]["classifications"] = [
+            "accepted",
+            "late-arrival",
+        ]
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="classification|derived"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_snapshot_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["dispositions"][-1]["snapshot"]["uncertainty"] = "0.99"
+        state["dispositions"][-1]["snapshot"]["actionability"] = (
+            "suggestion-owner-manual"
+        )
+        state["last_snapshot"] = state["dispositions"][-1]["snapshot"]
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="snapshot|derived"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_accepted_evidence_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["dispositions"][-1]["reason_codes"] = ["forged-reason"]
+        state["dispositions"][-1]["evidence_refs"] = ["forged-evidence"]
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="classification|derived"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_authenticated_continuity_token_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        for health in state["latest_dependency_health"].values():
+            health["continuity_token"] = "0" * 64
+        for health in state["dispositions"][-1]["sentinel_evaluation"][
+            "dependency_health"
+        ]:
+            health["continuity_token"] = "0" * 64
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="continuity|checkpoint"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_self_consistent_contradictory_health_watermark() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def mutate_health(payload, requirement_payload):
+        health = DependencyHealth.model_validate(payload)
+        health = health.model_copy(update={"source_watermarks": {"provider": 999}})
+        requirement = DependencyRequirement.model_validate(requirement_payload)
+        with pytest.raises(ValueError, match="watermark"):
+            sentinel_service.validate_dependency_continuity(
+                health,
+                requirement,
+            )
+        health = health.model_copy(
+            update={
+                "continuity_token": sentinel_service._dependency_continuity_token(
+                    health,
+                    requirement,
+                )
+            }
+        )
+        payload.clear()
+        payload.update(health.model_dump(mode="json"))
+
+    def tamper(state):
+        requirement = state["latest_dependency_requirements"]["dependency:feed"]
+        mutate_health(
+            state["latest_dependency_health"]["dependency:feed"],
+            requirement,
+        )
+        last_evaluation = state["dispositions"][-1]["sentinel_evaluation"]
+        for health in last_evaluation["dependency_health"]:
+            if health["dependency_id"] == "dependency:feed":
+                mutate_health(health, requirement)
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="watermark|continuity"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_rehashed_foreign_event_tamper() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["active_event_by_record"]["event:foreign"] = "event:foreign"
+        state["active_event_ids"] = list(
+            sorted([*state["active_event_ids"], "event:foreign"])
+        )
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="checkpoint|manifest|active"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_rehashed_watermark_past_cutoff() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["source_watermarks"]["synthetic-provider"] = state["as_of_utc"] + 1
+
+    forged = rehash_checkpoint_after_state_tamper(
+        checkpoint,
+        tamper,
+        authenticate=True,
+    )
+    with pytest.raises(ReplayCheckpointError, match="checkpoint|watermark"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_altered_authenticated_bytes() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+
+    def tamper(state):
+        state["source_watermarks"]["synthetic-provider"] += 1
+
+    forged = rehash_checkpoint_after_state_tamper(checkpoint, tamper)
+    with pytest.raises(ReplayCheckpointError, match="authentication|another run"):
+        run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_checkpoint_rejects_wrong_authentication_key() -> None:
+    records = tuple(storage_record(index) for index in range(1, 4))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
+    wrong_engine = ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+        checkpoint_authenticator=ReplayCheckpointAuthenticator(
+            hashlib.sha256(b"ceres-different-local-key").digest()
+        ),
+    )
+
+    with pytest.raises(ReplayCheckpointError, match="authentication"):
+        run_records(records, engine=wrong_engine, checkpoint=checkpoint)
+
+
+@P1_REPLAY_03
+def test_checkpoint_store_rejects_wrong_authentication_key(
+    tmp_path: Path,
+) -> None:
+    records = tuple(storage_record(index) for index in range(1, 3))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(run_records(records, engine=engine))
+    wrong_authenticator = ReplayCheckpointAuthenticator(
+        hashlib.sha256(b"ceres-wrong-ledger-authenticator").digest()
+    )
+    with SqliteStorage(tmp_path / "checkpoint-auth.sqlite3") as storage:
+        store = ReplayCheckpointStore(
+            storage,
+            TEST_CHECKPOINT_AUTHENTICATOR,
+        )
+        store.save(checkpoint)
+        wrong_store = ReplayCheckpointStore(storage, wrong_authenticator)
+        with pytest.raises(ReplayCheckpointError, match="authentication"):
+            wrong_store.load(
+                checkpoint.checkpoint_id,
+                replay_id=checkpoint.replay_id,
+                code_version=checkpoint.code_version,
+                checkpoint_epoch=checkpoint.checkpoint_epoch,
+                source=checkpoint.source,
+                record_type=checkpoint.record_type,
+                as_of_utc=checkpoint.as_of_utc,
+                run_input_sha256=checkpoint.run_input_sha256,
+                segment_manifest_sha256=checkpoint.segment_manifest_sha256,
+            )
 
 
 @P1_REPLAY_03
@@ -682,13 +1074,16 @@ def test_checkpoint_fails_closed_for_corruption_staleness_and_wrong_epoch(
     tmp_path: Path,
 ) -> None:
     records = tuple(storage_record(index) for index in range(1, 4))
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     checkpoint = engine.checkpoint(run_records(records, engine=engine, stop_after=2))
     corrupt = checkpoint.model_copy(update={"state_sha256": "0" * 64})
     with pytest.raises(ValidationError):
         corrupt.__class__.model_validate(corrupt.model_dump())
     with SqliteStorage(tmp_path / "replay.sqlite3") as storage:
-        store = ReplayCheckpointStore(storage)
+        store = ReplayCheckpointStore(
+            storage,
+            TEST_CHECKPOINT_AUTHENTICATOR,
+        )
         store.save(checkpoint)
         store.save(checkpoint)
         swapped = LedgerRecord(
@@ -778,7 +1173,7 @@ def test_storage_replay_matches_synthetic_sequential_live_processing(
     contract = timestamp_contract()
     with ParquetSegmentStorage(tmp_path / "storage") as storage:
         storage.write_segment(records, entitlement, event_time + 100)
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     reader = DuckDBHistoryReader(storage.layout)
     result = engine.run_storage(
         reader,
@@ -855,7 +1250,7 @@ def test_manifest_provenance_change_invalidates_checkpoint(tmp_path: Path) -> No
         storage.write_segment(records, entitlement, event_time + 100)
     with ParquetSegmentStorage(tmp_path / "second") as storage:
         storage.write_segment(records, entitlement, event_time + 101)
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     first_reader = DuckDBHistoryReader(StorageLayout(tmp_path / "first"))
     second_reader = DuckDBHistoryReader(StorageLayout(tmp_path / "second"))
     common = {
@@ -892,7 +1287,7 @@ def test_storage_segment_write_order_does_not_change_replay_bytes(
     with ParquetSegmentStorage(tmp_path / "reverse") as storage:
         for record in reversed(records):
             storage.write_segment((record,), entitlement, BASE + 1000)
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     common = {
         "layer": "silver",
         "source": "synthetic-provider",
@@ -933,7 +1328,7 @@ def test_storage_future_rows_are_excluded_from_manifest_and_checkpoints(
         storage.write_segment((known,), entitlement, write_time)
     with ParquetSegmentStorage(tmp_path / "mixed") as storage:
         storage.write_segment((known, future), entitlement, write_time)
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     common = {
         "layer": "silver",
         "source": "synthetic-provider",
@@ -964,7 +1359,7 @@ def test_storage_future_rows_are_excluded_from_manifest_and_checkpoints(
 def test_manifest_backed_replay_rejects_raw_storage_layers(
     tmp_path: Path,
 ) -> None:
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     reader = DuckDBHistoryReader(StorageLayout(tmp_path))
     with pytest.raises(ReplayCheckpointError, match="normalized Silver"):
         engine.run_storage(
@@ -1115,7 +1510,7 @@ def test_future_rows_are_byte_excluded_from_results_and_checkpoints() -> None:
     known = tuple(storage_record(index) for index in range(1, 4))
     future = storage_record(4, available_time_utc=BASE + 5000)
     as_of = BASE + 100
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     admitted = run_records(known, engine=engine, as_of_utc=as_of)
     with_future = run_records((*known, future), engine=engine, as_of_utc=as_of)
     raw_future = {
@@ -1302,10 +1697,9 @@ def test_replay_contracts_are_strict_and_have_schema_definitions() -> None:
         "ReplayCheckpoint",
         "ReplayResult",
     } <= set(schema["$defs"])
-    checkpoint = ReplayEngine(
-        code_version=CODE_VERSION,
-        registry=load_registry(),
-    ).checkpoint(run_records((storage_record(1),), stop_after=1))
+    checkpoint = checkpoint_test_engine().checkpoint(
+        run_records((storage_record(1),), stop_after=1)
+    )
     invalid = checkpoint.model_dump()
     invalid["unexpected"] = True
     with pytest.raises(ValidationError):
@@ -1351,7 +1745,7 @@ def test_property_shuffled_replay_resumes_at_random_checkpoints(
     order = data.draw(st.permutations(tuple(range(count))))
     shuffled = tuple(records[index] for index in order)
     split = min(checkpoint_index, count - 1)
-    engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+    engine = checkpoint_test_engine()
     uninterrupted = run_records(shuffled, engine=engine)
     prefix = run_records(shuffled, engine=engine, stop_after=split)
     resumed = run_records(
@@ -1452,7 +1846,7 @@ class ReplayStateMachine(RuleBasedStateMachine):
     @rule(data=st.data())
     def resume_from_random_prefix(self, data) -> None:
         split = data.draw(st.integers(min_value=1, max_value=len(self.records)))
-        engine = ReplayEngine(code_version=CODE_VERSION, registry=load_registry())
+        engine = checkpoint_test_engine()
         uninterrupted = run_records(tuple(self.records), engine=engine)
         prefix = run_records(
             tuple(self.records),

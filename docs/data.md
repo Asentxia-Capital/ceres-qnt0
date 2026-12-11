@@ -188,11 +188,22 @@ continuity, while recovery from RED/UNKNOWN still requires all four proofs.
 envelope SHA-256 hashes bind checkpoint epoch, code version, source, record
 type, availability cutoff, full input, selected manifest and revision-index
 identity, replay state, gap threshold, and newest per-dependency Sentinel
-health. Ledger record ID, correlation ID, creation time, and exact checkpoint
-payload must match the embedded envelope. Resume verifies the canonical
-stored prefix without re-running Sentinel for pre-checkpoint events, then
-continues from the mutable accumulator. The replay materializes strict state
-once per run after log-linear ordering.
+health. Checkpoint operations additionally require a caller-supplied local
+`ReplayCheckpointAuthenticator`; its HMAC-SHA-256 authenticates the complete
+canonical checkpoint envelope. No key belongs in the repository, schema,
+checkpoint, or deterministic output. WP-8 synthetic tests use an explicitly
+non-secret test vector, while a restart-capable runtime must inject owner-local
+key material outside this package. Without that key, checkpoint creation and
+resume fail closed.
+
+**PROPOSAL** — Ledger record ID, correlation ID, creation time, authenticated
+payload, and exact checkpoint envelope must match. Resume performs a linear
+structural re-derivation of safety-critical prefix state: authoritative input
+membership and ordering, all source watermarks and cutoff, accepted/ignored
+events, active IDs, revisions, Sentinel gate suppression, snapshots, newest
+dependency health, and requirement continuity. It does not re-run Sentinel for
+pre-checkpoint events, and continues from the mutable accumulator. The replay
+materializes strict state once per run after log-linear ordering.
 Repeated-run, synthetic sequential/storage-replay, and resume parity compare
 canonical UTF-8 JSON bytes.
 

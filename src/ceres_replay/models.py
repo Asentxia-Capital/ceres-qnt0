@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -24,7 +25,12 @@ from ceres_contracts.storage_contracts import (
     Sha256Checksum,
     StorageRecord,
 )
-from ceres_sentinel import DependencyHealth, SentinelEvaluation
+from ceres_sentinel import (
+    DependencyHealth,
+    DependencyRequirement,
+    SentinelConfiguration,
+    SentinelEvaluation,
+)
 
 
 def canonical_payload_bytes(payload: object) -> bytes:
@@ -63,6 +69,8 @@ class ReplayEventDisposition(CeresBaseModel):
     source_watermark: NonNegativeInteger
     snapshot: MarketSnapshot | None = None
     sentinel_evaluation: SentinelEvaluation | None = None
+    sentinel_configuration: SentinelConfiguration | None = None
+    sentinel_requirements: tuple[DependencyRequirement, ...] = ()
     analysis_permitted: bool = Field(strict=True)
     certainty_multiplier: ExactDecimal
     reason_codes: tuple[str, ...] = ()
@@ -114,6 +122,7 @@ class ReplayState(CeresBaseModel):
     active_event_ids: tuple[VersionedIdentifier, ...]
     dispositions: tuple[ReplayEventDisposition, ...]
     latest_dependency_health: dict[str, DependencyHealth]
+    latest_dependency_requirements: dict[str, DependencyRequirement]
     last_snapshot: MarketSnapshot | None = None
     last_sentinel_evaluation: SentinelEvaluation | None = None
 
@@ -137,6 +146,15 @@ class ReplayState(CeresBaseModel):
                 raise ValueError(
                     "latest dependency health key does not match its dependency ID"
                 )
+        for dependency_id, requirement in self.latest_dependency_requirements.items():
+            if requirement.dependency_id != dependency_id:
+                raise ValueError(
+                    "latest dependency requirement key does not match its dependency ID"
+                )
+        if set(self.latest_dependency_requirements) - set(
+            self.latest_dependency_health
+        ):
+            raise ValueError("latest dependency requirements require matching health")
         return self
 
 
@@ -153,6 +171,7 @@ class ReplayCheckpoint(CeresBaseModel):
     segment_manifest_sha256: Sha256Checksum
     state_sha256: Sha256Checksum
     checkpoint_sha256: Sha256Checksum
+    checkpoint_authentication_sha256: Sha256Checksum
     state: ReplayState
 
     @model_validator(mode="after")
@@ -188,7 +207,13 @@ class ReplayCheckpoint(CeresBaseModel):
         ).hexdigest()
         if self.checkpoint_id != f"checkpoint:{expected_identity}":
             raise ValueError("checkpoint ID does not match bound replay identity")
-        payload = self.model_dump(mode="json", exclude={"checkpoint_sha256"})
+        payload = self.model_dump(
+            mode="json",
+            exclude={
+                "checkpoint_sha256",
+                "checkpoint_authentication_sha256",
+            },
+        )
         if hashlib.sha256(canonical_payload_bytes(payload)).hexdigest() != (
             self.checkpoint_sha256
         ):
@@ -234,6 +259,7 @@ def build_checkpoint(
     as_of_utc: int,
     segment_manifest_sha256: str,
     state: ReplayState,
+    authenticate: Callable[[bytes], str],
 ) -> ReplayCheckpoint:
     """Construct an internally bound checkpoint after hashing state and envelope."""
     state_bytes = canonical_payload_bytes(state.model_dump(mode="json"))
@@ -268,6 +294,9 @@ def build_checkpoint(
     payload["checkpoint_sha256"] = hashlib.sha256(
         canonical_payload_bytes(payload)
     ).hexdigest()
+    payload["checkpoint_authentication_sha256"] = authenticate(
+        canonical_payload_bytes(payload)
+    )
     return ReplayCheckpoint.model_validate(payload)
 
 

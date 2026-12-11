@@ -480,15 +480,19 @@ reconciliation, and watermark proofs are supplied.
 
 **PROPOSAL** — WP-8 checkpoints contain the full strict replay state plus
 run-input, exact selected manifest/revision-index, state, and envelope SHA-256
-evidence. Resume validates the
-checkpoint envelope with Pydantic, compares its persisted prefix to the
-canonical admitted input, and continues without re-evaluating Sentinel for
-pre-checkpoint events. Mutable replay accumulation plus one final strict model
-materialization keeps the state-update path linear after canonical log-linear
-sorting. Wrong epoch, seed, source, code version, run input, manifest, gap limit,
-stale checkpoint, corruption, or prefix mismatch fails closed. Canonical JSON
-bytes, rather than Python object equality, are the live/replay and repeated-run
-parity evidence.
+evidence. Resume validates the checkpoint envelope with Pydantic, verifies its
+caller-injected HMAC-SHA-256, and linearly re-derives gate suppression,
+snapshots, source watermarks, active events, dependency health, requirements,
+and replay counters from the canonical admitted prefix. It then continues
+without re-evaluating Sentinel for pre-checkpoint events. Mutable replay
+accumulation plus one final strict model materialization keeps the state-update
+path linear after canonical log-linear sorting. No checkpoint key is stored in
+code, schema, or durable output; synthetic tests use a non-secret test vector
+and a real local runtime must inject owner-local key material. Missing or wrong
+key, wrong epoch, seed, source, code version, run input, manifest, gap limit,
+stale checkpoint, corruption, prefix mismatch, or derived safety-invariant
+mismatch fails closed. Canonical JSON bytes, rather than Python object
+equality, are the live/replay and repeated-run parity evidence.
 
 ### 4.8 Instrument registry and trading calendar
 
