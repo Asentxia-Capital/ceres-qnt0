@@ -815,9 +815,14 @@ def test_restore_rechecks_destination_after_writer_lock(
     real_open = storage_sqlite.os.open
     injected = False
 
-    def racing_open(path: Path | str, flags: int, *args: object) -> int:
+    def racing_open(
+        path: Path | str,
+        flags: int,
+        *args: object,
+        **kwargs: object,
+    ) -> int:
         nonlocal injected
-        descriptor = real_open(path, flags, *args)
+        descriptor = real_open(path, flags, *args, **kwargs)
         if not injected and Path(path).name == f"{destination.name}.writer.lock":
             destination.write_bytes(b"racing destination")
             injected = True
