@@ -1,0 +1,189 @@
+{
+  "registry_version": "1",
+  "evidence_note": "effective_from_local is the evidence start for this revision of the cited specifications. It is not a confirmed product-launch date.",
+  "series_id": "spxw",
+  "revision_id": "spxw:2024-03-19",
+  "instrument_id": "spxw:2024-03-19",
+  "canonical_symbol": "SPXW",
+  "source_symbol": "SPXW",
+  "product_type": "option",
+  "role": "primary",
+  "currency": {
+    "status": "verified",
+    "fact_id": "spxw.currency",
+    "value": "USD",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Multiplier 100. One point equals $100."
+      }
+    ]
+  },
+  "multiplier": {
+    "status": "verified",
+    "fact_id": "spxw.multiplier",
+    "value": "100",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Multiplier 100. One point equals $100."
+      }
+    ]
+  },
+  "tick_schedule": {
+    "status": "verified",
+    "fact_id": "spxw.tick",
+    "tiers": [
+      {
+        "relation": "lt",
+        "bound": "3",
+        "tick": "0.05"
+      },
+      {
+        "relation": "gte",
+        "bound": "3",
+        "tick": "0.10"
+      }
+    ],
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Minimum tick for options trading below 3.00 is 0.05 ($5.00) and for all other series, 0.10 ($10.00)."
+      }
+    ]
+  },
+  "settlement_style": {
+    "status": "verified",
+    "fact_id": "spxw.settlement-style",
+    "value": "cash",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      },
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Exercise will result in delivery of cash on the business day following expiration."
+      }
+    ]
+  },
+  "settlement": {
+    "status": "verified",
+    "fact_id": "spxw.settlement",
+    "timing": "pm",
+    "value_reference": "closing-price",
+    "cash_delivery": "business-day-following-expiration",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "AM or PM Settlement: SPX AM; SPXO AM, at the SPX opening settlement price; SPXW PM; XSP PM. Settlement Type: Cash."
+      },
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Trading in SPXW options will ordinarily cease on the day of expiration, 4:00 pm ET, and at 1:00 pm ET for any half day holiday."
+      }
+    ]
+  },
+  "expiration": {
+    "status": "verified",
+    "fact_id": "spxw.expiration",
+    "listing_type": "weekday-set",
+    "weekdays": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "holiday_adjustment": "preceding-business-day",
+    "monday_holiday_adjustment": "following-business-day",
+    "holiday_adjustment_status": "verified",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "SPXW settlement dates: Mon., Tue., Wed., Th., Fri., 3rd Fri. and Last Trading Day of Month."
+      },
+      {
+        "url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+        "accessed": "2026-12-11",
+        "quote": "In the case of a holiday on the settlement date, the settlement date is moved back one business day (e.g. from Friday to Thursday), with the exception of Monday Weeklys, where the settlement date will move forward one business day (i.e. Monday to Tuesday)."
+      }
+    ]
+  },
+  "last_trading": {
+    "status": "verified",
+    "fact_id": "spxw.last-trading",
+    "day": "expiration-date",
+    "local_time": "16:00",
+    "timezone": "America/New_York",
+    "half_day": {
+      "status": "todo-verify",
+      "fact_id": "spxw.last-trading.half-day",
+      "note": "The SPX specifications page says trading in SPXW ceases at 1:00 pm ET on a half-day holiday. The 24/5 FAQ says expiring PM-settled options cease at 4:00 p.m. ET on expiration day and does not state a half-day cutoff. The half-day last-trade clock is not applied.",
+      "citations": [
+        {
+          "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+          "accessed": "2026-12-11",
+          "quote": "Trading in SPXW options will ordinarily cease on the day of expiration, 4:00 pm ET, and at 1:00 pm ET for any half day holiday."
+        },
+        {
+          "url": "https://www.cboe.com/document/tech-spec/content/technical-specifications/cboe-options-exchange-245-faq/",
+          "accessed": "2026-12-11",
+          "quote": "Trading for expiring PM settled options ceases at 4:00 p.m. ET on their expiration day."
+        }
+      ]
+    },
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "Trading in SPXW options will ordinarily cease on the day of expiration, 4:00 pm ET, and at 1:00 pm ET for any half day holiday."
+      }
+    ]
+  },
+  "exercise_style": {
+    "status": "verified",
+    "fact_id": "spxw.exercise",
+    "value": "european",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+        "accessed": "2026-12-11",
+        "quote": "European - SPX options generally may be exercised only on the expiration date."
+      }
+    ]
+  },
+  "session_calendar_series": "cboe-us-options",
+  "effective_from_local": {
+    "date": "2024-03-19",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+  "citations": [
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+      "accessed": "2026-12-11",
+      "quote": "Multiplier 100. One point equals $100."
+    },
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+      "accessed": "2026-12-11",
+      "quote": "Minimum tick for options trading below 3.00 is 0.05 ($5.00) and for all other series, 0.10 ($10.00)."
+    },
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+      "accessed": "2026-12-11",
+      "quote": "The exercise-settlement value, SET, is calculated using the opening sales price in the primary market of each component security on the expiration date."
+    }
+  ]
+}
