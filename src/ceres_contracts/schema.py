@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic.json_schema import models_json_schema
 
+from ceres_quant.models import QUANT_MODELS
 from ceres_replay.models import REPLAY_MODELS
 from ceres_sentinel.models import SENTINEL_MODELS
 
@@ -33,13 +34,15 @@ def render_schema() -> str:
                 + STORAGE_MODELS
                 + SENTINEL_MODELS
                 + REPLAY_MODELS
+                + QUANT_MODELS
             )
         ],
         ref_template="#/$defs/{model}",
     )
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["title"] = (
-        "CERES contracts, governance, adapter, storage, Sentinel, and replay records"
+        "CERES contracts, governance, adapter, storage, Sentinel, replay, "
+        "and quant records"
     )
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"
 

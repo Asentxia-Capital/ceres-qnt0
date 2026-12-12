@@ -27,10 +27,11 @@ P1_AUTH_03 = pytest.mark.__getattr__("P1-AUTH-03")
 P1_SQLITE = pytest.mark.__getattr__("P1-SQLITE")
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
-PHASE_1_SOURCE_DIRS = tuple(
+SCANNED_SOURCE_DIRS = tuple(
     SOURCE_ROOT / package
     for package in (
         "ceres_contracts",
+        "ceres_quant",
         "ceres_registry",
         "ceres_replay",
         "ceres_sentinel",
@@ -75,6 +76,7 @@ FORBIDDEN_NETWORK_MODULES = (
 FORBIDDEN_DIRECTORY_NAMES = ("adapter", "adapters", "broker", "simulator")
 SOURCE_TOKEN_ALLOWLIST = {
     "ceres_registry/models.py": ("    exercise_style: TextFact | None = None",),
+    "ceres_quant/models.py": ("    exercise_style: OptionStyle",),
 }
 
 
@@ -166,7 +168,7 @@ def test_explicit_read_only_and_system_lists_are_configured() -> None:
 
 @P1_AUTH_01
 def test_negative_capability_scan() -> None:
-    for source_dir in PHASE_1_SOURCE_DIRS:
+    for source_dir in SCANNED_SOURCE_DIRS:
         scan_source_tree(source_dir)
 
 
@@ -338,7 +340,7 @@ def test_negative_capability_scan_probes_fail(
 
 @P1_AUTH_03
 def test_no_broker_adapter_or_simulator_modules() -> None:
-    for source_dir in PHASE_1_SOURCE_DIRS:
+    for source_dir in SCANNED_SOURCE_DIRS:
         scan_source_tree(source_dir)
 
 
