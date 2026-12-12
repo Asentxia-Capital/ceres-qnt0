@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from decimal import MAX_EMAX, MIN_EMIN, Decimal, InvalidOperation, localcontext
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -13,6 +14,7 @@ from pydantic import (
     PlainSerializer,
     PlainValidator,
     WithJsonSchema,
+    field_serializer,
     model_validator,
 )
 
@@ -415,7 +417,16 @@ class ReplayManifest(CeresBaseModel):
             raise ValueError("start_time_utc must precede end_time_utc")
         if self.created_time_utc < self.end_time_utc:
             raise ValueError("created_time_utc must follow replay end")
+        object.__setattr__(
+            self,
+            "source_watermarks",
+            MappingProxyType(dict(self.source_watermarks)),
+        )
         return self
+
+    @field_serializer("source_watermarks")
+    def serialize_source_watermarks(self, value: MappingProxyType) -> dict[str, int]:
+        return dict(value)
 
 
 class MarketEvent(CeresBaseModel):
@@ -492,7 +503,16 @@ class MarketSnapshot(CeresBaseModel):
             and self.actionability == "suggestion-owner-manual"
         ):
             raise ValueError("red or unknown quality cannot permit a suggestion")
+        object.__setattr__(
+            self,
+            "source_watermarks",
+            MappingProxyType(dict(self.source_watermarks)),
+        )
         return self
+
+    @field_serializer("source_watermarks")
+    def serialize_source_watermarks(self, value: MappingProxyType) -> dict[str, int]:
+        return dict(value)
 
 
 class FeatureSet(CeresBaseModel):

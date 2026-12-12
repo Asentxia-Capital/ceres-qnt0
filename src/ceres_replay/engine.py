@@ -899,9 +899,7 @@ class ReplayEngine:
                 raise ReplayCheckpointError(
                     "checkpoint snapshot is not deterministically replay-derived"
                 )
-            derived.source_watermarks[record.source] = expected_watermark
-            derived.last_sequence_by_source[record.source] = record.sequence_number
-            derived.last_event_time_by_source[record.source] = record.event_time_utc
+            self._advance_source_cursor(derived, record, expected_watermark)
             derived.record_revisions[record.record_id] = record.revision
             if fingerprint not in derived.seen_record_sha256_set:
                 derived.seen_record_sha256.append(fingerprint)
@@ -1193,9 +1191,7 @@ class ReplayEngine:
             reason_codes=(),
             evidence_refs=(),
         )
-        accumulator.source_watermarks[record.source] = source_watermark
-        accumulator.last_sequence_by_source[record.source] = record.sequence_number
-        accumulator.last_event_time_by_source[record.source] = record.event_time_utc
+        self._advance_source_cursor(accumulator, record, source_watermark)
         accumulator.record_revisions[record.record_id] = record.revision
         accumulator.seen_record_sha256.append(fingerprint)
         accumulator.seen_record_sha256_set.add(fingerprint)
@@ -1278,10 +1274,19 @@ class ReplayEngine:
             elif fingerprint not in accumulator.seen_record_sha256_set:
                 classifications.append("invalid")
         classifications = list(dict.fromkeys(classifications))
-        ignored = bool(
-            set(classifications)
-            & {"duplicate", "out-of-order", "late-arrival", "invalid"}
+        # A higher revision that keeps the accepted event time is applied at
+        # its available_time boundary. Conflicting or non-correction late
+        # records stay ignored.
+        valid_late_correction = (
+            "correction" in classifications
+            and fingerprint not in accumulator.seen_record_sha256_set
+            and "invalid" not in classifications
+            and ReplayEngine._preserves_accepted_event_time(accumulator, record)
         )
+        ignore_labels = {"duplicate", "invalid"}
+        if not valid_late_correction:
+            ignore_labels.update(("out-of-order", "late-arrival"))
+        ignored = bool(set(classifications) & ignore_labels)
         return (
             classifications,
             gap_start,
@@ -1290,6 +1295,39 @@ class ReplayEngine:
             source_watermark,
             ignored,
         )
+
+    @staticmethod
+    def _preserves_accepted_event_time(
+        accumulator: _ReplayAccumulator,
+        record: StorageRecord,
+    ) -> bool:
+        prior_revision = accumulator.record_revisions.get(record.record_id)
+        if prior_revision is None or record.revision <= prior_revision:
+            return False
+        for disposition in reversed(accumulator.dispositions):
+            stored = disposition.storage_record
+            if (
+                stored.record_id == record.record_id
+                and stored.revision == prior_revision
+                and disposition.event is not None
+                and "accepted" in disposition.classifications
+            ):
+                return disposition.event.event_time_utc == record.event_time_utc
+        return False
+
+    @staticmethod
+    def _advance_source_cursor(
+        accumulator: _ReplayAccumulator,
+        record: StorageRecord,
+        source_watermark: int,
+    ) -> None:
+        accumulator.source_watermarks[record.source] = source_watermark
+        current_sequence = accumulator.last_sequence_by_source.get(record.source)
+        if current_sequence is None or record.sequence_number >= current_sequence:
+            accumulator.last_sequence_by_source[record.source] = record.sequence_number
+        current_event_time = accumulator.last_event_time_by_source.get(record.source)
+        if current_event_time is None or record.event_time_utc >= current_event_time:
+            accumulator.last_event_time_by_source[record.source] = record.event_time_utc
 
     @staticmethod
     def _append_disposition(

@@ -380,7 +380,14 @@ def _dependency_fingerprint_input(
     ),
 ) -> str:
     if isinstance(dependency, EntitlementDependencySignal):
-        return dependency.registry.model_dump_json()
+        matches = [
+            record
+            for record in dependency.registry.records
+            if record.source == dependency.source
+        ]
+        if len(matches) == 1:
+            return matches[0].model_dump_json()
+        return dependency.model_dump_json()
     return dependency.model_dump_json()
 
 

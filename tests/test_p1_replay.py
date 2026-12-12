@@ -477,6 +477,71 @@ def test_sequence_data_gap_and_correction_are_explicit() -> None:
 
 
 @P1_REPLAY_01
+def test_valid_late_correction_applies_at_available_time_boundary() -> None:
+    original = storage_record(1, sequence=1, record_id="event:corrected")
+    later = storage_record(2, sequence=2)
+    correction = storage_record(
+        3,
+        sequence=3,
+        revision=1,
+        record_id="event:corrected",
+        event_time_utc=original.event_time_utc,
+        available_time_utc=later.available_time_utc + 20,
+    )
+    probe = storage_record(
+        4,
+        sequence=4,
+        event_time_utc=original.event_time_utc + 5,
+        available_time_utc=correction.available_time_utc + 10,
+    )
+    result = run_records((original, later, correction, probe))
+    corrected = next(
+        item
+        for item in result.state.dispositions
+        if item.storage_record.revision == 1
+        and item.storage_record.record_id == "event:corrected"
+    )
+    probed = result.state.dispositions[-1]
+
+    assert "accepted" in corrected.classifications
+    assert "correction" in corrected.classifications
+    assert "late-arrival" in corrected.classifications
+    assert corrected.snapshot is not None
+    assert corrected.event is not None
+    assert corrected.event.event_time_utc == original.event_time_utc
+    assert "late-arrival" in probed.classifications
+    assert "accepted" not in probed.classifications
+    assert probed.snapshot is None
+    assert result.state.source_watermarks == {
+        "synthetic-provider": correction.available_time_utc
+    }
+
+    conflicting = storage_record(
+        5,
+        sequence=5,
+        revision=1,
+        record_id="event:corrected",
+        event_time_utc=original.event_time_utc - 1,
+        available_time_utc=later.available_time_utc + 20,
+    )
+    conflicted = run_records((original, later, conflicting)).state.dispositions[-1]
+    assert "late-arrival" in conflicted.classifications
+    assert "accepted" not in conflicted.classifications
+    assert conflicted.snapshot is None
+
+    non_correction = storage_record(
+        6,
+        sequence=6,
+        event_time_utc=original.event_time_utc,
+        available_time_utc=later.available_time_utc + 20,
+    )
+    ignored = run_records((original, later, non_correction)).state.dispositions[-1]
+    assert "late-arrival" in ignored.classifications
+    assert "correction" not in ignored.classifications
+    assert ignored.snapshot is None
+
+
+@P1_REPLAY_01
 @pytest.mark.parametrize("stale_revision", [1, 2])
 def test_equal_or_lower_revision_never_advances_replay_state(
     stale_revision: int,
@@ -942,6 +1007,66 @@ def test_checkpoint_rejects_self_consistent_contradictory_health_watermark() -> 
     )
     with pytest.raises(ReplayCheckpointError, match="watermark|continuity"):
         run_records(records, engine=engine, checkpoint=forged)
+
+
+@P1_REPLAY_03
+def test_unhealthy_checkpoint_resumes_without_watermark_equality() -> None:
+    def missing_signal_factory(
+        context: ReplayEvaluationContext,
+    ) -> SentinelEvaluationRequest:
+        requirement = DependencyRequirement(
+            schema_version="1.0.0",
+            dependency_id="dependency:missing-feed",
+            kind="provider-feed",
+            source=context.event.source,
+            canonical_symbol=context.event.canonical_symbol,
+            expected_source_symbols=(context.event.source_symbol,),
+            expected_watermark_source="provider",
+            expected_watermark=1,
+            evidence_refs=("fixture:missing-feed",),
+        )
+        return SentinelEvaluationRequest(
+            schema_version="1.0.0",
+            evaluation_id=f"evaluation:{context.order_index}",
+            correlation_id=context.event.correlation_id,
+            code_version=context.code_version,
+            evaluation_time_utc=context.event.available_time_utc,
+            configuration=SentinelConfiguration(
+                schema_version="1.0.0",
+                configuration_id="configuration:unknown",
+                required_dependencies=(requirement,),
+                thresholds=thresholds(),
+                amber_certainty_multiplier="0.5",
+            ),
+        )
+
+    records = tuple(storage_record(index) for index in range(1, 3))
+    engine = checkpoint_test_engine()
+    checkpoint = engine.checkpoint(
+        run_records(
+            records,
+            engine=engine,
+            factory=missing_signal_factory,
+            stop_after=1,
+        )
+    )
+    resumed = run_records(
+        records,
+        engine=engine,
+        factory=missing_signal_factory,
+        checkpoint=checkpoint,
+    )
+    disposition = resumed.state.dispositions[-1]
+    health = disposition.sentinel_evaluation.dependency_health[0]
+
+    assert disposition.analysis_permitted is False
+    assert disposition.snapshot.quality_state == "unknown"
+    assert health.status == "UNKNOWN"
+    assert health.effective_status == "RED"
+    assert health.action == "SUPPRESS"
+    assert health.suppress_new_advice is True
+    assert health.certainty_multiplier == 0
+    assert health.source_watermarks == {}
 
 
 @P1_REPLAY_03

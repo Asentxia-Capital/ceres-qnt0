@@ -304,7 +304,6 @@ def _evaluate_feed(
                     observation_evidence,
                 )
             )
-        seen_event_ids_for_observation = set(seen_event_ids)
         if observation.event_id in seen_event_ids:
             reasons.append(
                 _reason("duplicate-event", "feed", "RED", observation_evidence)
@@ -386,7 +385,7 @@ def _evaluate_feed(
                         observation_evidence,
                     )
                 )
-            elif observation.supersedes_event_id not in seen_event_ids_for_observation:
+            elif observation.supersedes_event_id not in seen_event_ids:
                 reasons.append(
                     _reason(
                         "correction-target-unknown",
@@ -803,7 +802,7 @@ def _evaluate_entitlement(
         watermark,
         reasons,
         evidence,
-        signal.registry.model_dump_json(),
+        entitlement.model_dump_json(),
     )
 
 
@@ -1424,7 +1423,10 @@ def validate_dependency_continuity(
         or health.source != requirement.source
     ):
         raise ValueError("dependency health identity does not match requirement")
-    if requirement.expected_watermark_source is not None:
+    if requirement.expected_watermark_source is not None and health.status not in {
+        "RED",
+        "UNKNOWN",
+    }:
         if (
             requirement.expected_watermark is None
             or health.source_watermarks.get(requirement.expected_watermark_source)

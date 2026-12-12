@@ -774,6 +774,193 @@ def test_backup_publication_never_clobbers_destination_race(
 
 
 @P1_STORAGE_03
+def test_backup_publication_discards_destination_wal_sidecars(tmp_path: Path) -> None:
+    source = tmp_path / "source.sqlite3"
+    destination = tmp_path / "backup.sqlite3"
+    fresh = ledger_record_fixture(record_id="manual-fill:fresh")
+    stale = ledger_record_fixture(
+        record_id="manual-fill:stale",
+        correlation_id="correlation-fill-stale",
+    )
+    with SqliteStorage(destination) as stale_storage:
+        stale_storage.connection.execute("PRAGMA wal_autocheckpoint=0")
+        stale_storage.commit_manual_fill(stale)
+        wal_bytes = Path(f"{destination}-wal").read_bytes()
+        shm_bytes = Path(f"{destination}-shm").read_bytes()
+    Path(f"{destination}-wal").write_bytes(wal_bytes)
+    Path(f"{destination}-shm").write_bytes(shm_bytes)
+    with SqliteStorage(source) as storage:
+        storage.commit_manual_fill(fresh)
+        storage.backup_to(destination)
+
+    assert not Path(f"{destination}-wal").exists()
+    assert not Path(f"{destination}-shm").exists()
+    assert not any(destination.parent.glob(f".{destination.name}*-wal.parked-*"))
+    restored = apsw.Connection(str(destination), flags=apsw.SQLITE_OPEN_READONLY)
+    try:
+        rows = list(
+            restored.execute("SELECT record_id FROM manual_fills ORDER BY record_id")
+        )
+    finally:
+        restored.close()
+    assert rows == [(fresh.record_id,)]
+
+
+@P1_STORAGE_03
+def test_backup_keeps_published_file_until_atomic_replace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ceres_contracts import storage_sqlite
+
+    source = tmp_path / "source.sqlite3"
+    destination = tmp_path / "backup.sqlite3"
+    first = ledger_record_fixture()
+    second = ledger_record_fixture(
+        record_id="manual-fill:synthetic-002",
+        correlation_id="correlation-fill-002",
+    )
+    with SqliteStorage(source) as storage:
+        storage.commit_manual_fill(first)
+        storage.backup_to(destination)
+        storage.commit_manual_fill(second)
+        real_replace = storage_sqlite.os.replace
+        saw_published_backup = False
+
+        def checking_replace(src: Path | str, dst: Path | str) -> None:
+            nonlocal saw_published_backup
+            if Path(dst) == destination:
+                saw_published_backup = True
+                assert destination.is_file()
+                reader = apsw.Connection(
+                    str(destination),
+                    flags=apsw.SQLITE_OPEN_READONLY,
+                )
+                try:
+                    rows = list(
+                        reader.execute(
+                            "SELECT record_id FROM manual_fills ORDER BY record_id"
+                        )
+                    )
+                finally:
+                    reader.close()
+                assert rows == [(first.record_id,)]
+            real_replace(src, dst)
+
+        monkeypatch.setattr(storage_sqlite.os, "replace", checking_replace)
+        storage.backup_to(destination)
+
+    assert saw_published_backup is True
+    restored = apsw.Connection(str(destination), flags=apsw.SQLITE_OPEN_READONLY)
+    try:
+        rows = list(
+            restored.execute("SELECT record_id FROM manual_fills ORDER BY record_id")
+        )
+    finally:
+        restored.close()
+    assert rows == [(first.record_id,), (second.record_id,)]
+
+
+@P1_STORAGE_03
+def test_backup_restores_published_rows_if_replace_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ceres_contracts import storage_sqlite
+
+    source = tmp_path / "source.sqlite3"
+    destination = tmp_path / "backup.sqlite3"
+    fresh = ledger_record_fixture(record_id="manual-fill:fresh")
+    stale = ledger_record_fixture(
+        record_id="manual-fill:stale",
+        correlation_id="correlation-fill-stale",
+    )
+    with SqliteStorage(destination) as stale_storage:
+        stale_storage.connection.execute("PRAGMA wal_autocheckpoint=0")
+        stale_storage.commit_manual_fill(stale)
+        wal_bytes = Path(f"{destination}-wal").read_bytes()
+        shm_bytes = Path(f"{destination}-shm").read_bytes()
+    Path(f"{destination}-wal").write_bytes(wal_bytes)
+    Path(f"{destination}-shm").write_bytes(shm_bytes)
+    with SqliteStorage(source) as storage:
+        storage.commit_manual_fill(fresh)
+        real_replace = storage_sqlite.os.replace
+
+        def fail_main_replace(src: Path | str, dst: Path | str) -> None:
+            if Path(dst) == destination:
+                raise OSError("synthetic main replace failure")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(storage_sqlite.os, "replace", fail_main_replace)
+        with pytest.raises(OSError, match="synthetic main replace failure"):
+            storage.backup_to(destination)
+
+    assert destination.is_file()
+    assert not any(destination.parent.glob(f".{destination.name}*.parked-*"))
+    restored = apsw.Connection(str(destination), flags=apsw.SQLITE_OPEN_READONLY)
+    try:
+        rows = list(
+            restored.execute("SELECT record_id FROM manual_fills ORDER BY record_id")
+        )
+    finally:
+        restored.close()
+    assert rows == [(stale.record_id,)]
+
+
+@P1_STORAGE_03
+def test_backup_restores_sidecar_when_later_park_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ceres_contracts import storage_sqlite
+
+    source = tmp_path / "source.sqlite3"
+    destination = tmp_path / "backup.sqlite3"
+    stale = ledger_record_fixture(
+        record_id="manual-fill:stale",
+        correlation_id="correlation-fill-stale",
+    )
+    with SqliteStorage(destination) as stale_storage:
+        stale_storage.connection.execute("PRAGMA wal_autocheckpoint=0")
+        stale_storage.commit_manual_fill(stale)
+        wal_bytes = Path(f"{destination}-wal").read_bytes()
+        shm_bytes = Path(f"{destination}-shm").read_bytes()
+    Path(f"{destination}-wal").write_bytes(wal_bytes)
+    Path(f"{destination}-shm").write_bytes(shm_bytes)
+    monkeypatch.setattr(
+        SqliteStorage,
+        "_checkpoint_published_backup",
+        staticmethod(lambda path: None),
+    )
+    with SqliteStorage(source) as storage:
+        storage.commit_manual_fill(ledger_record_fixture())
+        real_replace = storage_sqlite.os.replace
+        replacements = 0
+
+        def fail_second_park(src: Path | str, dst: Path | str) -> None:
+            nonlocal replacements
+            replacements += 1
+            if replacements == 2:
+                raise OSError("synthetic sidecar park failure")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(storage_sqlite.os, "replace", fail_second_park)
+        with pytest.raises(OSError, match="synthetic sidecar park failure"):
+            storage.backup_to(destination)
+
+    assert Path(f"{destination}-wal").is_file()
+    assert Path(f"{destination}-shm").is_file()
+    restored = apsw.Connection(str(destination), flags=apsw.SQLITE_OPEN_READONLY)
+    try:
+        rows = list(
+            restored.execute("SELECT record_id FROM manual_fills ORDER BY record_id")
+        )
+    finally:
+        restored.close()
+    assert rows == [(stale.record_id,)]
+
+
+@P1_STORAGE_03
 def test_restore_failure_removes_temporary_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

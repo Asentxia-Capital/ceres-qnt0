@@ -29,9 +29,9 @@ relative to the market price), or exactly zero when the quote is zero, and a
 ``no-solution``, the same fail-closed outcome as a European quote identified
 only at a bracket bound. A volatility bracket that collapses without meeting
 the reprice check is also ``no-solution``. A deterministic 32-point geometric
-pre-scan locates a sign-changing sub-bracket, skipping points where the
-pricing model is numerically unstable (for example a drift-dominated lattice
-near zero volatility).
+pre-scan locates a sign-changing sub-bracket. Non-finite lattice samples
+are not skipped across a possible root: the invalid-to-valid boundary is
+refined before concluding there is no sign change.
 
 A zero or non-finite secant or inverse-quadratic denominator falls back to
 bisection instead of raising. ``max_iterations`` must be an ``int`` of at
@@ -359,6 +359,38 @@ def _reprice_matches(residual: float, market_price: float) -> bool:
     return abs(residual) <= IV_REPRICE_RELATIVE_TOLERANCE * abs(market_price)
 
 
+def _lowest_finite_volatility(
+    function: Callable[[float], float],
+    invalid_vol: float,
+    finite_vol: float,
+) -> tuple[float, float] | None:
+    """Return the lowest finite sample on ``(invalid_vol, finite_vol]``.
+
+    A geometric search keeps a skipped non-finite lattice sample from jumping
+    over a valid root that sits just above the unstable region.
+    """
+    low = invalid_vol
+    high = finite_vol
+    high_value = function(high)
+    if not math.isfinite(high_value):
+        return None
+    for _ in range(64):
+        if not (low > 0.0 and high > low):
+            break
+        mid = math.sqrt(low * high)
+        if not math.isfinite(mid) or mid <= low or mid >= high:
+            break
+        mid_value = function(mid)
+        if math.isfinite(mid_value):
+            high = mid
+            high_value = mid_value
+        else:
+            low = mid
+    if not math.isfinite(high_value):
+        return None
+    return high, high_value
+
+
 def _solve_on_bracket(
     function: Callable[[float], float],
     market_price: float,
@@ -372,10 +404,43 @@ def _solve_on_bracket(
         for index in range(BRACKET_GRID_POINTS)
     ]
     evaluated: list[tuple[float, float]] = []
+    last_invalid: float | None = None
     for point in grid:
         value = function(point)
         if not math.isfinite(value):
+            last_invalid = point
             continue
+        if last_invalid is not None:
+            edge = _lowest_finite_volatility(function, last_invalid, point)
+            last_invalid = None
+            if edge is not None and edge[0] < point:
+                edge_vol, edge_value = edge
+                if edge_value == 0.0:
+                    if not _reprice_matches(edge_value, market_price):
+                        return ImpliedVolatilityOutcome(
+                            status="rejected",
+                            rejection=PricingRejection(
+                                reason="no-solution",
+                                detail="grid hit does not reprice the quote",
+                            ),
+                        )
+                    if not _quote_is_identifiable(function, edge_vol, market_price):
+                        return ImpliedVolatilityOutcome(
+                            status="rejected",
+                            rejection=PricingRejection(
+                                reason="no-solution",
+                                detail=(
+                                    "price is flat across the volatility probe; "
+                                    "implied volatility is not unique"
+                                ),
+                            ),
+                        )
+                    return ImpliedVolatilityOutcome(
+                        status="ok",
+                        implied_volatility=edge_vol,
+                        solver_iterations=0,
+                    )
+                evaluated.append((edge_vol, edge_value))
         if value == 0.0:
             if point == grid[0] or point == grid[-1]:
                 return ImpliedVolatilityOutcome(

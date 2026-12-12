@@ -420,6 +420,50 @@ def test_date_only_availability_requires_calendar_mapping() -> None:
 
 
 @P1_TIMESTAMPS
+@pytest.mark.parametrize("source", ["synthetic-provider", "fred", "alfred"])
+def test_date_only_event_time_allows_source_field_mapping(source: str) -> None:
+    payload = load_fixture("provider_timestamp_contract.json")
+    payload["source"] = source
+    if source in {"fred", "alfred"}:
+        payload["verification_status"] = "owner-confirmed"
+        payload["evidence_refs"] = ["synthetic:fred-policy"]
+    for mapping in payload["mappings"]:
+        if mapping["canonical_field"] == "event_time_utc":
+            mapping["mapping_kind"] = "source-field"
+            mapping["source_field"] = "observation_date"
+            mapping["precision"] = "date-only"
+            mapping["timezone"] = "UTC"
+        elif mapping["canonical_field"] == "available_time_utc":
+            mapping["mapping_kind"] = "next-business-day-0800-et"
+            mapping["source_field"] = None
+            mapping["precision"] = "second"
+            mapping["timezone"] = "America/New_York"
+            mapping["meaning"] = "Available at the next business-day release."
+
+    contract = ProviderTimestampContract.model_validate(payload)
+    event_mapping = next(
+        mapping
+        for mapping in contract.mappings
+        if mapping.canonical_field == "event_time_utc"
+    )
+    available_mapping = next(
+        mapping
+        for mapping in contract.mappings
+        if mapping.canonical_field == "available_time_utc"
+    )
+
+    assert event_mapping.mapping_kind == "source-field"
+    assert event_mapping.precision == "date-only"
+    assert available_mapping.mapping_kind == "next-business-day-0800-et"
+    payload["mappings"][-1]["precision"] = "date-only"
+    payload["mappings"][-1]["mapping_kind"] = "source-field"
+    payload["mappings"][-1]["source_field"] = "available_date"
+    payload["mappings"][-1]["timezone"] = "UTC"
+    with pytest.raises(ValidationError, match="date-only"):
+        ProviderTimestampContract.model_validate(payload)
+
+
+@P1_TIMESTAMPS
 def test_databento_timestamp_contract_is_inactive() -> None:
     payload = load_fixture("provider_timestamp_contract.json")
     payload["source"] = "databento"
