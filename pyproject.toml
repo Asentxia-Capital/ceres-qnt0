@@ -27,6 +27,7 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = [
   "src/ceres_contracts",
+  "src/ceres_quant",
   "src/ceres_registry",
   "src/ceres_replay",
   "src/ceres_sentinel",
@@ -74,7 +75,13 @@ markers = [
   "P1-ACCEPTANCE-02: fail-closed faults and four-proof recovery",
   "P1-ACCEPTANCE-03: crash, checkpoint, look-ahead, and storage recovery",
   "P1-ACCEPTANCE-04: calendar and authority acceptance boundaries",
-  "P1-ACCEPTANCE-05: owner sign-off remains explicitly pending",
+  "P1-ACCEPTANCE-05: owner Phase 2 start approval excludes live authorization",
+  "P2-QUANT-01: Black-76 golden cases, parity, and moneyness grid",
+  "P2-QUANT-02: analytical Greeks finite-difference cross-check",
+  "P2-QUANT-03: CRR American premium, dividends, and convergence",
+  "P2-QUANT-04: implied-volatility round-trip and typed rejections",
+  "P2-QUANT-05: provenance records, immutability, and determinism",
+  "P2-QUANT-06: fail-closed invalid-input handling and authority scan",
 ]
 
 [tool.ruff]

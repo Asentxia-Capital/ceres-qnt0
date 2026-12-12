@@ -1167,11 +1167,15 @@ def test_calendar_gaps_closed_weekend_and_authority_never_permit() -> None:
 
 
 @P1_ACCEPTANCE_05
-def test_acceptance_evidence_does_not_claim_owner_sign_off() -> None:
+def test_owner_sign_off_scopes_phase_2_without_live_authorization() -> None:
     path = Path(__file__).resolve().parents[1] / "docs" / "phase-1-acceptance.md"
     document = path.read_text(encoding="utf-8")
 
-    assert "Status: PENDING OWNER APPROVAL" in document
+    assert "Status: APPROVED FOR PHASE 2 START" in document
+    assert "OFFLINE DETERMINISTIC SCOPE ONLY" in document
     assert "CI/test evidence does not approve Phase 2" in document
+    assert "SEPARATE pending owner decision" in document
+    assert "NOT granted" in document
+    assert "Status: PENDING OWNER APPROVAL" not in document
     assert "Owner Signature:" not in document
     assert "Approval Date:" not in document

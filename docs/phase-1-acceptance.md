@@ -1,8 +1,10 @@
 # CERES Phase 1 Acceptance
 
 **PROPOSAL** — This document records implementation and test evidence for Phase
-1 work packages 1 through 9. It does not authorize Phase 2, a live market-data
-connection, or any broker-facing capability.
+1 work packages 1 through 9. It does not authorize a live market-data
+connection or any broker-facing capability. Phase 2 authorization is recorded
+under Owner Phase 1 Sign-Off and is scoped to offline, deterministic
+engineering work only.
 
 ## Scope and integration graph
 
@@ -33,8 +35,9 @@ the configured registry rather than market-hour literals in test code.
 
 ## Verification commands
 
-The following commands are acceptance gates. Observed results are recorded
-after execution:
+The following commands are acceptance gates. Observed results were recorded at
+Phase 1 acceptance (pre-WP-10); a post-WP-10 run observes 54 formatted files
+and 1668 passed tests:
 
 | Command | Observed evidence |
 | --- | --- |
@@ -97,7 +100,7 @@ invariants.
 | `P1-ACCEPTANCE-02` | Stale/gap/order faults and four-proof recovery; narrow and full suites. | [Acceptance suite](../tests/test_p1_acceptance.py) |
 | `P1-ACCEPTANCE-03` | Random crash resume, HMAC tamper, look-ahead, and quarantine; narrow and full suites. | [Acceptance suite](../tests/test_p1_acceptance.py) |
 | `P1-ACCEPTANCE-04` | Calendar gaps and authority boundary remain fail-closed. | [Acceptance suite](../tests/test_p1_acceptance.py), [authority tests](../tests/test_p1_auth.py) |
-| `P1-ACCEPTANCE-05` | Evidence remains distinct from owner approval. | [Acceptance suite](../tests/test_p1_acceptance.py) |
+| `P1-ACCEPTANCE-05` | Owner Phase 2 start approval is recorded without live or broker authorization. | [Acceptance suite](../tests/test_p1_acceptance.py) |
 
 ## Fault and invariant summary
 
@@ -137,10 +140,19 @@ invariants.
 
 ## Owner Phase 1 Sign-Off
 
-Status: PENDING OWNER APPROVAL
+Status: APPROVED FOR PHASE 2 START (OFFLINE DETERMINISTIC SCOPE ONLY)
 
-**PROPOSAL** — The owner must review the implementation evidence, open
-specification gaps, licensing constraints, and Phase 1 invariants, then make a
-separate explicit decision. CI/test evidence does not approve Phase 2.
+**Owner-confirmed (Dec 11, 2026)** — The owner reviewed the Phase 1 (WP-0
+through WP-9) implementation evidence, open specification gaps, licensing
+constraints, and Phase 1 invariants, and approved starting Phase 2. The
+approval covers offline, deterministic Phase 2 engineering work only,
+beginning with the WP-10 deterministic options pricing, Greeks, and implied
+volatility engine.
 
-No signature, date, or approval is prefilled.
+A live market-data connection and any broker-facing capability remain a
+SEPARATE pending owner decision and are NOT granted by this approval.
+
+CI/test evidence does not approve Phase 2; this section records the explicit
+owner decision that does, within the scope above.
+
+No signature, date, or live authorization is prefilled.
