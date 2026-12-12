@@ -31,6 +31,7 @@ packages = [
   "src/ceres_registry",
   "src/ceres_replay",
   "src/ceres_sentinel",
+  "src/ceres_guardian",
 ]
 
 [tool.pytest.ini_options]
@@ -82,6 +83,12 @@ markers = [
   "P2-QUANT-04: implied-volatility round-trip and typed rejections",
   "P2-QUANT-05: provenance records, immutability, and determinism",
   "P2-QUANT-06: fail-closed invalid-input handling and authority scan",
+  "P2-GUARDIAN-01: pullback, structural warning, and invalidation",
+  "P2-GUARDIAN-02: stale option quotes suppress premium but not alerts",
+  "P2-GUARDIAN-03: confirmation required blocks dependent suggestions",
+  "P2-GUARDIAN-04: owner-declared stop is separate from broker stop status",
+  "P2-GUARDIAN-05: settlement profiles, pin, dividend, and config override",
+  "P2-GUARDIAN-06: watchdog liveness and read-only side-effect guarantees",
 ]
 
 [tool.ruff]

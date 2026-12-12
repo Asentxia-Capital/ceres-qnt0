@@ -1,0 +1,213 @@
+"""Load and resolve Guardian schedule configuration.
+
+Default exchange clocks live in the packaged JSON file, not in evaluator
+logic. ``ZoneInfo("America/New_York")`` is the only session zone. Callers
+override clocks or inject already-resolved session timestamps for half-days
+and holiday-shifted settlement. This module does not read the wall clock.
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from collections.abc import Mapping
+from datetime import date
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from ceres_registry.errors import RegistryError
+from ceres_registry.timeutil import local_to_utc_ns, parse_hhmm
+
+from .models import (
+    GuardianScheduleConfig,
+    InjectedSessionSchedule,
+    LocalClock,
+    ProfileScheduleRule,
+    SettlementProfile,
+    WatchdogConfig,
+)
+
+_DEFAULTS_PATH = Path(__file__).with_name("data") / "guardian_schedule_defaults.json"
+_CLOCK_FIELDS = (
+    "rth_close",
+    "broker_closeout_start",
+    "dne_deadline",
+    "underlying_reference_close",
+    "expiration_day_trading_close",
+    "prior_day_rth_close",
+    "prior_day_curb_hard_cutoff",
+)
+EXCHANGE_ZONE = ZoneInfo("America/New_York")
+
+
+def exchange_zone() -> ZoneInfo:
+    """Return the configured US options zone from the stdlib database."""
+    return ZoneInfo("America/New_York")
+
+
+def _require_mapping(value: object, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be a mapping")
+    return value
+
+
+def _clock_from_value(value: object) -> LocalClock | None:
+    if value is None:
+        return None
+    if isinstance(value, LocalClock):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("schedule clock must be an HH:MM string")
+    try:
+        hour, minute = parse_hhmm(value)
+    except RegistryError as error:
+        raise ValueError("schedule clock must be HH:MM") from error
+    return LocalClock(hour=hour, minute=minute)
+
+
+def _profile_from_mapping(raw: Mapping[str, Any]) -> ProfileScheduleRule:
+    payload: dict[str, Any] = {
+        "profile": raw["profile"],
+        "broker_auto_closeout_applies": raw["broker_auto_closeout_applies"],
+        "dne_guaranteed_on_half_day": raw["dne_guaranteed_on_half_day"],
+    }
+    for field in _CLOCK_FIELDS:
+        if field in raw:
+            payload[field] = _clock_from_value(raw[field])
+    return ProfileScheduleRule.model_validate(payload)
+
+
+def _profiles_from_mapping(raw: object) -> tuple[ProfileScheduleRule, ...]:
+    if isinstance(raw, Mapping):
+        entries = [
+            {"profile": name, **_require_mapping(rule, name)}
+            for name, rule in raw.items()
+        ]
+    elif isinstance(raw, (list, tuple)):
+        entries = [_require_mapping(item, "profile") for item in raw]
+    else:
+        raise ValueError("profiles must be a list or mapping")
+    return tuple(_profile_from_mapping(entry) for entry in entries)
+
+
+def schedule_config_from_mapping(payload: Mapping[str, Any]) -> GuardianScheduleConfig:
+    """Build a schedule config from a JSON or TOML object."""
+    data = _require_mapping(payload, "schedule config")
+    zone_name = data.get("timezone", "America/New_York")
+    if zone_name != "America/New_York":
+        raise ValueError("Guardian schedule zone must be America/New_York")
+    exchange_zone()
+    citations = data.get("citations", ())
+    if isinstance(citations, str) or not isinstance(citations, (list, tuple)):
+        raise ValueError("citations must be a list of strings")
+    return GuardianScheduleConfig(
+        config_id=data["config_id"],
+        effective_from_local=data["effective_from_local"],
+        timezone="America/New_York",
+        warning_lead_ns=data["warning_lead_ns"],
+        pin_window_lead_ns=data["pin_window_lead_ns"],
+        quote_staleness_limit_ns=data["quote_staleness_limit_ns"],
+        pin_distance=data["pin_distance"],
+        review_prompt_ttl_ns=data["review_prompt_ttl_ns"],
+        citations=tuple(citations),
+        profiles=_profiles_from_mapping(data["profiles"]),
+    )
+
+
+def watchdog_config_from_mapping(payload: Mapping[str, Any]) -> WatchdogConfig:
+    data = _require_mapping(payload, "watchdog config")
+    return WatchdogConfig.model_validate(dict(data))
+
+
+def load_schedule_config(path: Path) -> GuardianScheduleConfig:
+    """Load a UTF-8 JSON or TOML schedule file."""
+    text = Path(path).read_text(encoding="utf-8")
+    suffix = Path(path).suffix.lower()
+    if suffix == ".json":
+        payload = json.loads(text)
+    elif suffix == ".toml":
+        payload = tomllib.loads(text)
+    else:
+        raise ValueError("schedule config must be JSON or TOML")
+    if not isinstance(payload, dict):
+        raise ValueError("schedule config root must be an object")
+    return schedule_config_from_mapping(payload)
+
+
+def load_watchdog_config(path: Path) -> WatchdogConfig:
+    """Load the watchdog object from a UTF-8 JSON or TOML schedule file."""
+    text = Path(path).read_text(encoding="utf-8")
+    suffix = Path(path).suffix.lower()
+    if suffix == ".json":
+        payload = json.loads(text)
+    elif suffix == ".toml":
+        payload = tomllib.loads(text)
+    else:
+        raise ValueError("schedule config must be JSON or TOML")
+    if not isinstance(payload, dict) or not isinstance(payload.get("watchdog"), dict):
+        raise ValueError("watchdog config must be an object")
+    return watchdog_config_from_mapping(payload["watchdog"])
+
+
+def default_schedule_config() -> GuardianScheduleConfig:
+    """Load the packaged defaults. Clocks stay in the data file."""
+    return load_schedule_config(_DEFAULTS_PATH)
+
+
+def default_watchdog_config() -> WatchdogConfig:
+    return load_watchdog_config(_DEFAULTS_PATH)
+
+
+def resolve_session_schedule(
+    config: GuardianScheduleConfig,
+    profile: SettlementProfile,
+    session_date: date,
+    *,
+    clock_overrides: Mapping[str, str | None] | None = None,
+    is_half_day: bool = False,
+    is_expiration_session: bool = False,
+    evidence_refs: tuple[str, ...] = (),
+) -> InjectedSessionSchedule:
+    """Apply config clocks to one civil date.
+
+    Half-day and holiday clocks are not invented here. Pass ``clock_overrides``
+    or build ``InjectedSessionSchedule`` directly from the registry.
+    """
+    zone = exchange_zone()
+    rule = config.rule_for(profile)
+    clocks: dict[str, LocalClock | None] = {
+        field: getattr(rule, field) for field in _CLOCK_FIELDS
+    }
+    if clock_overrides:
+        unknown = set(clock_overrides) - set(_CLOCK_FIELDS)
+        if unknown:
+            raise ValueError("clock override field is not recognized")
+        for field, value in clock_overrides.items():
+            clocks[field] = _clock_from_value(value)
+
+    def at(clock: LocalClock | None) -> int | None:
+        if clock is None:
+            return None
+        return local_to_utc_ns(session_date, clock.as_hhmm(), zone)
+
+    rth_close = at(clocks["rth_close"])
+    afternoon = None
+    if rth_close is not None:
+        afternoon = rth_close - config.pin_window_lead_ns
+        if afternoon < 0:
+            raise ValueError("pin window lead precedes the UTC epoch")
+    return InjectedSessionSchedule(
+        session_date=session_date.isoformat(),
+        is_half_day=is_half_day,
+        is_expiration_session=is_expiration_session,
+        rth_close_ts=rth_close,
+        broker_closeout_start_ts=at(clocks["broker_closeout_start"]),
+        dne_deadline_ts=at(clocks["dne_deadline"]),
+        underlying_reference_close_ts=at(clocks["underlying_reference_close"]),
+        expiration_day_trading_close_ts=at(clocks["expiration_day_trading_close"]),
+        expiration_afternoon_start_ts=afternoon,
+        prior_day_rth_close_ts=at(clocks["prior_day_rth_close"]),
+        prior_day_curb_hard_cutoff_ts=at(clocks["prior_day_curb_hard_cutoff"]),
+        evidence_refs=evidence_refs,
+    )
