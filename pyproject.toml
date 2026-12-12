@@ -70,6 +70,11 @@ markers = [
   "P1-REPLAY-04: storage, calendar, entitlement, and Sentinel integration",
   "P1-REPLAY-05: property and stateful replay invariants",
   "P1-REPLAY-06: negative look-ahead and execution-capability boundaries",
+  "P1-ACCEPTANCE-01: synthetic Phase 1 pipeline and live/replay parity",
+  "P1-ACCEPTANCE-02: fail-closed faults and four-proof recovery",
+  "P1-ACCEPTANCE-03: crash, checkpoint, look-ahead, and storage recovery",
+  "P1-ACCEPTANCE-04: calendar and authority acceptance boundaries",
+  "P1-ACCEPTANCE-05: owner sign-off remains explicitly pending",
 ]
 
 [tool.ruff]
