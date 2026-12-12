@@ -13,19 +13,25 @@ carries an explicit typed reason:
   ``[lower, upper]`` no-arbitrage band for the contract, beyond a relative
   band tolerance of 1e-12.
 - ``no-solution``: the root lies at or beyond the volatility bracket bounds,
-  the solver did not converge within ``max_iterations``, or a candidate root
-  does not reprice the quote within ``IV_REPRICE_RELATIVE_TOLERANCE``.
+  the solver did not converge within ``max_iterations``, a candidate root
+  does not reprice the quote within ``IV_REPRICE_RELATIVE_TOLERANCE``, or
+  the quote is not unique because the price is flat across a
+  ``FLAT_VEGA_RELATIVE_STEP`` volatility probe (zero sensitivity, including
+  an American price stuck at 0 or intrinsic).
 
 Tolerances: the Brent bracket test is ``|b - a| <= xtol`` on the volatility
 axis with default ``xtol = 1e-12``; the default bracket is ``[1e-6, 5.0]``
 (0.0001% to 500% annualized); the default iteration cap is 100. A root is
-``ok`` only after ``_reprice_matches``: the price residual must be within
-``IV_REPRICE_RELATIVE_TOLERANCE`` (1e-8 relative to the market price), or
-exactly zero when the quote is zero. A volatility bracket that collapses
-without meeting that reprice check is ``no-solution``. A deterministic
-32-point geometric pre-scan locates a sign-changing sub-bracket, skipping
-points where the pricing model is numerically unstable (for example a
-drift-dominated lattice near zero volatility).
+``ok`` only after ``_reprice_matches`` and ``_quote_is_identifiable``. The
+price residual must be within ``IV_REPRICE_RELATIVE_TOLERANCE`` (1e-8
+relative to the market price), or exactly zero when the quote is zero, and a
+1% volatility probe on each side must miss that quote. A flat match is
+``no-solution``, the same fail-closed outcome as a European quote identified
+only at a bracket bound. A volatility bracket that collapses without meeting
+the reprice check is also ``no-solution``. A deterministic 32-point geometric
+pre-scan locates a sign-changing sub-bracket, skipping points where the
+pricing model is numerically unstable (for example a drift-dominated lattice
+near zero volatility).
 
 A zero or non-finite secant or inverse-quadratic denominator falls back to
 bisection instead of raising. ``max_iterations`` must be an ``int`` of at
@@ -57,6 +63,9 @@ DEFAULT_AMERICAN_STEPS = 200
 BRACKET_GRID_POINTS = 32
 _BAND_RELATIVE_TOLERANCE = 1e-12
 IV_REPRICE_RELATIVE_TOLERANCE = 1e-8
+# 1% of the candidate vol. Wider than lattice noise, narrower than the flat
+# American intrinsic/zero plateaus that otherwise look like an interior root.
+FLAT_VEGA_RELATIVE_STEP = 0.01
 
 
 def _brent_interpolant(
@@ -264,6 +273,11 @@ def _validate_steps_and_dividends(
             reason="invalid-input",
             detail=f"steps must be an integer between 1 and {MAX_CRR_STEPS}",
         )
+    if dividend_times_years is None or dividend_amounts is None:
+        return PricingRejection(
+            reason="invalid-input",
+            detail="dividend times and amounts must be sequences, not None",
+        )
     if len(dividend_times_years) != len(dividend_amounts):
         return PricingRejection(
             reason="invalid-input",
@@ -313,6 +327,29 @@ def _check_band(
     return None
 
 
+def _quote_is_identifiable(
+    function: Callable[[float], float], volatility: float, market_price: float
+) -> bool:
+    """True when a 1% volatility probe on each side misses the quote.
+
+    A price that also matches at either probe is flat in volatility, including
+    an American price stuck at 0 or intrinsic. That quote does not identify a
+    unique implied volatility.
+    """
+    step = max(abs(volatility) * FLAT_VEGA_RELATIVE_STEP, 1e-12)
+    left_vol = volatility - step
+    right_vol = volatility + step
+    if left_vol <= 0.0:
+        return False
+    left = function(left_vol)
+    right = function(right_vol)
+    if not math.isfinite(left) or not math.isfinite(right):
+        return False
+    return not _reprice_matches(left, market_price) and not _reprice_matches(
+        right, market_price
+    )
+
+
 def _reprice_matches(residual: float, market_price: float) -> bool:
     """True when the residual reprices the quote within documented tolerance."""
     if not math.isfinite(residual):
@@ -354,6 +391,17 @@ def _solve_on_bracket(
                     rejection=PricingRejection(
                         reason="no-solution",
                         detail="grid hit does not reprice the quote",
+                    ),
+                )
+            if not _quote_is_identifiable(function, point, market_price):
+                return ImpliedVolatilityOutcome(
+                    status="rejected",
+                    rejection=PricingRejection(
+                        reason="no-solution",
+                        detail=(
+                            "price is flat across the volatility probe; "
+                            "implied volatility is not unique"
+                        ),
                     ),
                 )
             return ImpliedVolatilityOutcome(
@@ -402,6 +450,17 @@ def _solve_on_bracket(
             rejection=PricingRejection(
                 reason="no-solution",
                 detail="converged volatility does not reprice the quote",
+            ),
+        )
+    if not _quote_is_identifiable(function, root, market_price):
+        return ImpliedVolatilityOutcome(
+            status="rejected",
+            rejection=PricingRejection(
+                reason="no-solution",
+                detail=(
+                    "price is flat across the volatility probe; "
+                    "implied volatility is not unique"
+                ),
             ),
         )
     return ImpliedVolatilityOutcome(

@@ -39,9 +39,9 @@ The following commands are acceptance gates. Observed results in the table
 were recorded at Phase 1 acceptance (pre-WP-10) and are not replaced by later
 runs.
 
-**VERIFIED (local command output, 2026-12-12)** — A later Round 1 remediation
+**VERIFIED (local command output, 2026-12-12)** — A later Round 2 remediation
 run of `uv run ruff format --check .` reported 54 files already formatted, and
-`uv run pytest -q` reported 1696 passed, 0 skipped. That run is not the Phase
+`uv run pytest -q` reported 1700 passed, 0 skipped. That run is not the Phase
 1 acceptance gate.
 
 | Command | Observed evidence |

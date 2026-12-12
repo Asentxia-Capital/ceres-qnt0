@@ -558,6 +558,79 @@ def test_european_iv_round_trip(
 
 
 @P2_QUANT_04
+@pytest.mark.parametrize(
+    ("strike", "market_price"),
+    [(110.0, 10.0), (70.0, 0.0)],
+)
+def test_american_flat_vega_quotes_are_not_a_root(
+    strike: float, market_price: float
+) -> None:
+    solved = solve_iv_american(
+        "put",
+        market_price=market_price,
+        spot=100.0,
+        strike=strike,
+        rate=0.05,
+        tte_years=1.0,
+        steps=100,
+    )
+    assert solved.status == "rejected"
+    assert solved.implied_volatility is None
+    assert solved.rejection.reason == "no-solution"
+    assert "not unique" in solved.rejection.detail
+
+
+@P2_QUANT_04
+def test_american_iv_rejects_none_dividends() -> None:
+    solved = solve_iv_american(
+        "put",
+        market_price=10.0,
+        spot=100.0,
+        strike=110.0,
+        rate=0.05,
+        tte_years=1.0,
+        dividend_times_years=None,
+        dividend_amounts=None,
+    )
+    assert solved.status == "rejected"
+    assert solved.rejection.reason == "invalid-input"
+    one_sided = solve_iv_american(
+        "call",
+        market_price=8.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        dividend_amounts=None,
+    )
+    assert one_sided.status == "rejected"
+    assert one_sided.rejection.reason == "invalid-input"
+
+
+@P2_QUANT_04
+def test_american_unique_put_round_trip_stays_ok() -> None:
+    common = {
+        "spot": 100.0,
+        "strike": 110.0,
+        "rate": 0.05,
+        "tte_years": 1.0,
+        "steps": 200,
+    }
+    price = crr_price("put", style="american", volatility=0.3, **common).price
+    assert price > 10.0
+    solved = solve_iv_american("put", market_price=price, **common)
+    assert solved.status == "ok"
+    assert abs(solved.implied_volatility - 0.3) < 1e-6
+    repriced = crr_price(
+        "put",
+        style="american",
+        volatility=solved.implied_volatility,
+        **common,
+    ).price
+    _assert_close(repriced, price, 1e-8)
+
+
+@P2_QUANT_04
 def test_american_iv_round_trip() -> None:
     common = {
         "spot": 100.0,
