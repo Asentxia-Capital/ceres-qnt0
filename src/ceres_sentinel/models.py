@@ -488,11 +488,12 @@ class SentinelEvaluationRequest(CeresBaseModel):
                 if isinstance(raw_health, DependencyHealth)
                 else raw_health
             )
-            if (
-                isinstance(candidate, dict)
-                and candidate.get("dependency_id") in duplicate_ids
-            ):
-                continue
+            if isinstance(candidate, dict):
+                dependency_id = candidate.get("dependency_id")
+                # Set membership hashes the id. List, dict, and set ids are
+                # malformed and must be quarantined before that lookup.
+                if not isinstance(dependency_id, str) or dependency_id in duplicate_ids:
+                    continue
             try:
                 valid.append(DependencyHealth.model_validate(candidate))
             except (ValidationError, TypeError, ValueError):

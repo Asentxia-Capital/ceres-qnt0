@@ -2134,6 +2134,38 @@ def test_malformed_duplicate_previous_health_cannot_fail_open() -> None:
     assert "recovery-proof-incomplete" in reason_codes(result)
 
 
+@pytest.mark.parametrize(
+    "dependency_id",
+    (
+        ["dependency:feed"],
+        {"dependency_id": "dependency:feed"},
+        {"dependency:feed"},
+    ),
+)
+@P1_SENTINEL
+def test_unhashable_previous_health_dependency_id_is_quarantined(
+    dependency_id: object,
+) -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    malformed = previous.model_dump()
+    malformed["dependency_id"] = dependency_id
+    base = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+    ).model_dump()
+    payload = base | {"previous_health": (previous.model_dump(), malformed)}
+
+    request = SentinelEvaluationRequest.model_validate(payload)
+    solo = SentinelEvaluationRequest.model_validate(
+        base | {"previous_health": (malformed,)}
+    )
+
+    assert request.previous_health == (previous,)
+    assert solo.previous_health == ()
+    assert all(isinstance(item.dependency_id, str) for item in request.previous_health)
+
+
 @P1_SENTINEL
 def test_feed_evaluation_does_not_copy_seen_event_ids_per_observation() -> None:
     feed_source = (
