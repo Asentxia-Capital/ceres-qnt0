@@ -600,6 +600,12 @@ It distinguishes normal pullback, structural warning, and invalidation using cau
 
 Uncertain exposure or fill mismatch requires manual confirmation and blocks dependent suggestions. The watchdog alerts if the Guardian dies, including when UI/agents are down. If machine or network is off, no monitoring occurs; tell the owner to check the broker directly.
 
+**PROPOSAL** — The offline implementation is `ceres_guardian`. It evaluates an injected `as_of_ts` and does not place, stage, transmit, cancel, modify, or claim an exit. It is not a `TradeSuggestion` producer. Review prompts are read-only and require Final Verifier review. Broker closeout warnings apply only to `PHYSICAL_STANDARD` and `PHYSICAL_LATE_CLOSE`. `CASH_INDEX_PM` and `CASH_INDEX_AM` never receive that warning. AM settlement warns from the injected prior-session RTH close through the curb cutoff, including Thursday SPX and Tuesday VIX/SPXO session dates. Half-day and holiday clocks are injected; they are not invented by the evaluator.
+
+**VERIFIED (with source link)** — Default clocks live in configuration, not evaluator literals. Robinhood best-effort closeout starts at 15:30 ET for standard physical options and 15:45 ET for late-close names; index options are exempt. Cboe RTH for SPY/QQQ/IWM options runs to 16:15 ET, and the Curb hard cutoff is 17:00 ET. SPX AM-settled contracts cease trading on the prior business day. Sources, accessed 2026-12-12: [Robinhood options trading hours](https://robinhood.com/us/en/support/articles/options-trading-hours/), [Cboe US options hours](https://www.cboe.com/about/hours/us-options/), [SPX specifications](https://www.cboe.com/en/tradable-products/sp-500/spx-options/spx-specifications/).
+
+**TODO: verify** — The regular-day customer DNE deadline of 17:00 ET is a supplied default, not a confirmed broker guarantee. `dne_guaranteed_on_half_day` is false. Whether the broker accepts Curb orders after 16:15 ET is unresolved.
+
 ## 6. Transparent models and evaluation
 
 Model work starts only after deterministic replay and feature foundations exist. Training never occurs in the advisory runtime.

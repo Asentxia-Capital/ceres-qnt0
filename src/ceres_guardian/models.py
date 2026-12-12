@@ -1,0 +1,537 @@
+"""Frozen, versioned Position Guardian contracts.
+
+These records are advisory observations. They are not ``TradeSuggestion``
+records, not broker instructions, and not evidence that an exit occurred.
+Exchange clocks are not embedded here; session cutoffs arrive as injected
+timestamps or as a schedule config loaded from data.
+"""
+
+from __future__ import annotations
+
+from types import MappingProxyType
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints, field_serializer, model_validator
+
+from ceres_contracts.contracts import (
+    CeresBaseModel,
+    CodeVersion,
+    ExactDecimal,
+    NanosecondTimestamp,
+    NonNegativeInteger,
+    OwnerConfigReference,
+    VersionedIdentifier,
+)
+from ceres_quant.models import OptionRight, OptionStyle
+from ceres_sentinel.models import SentinelGate, SentinelStatus
+
+GUARDIAN_RECORD_VERSION = "guardian:1"
+PIN_RISK_FLAG = "PIN_OR_AFTER_HOURS_EXERCISE_RISK"
+CHECK_BROKER_DIRECTLY = "Check Robinhood directly."
+
+NonEmpty = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    Field(strict=True),
+]
+SessionDate = Annotated[
+    str,
+    Field(strict=True, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\z"),
+]
+SettlementProfile = Literal[
+    "PHYSICAL_STANDARD",
+    "PHYSICAL_LATE_CLOSE",
+    "CASH_INDEX_PM",
+    "CASH_INDEX_AM",
+]
+PrimaryState = Literal[
+    "NORMAL_PULLBACK",
+    "STRUCTURAL_WARNING",
+    "INVALIDATION",
+    "CONFIRMATION_REQUIRED",
+    "STALE_QUOTES_ONLY",
+]
+StructureObservation = Literal[
+    "NORMAL_PULLBACK",
+    "STRUCTURAL_WARNING",
+    "INVALIDATION",
+]
+DirectionThesis = Literal["bullish", "bearish"]
+ExposureReconciliationStatus = Literal[
+    "confirmed",
+    "reconciled",
+    "unconfirmed",
+    "fill_mismatch",
+    "uncertain_exposure",
+]
+MultiStrategyFlag = Literal[
+    "not_applicable",
+    "confirmed_single",
+    "confirmed_multi",
+    "unconfirmed",
+]
+BrokerWorkingStopStatus = Literal["none", "working", "unknown", "not_applicable"]
+QuoteQuality = Literal["ok", "missing", "stale", "crossed", "locked"]
+GreekQuality = Literal["ok", "missing", "rejected", "not_provided"]
+ReportedGreekQuality = Literal["ok", "missing", "suppressed"]
+CASH_INDEX_PROFILES = frozenset({"CASH_INDEX_PM", "CASH_INDEX_AM"})
+PHYSICAL_PROFILES = frozenset({"PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"})
+SECONDARY_FLAGS = frozenset(
+    {
+        "BROKER_CLOSEOUT_WINDOW_APPROACHING",
+        "AM_SETTLEMENT_RTH_AND_CURB_CUTOFF",
+        PIN_RISK_FLAG,
+        "EARLY_ASSIGNMENT_DIVIDEND_RISK",
+        "OPTION_DECAY_OR_DECLARED_STOP_BREACHED",
+        "TIME_STOP_EXPIRED",
+    }
+)
+SuggestionKind = Literal[
+    "reassess_thesis",
+    "tighter_protection_review",
+    "time_stop_review",
+    "pin_risk_review",
+    "assignment_risk_review",
+    "closeout_window_review",
+    "settlement_cutoff_review",
+]
+
+
+class GuardianModel(CeresBaseModel):
+    """Immutable Guardian record. Extra fields are rejected."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+
+
+class LocalClock(GuardianModel):
+    """Hour and minute in the schedule timezone. Not an exchange constant."""
+
+    hour: int = Field(strict=True, ge=0, le=23)
+    minute: int = Field(strict=True, ge=0, le=59)
+
+    def as_hhmm(self) -> str:
+        return f"{self.hour:02d}:{self.minute:02d}"
+
+
+class ProfileScheduleRule(GuardianModel):
+    """Cutoff policy for one settlement profile.
+
+    Clock fields are configuration, applied only when a caller resolves a
+    session date. The evaluator does not read them.
+    """
+
+    profile: SettlementProfile
+    broker_auto_closeout_applies: bool = Field(strict=True)
+    dne_guaranteed_on_half_day: bool = Field(strict=True)
+    rth_close: LocalClock | None = None
+    broker_closeout_start: LocalClock | None = None
+    dne_deadline: LocalClock | None = None
+    underlying_reference_close: LocalClock | None = None
+    expiration_day_trading_close: LocalClock | None = None
+    prior_day_rth_close: LocalClock | None = None
+    prior_day_curb_hard_cutoff: LocalClock | None = None
+
+    @model_validator(mode="after")
+    def validate_profile_policy(self) -> ProfileScheduleRule:
+        if self.profile in CASH_INDEX_PROFILES and self.broker_auto_closeout_applies:
+            raise ValueError("cash-index profiles cannot enable broker closeout")
+        if self.broker_auto_closeout_applies and (
+            self.broker_closeout_start is None or self.rth_close is None
+        ):
+            raise ValueError("broker closeout requires a start and an RTH close")
+        if self.profile == "CASH_INDEX_AM" and (
+            self.prior_day_rth_close is None or self.prior_day_curb_hard_cutoff is None
+        ):
+            raise ValueError("AM settlement requires prior-day RTH and curb cutoffs")
+        if (
+            self.profile == "CASH_INDEX_PM"
+            and self.expiration_day_trading_close is None
+        ):
+            raise ValueError("PM settlement requires an expiration-day trading close")
+        if self.profile == "PHYSICAL_LATE_CLOSE" and (
+            self.underlying_reference_close is None or self.rth_close is None
+        ):
+            raise ValueError("late-close physical profile requires both closes")
+        if self.profile == "PHYSICAL_STANDARD" and self.rth_close is None:
+            raise ValueError("standard physical profile requires an RTH close")
+        return self
+
+
+class GuardianScheduleConfig(GuardianModel):
+    """Immutable, versioned schedule and alert-window configuration."""
+
+    config_id: VersionedIdentifier
+    effective_from_local: SessionDate
+    timezone: Literal["America/New_York"]
+    warning_lead_ns: int = Field(strict=True, gt=0)
+    pin_window_lead_ns: int = Field(strict=True, gt=0)
+    quote_staleness_limit_ns: int = Field(strict=True, gt=0)
+    pin_distance: ExactDecimal
+    review_prompt_ttl_ns: int = Field(strict=True, gt=0)
+    citations: tuple[NonEmpty, ...] = ()
+    profiles: tuple[ProfileScheduleRule, ...] = Field(min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_config(self) -> GuardianScheduleConfig:
+        if self.pin_distance < 0:
+            raise ValueError("pin_distance cannot be negative")
+        names = [rule.profile for rule in self.profiles]
+        if len(names) != len(set(names)):
+            raise ValueError("settlement profiles must be unique")
+        required = {
+            "PHYSICAL_STANDARD",
+            "PHYSICAL_LATE_CLOSE",
+            "CASH_INDEX_PM",
+            "CASH_INDEX_AM",
+        }
+        if set(names) != required:
+            raise ValueError("schedule config must include every settlement profile")
+        return self
+
+    def rule_for(self, profile: SettlementProfile) -> ProfileScheduleRule:
+        for rule in self.profiles:
+            if rule.profile == profile:
+                return rule
+        raise ValueError("settlement profile is not configured")
+
+
+class WatchdogConfig(GuardianModel):
+    """Injected liveness windows. Not a wall-clock reader."""
+
+    heartbeat_stale_after_ns: int = Field(strict=True, gt=0)
+    heartbeat_dead_after_ns: int = Field(strict=True, gt=0)
+    feed_stale_after_ns: int = Field(strict=True, gt=0)
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> WatchdogConfig:
+        if self.heartbeat_dead_after_ns <= self.heartbeat_stale_after_ns:
+            raise ValueError("dead threshold must exceed the stale threshold")
+        return self
+
+
+class PositionLeg(GuardianModel):
+    """One manually confirmed or reconciled contract leg."""
+
+    leg_id: VersionedIdentifier
+    instrument_id: VersionedIdentifier
+    canonical_symbol: NonEmpty
+    underlying_symbol: NonEmpty
+    option_right: OptionRight | None = None
+    option_style: OptionStyle | None = None
+    strike: ExactDecimal | None = None
+    expiry_time_utc: NanosecondTimestamp | None = None
+    signed_quantity: int = Field(strict=True)
+    multiplier: ExactDecimal
+    confirmed: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def validate_leg(self) -> PositionLeg:
+        if self.signed_quantity == 0:
+            raise ValueError("signed_quantity cannot be zero")
+        if self.multiplier <= 0:
+            raise ValueError("multiplier must be positive")
+        if (self.option_right is None) != (self.option_style is None):
+            raise ValueError("option right and style are paired")
+        if self.option_right is not None and (
+            self.strike is None or self.expiry_time_utc is None
+        ):
+            raise ValueError("option legs require strike and expiry")
+        if self.strike is not None and self.strike <= 0:
+            raise ValueError("strike must be positive")
+        return self
+
+
+class NetEntry(GuardianModel):
+    """Package entry premium. Debit is cash paid; credit is cash received."""
+
+    kind: Literal["debit", "credit"]
+    premium: ExactDecimal
+    multiplier: ExactDecimal
+    package_quantity: int = Field(strict=True, gt=0)
+
+    @model_validator(mode="after")
+    def validate_entry(self) -> NetEntry:
+        if self.premium < 0:
+            raise ValueError("entry premium cannot be negative")
+        if self.multiplier <= 0:
+            raise ValueError("multiplier must be positive")
+        return self
+
+
+class ConfirmedPosition(GuardianModel):
+    """Single-leg or multi-leg position supplied by the owner or reconciliation."""
+
+    position_id: VersionedIdentifier
+    correlation_id: NonEmpty
+    legs: tuple[PositionLeg, ...] = Field(min_length=1)
+    net_entry: NetEntry
+    defined_risk: bool = Field(strict=True)
+    exposure_reconciliation_status: ExposureReconciliationStatus
+    leg_count_confirmed: bool = Field(strict=True)
+    same_underlying_multi_strategy_flag: MultiStrategyFlag
+    manually_confirmed: bool = Field(strict=True)
+    evidence_refs: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_position(self) -> ConfirmedPosition:
+        leg_ids = [leg.leg_id for leg in self.legs]
+        if len(leg_ids) != len(set(leg_ids)):
+            raise ValueError("leg IDs must be unique")
+        return self
+
+
+class UpcomingExDividend(GuardianModel):
+    """Owner- or calendar-supplied dividend facts. Windows are injected."""
+
+    ex_dividend_date: SessionDate
+    cash_dividend_per_share: ExactDecimal
+    warning_start_ts: NanosecondTimestamp
+    market_close_ts: NanosecondTimestamp
+
+    @model_validator(mode="after")
+    def validate_dividend(self) -> UpcomingExDividend:
+        if self.cash_dividend_per_share <= 0:
+            raise ValueError("cash dividend per share must be positive")
+        if self.warning_start_ts >= self.market_close_ts:
+            raise ValueError("dividend warning must precede the injected close")
+        return self
+
+
+class SettlementContext(GuardianModel):
+    profile: SettlementProfile
+    upcoming_ex_dividend: UpcomingExDividend | None = None
+
+
+class ThesisInvalidation(GuardianModel):
+    """Owner thesis. The declared stop is not a broker working-stop status."""
+
+    correlation_id: NonEmpty
+    direction: DirectionThesis
+    structural_invalidation_price: ExactDecimal
+    invalidation_reference_symbol: NonEmpty
+    structural_warning_distance: ExactDecimal | None = None
+    thesis_time_stop_ts: NanosecondTimestamp | None = None
+    expiry_time_risk_ts: NanosecondTimestamp | None = None
+    owner_declared_stop: ExactDecimal | None = None
+    owner_risk_budget: ExactDecimal | None = None
+    option_decay_limit: ExactDecimal | None = None
+    broker_working_stop_status: BrokerWorkingStopStatus
+    evidence_refs: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_thesis(self) -> ThesisInvalidation:
+        if self.structural_invalidation_price <= 0:
+            raise ValueError("structural invalidation price must be positive")
+        if (
+            self.structural_warning_distance is not None
+            and self.structural_warning_distance < 0
+        ):
+            raise ValueError("structural warning distance cannot be negative")
+        if self.owner_declared_stop is not None and self.owner_declared_stop <= 0:
+            raise ValueError("owner-declared stop must be positive")
+        if self.owner_risk_budget is not None and self.owner_risk_budget <= 0:
+            raise ValueError("owner risk budget must be positive")
+        if self.option_decay_limit is not None and self.option_decay_limit <= 0:
+            raise ValueError("option decay limit must be positive")
+        return self
+
+
+class UnderlyingQuote(GuardianModel):
+    symbol: NonEmpty
+    bid: ExactDecimal | None = None
+    ask: ExactDecimal | None = None
+    event_time_utc: NanosecondTimestamp
+    available_time_utc: NanosecondTimestamp
+    quality: QuoteQuality
+    translated_reference_symbol: NonEmpty | None = None
+    basis_translation_verified: bool = Field(default=False, strict=True)
+    source_watermark: NonNegativeInteger | None = None
+    evidence_refs: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_translation(self) -> UnderlyingQuote:
+        if self.event_time_utc > self.available_time_utc:
+            raise ValueError("event_time_utc must not follow available_time_utc")
+        if self.basis_translation_verified and self.translated_reference_symbol is None:
+            raise ValueError("verified basis translation requires a reference symbol")
+        return self
+
+
+class OptionLegQuote(GuardianModel):
+    leg_id: VersionedIdentifier
+    bid: ExactDecimal | None = None
+    ask: ExactDecimal | None = None
+    event_time_utc: NanosecondTimestamp
+    available_time_utc: NanosecondTimestamp
+    quality: QuoteQuality
+    greek_quality: GreekQuality = "not_provided"
+    source_watermark: NonNegativeInteger | None = None
+    evidence_refs: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_quote_times(self) -> OptionLegQuote:
+        if self.event_time_utc > self.available_time_utc:
+            raise ValueError("event_time_utc must not follow available_time_utc")
+        return self
+
+
+class InjectedSessionSchedule(GuardianModel):
+    """Calendar-resolved timestamps for one session.
+
+    Half-days and holiday-shifted settlement are represented by the injected
+    timestamps and flags. This record does not store exchange clock literals.
+    """
+
+    session_date: SessionDate
+    is_half_day: bool = Field(default=False, strict=True)
+    is_expiration_session: bool = Field(default=False, strict=True)
+    rth_close_ts: NanosecondTimestamp | None = None
+    broker_closeout_start_ts: NanosecondTimestamp | None = None
+    dne_deadline_ts: NanosecondTimestamp | None = None
+    underlying_reference_close_ts: NanosecondTimestamp | None = None
+    expiration_day_trading_close_ts: NanosecondTimestamp | None = None
+    expiration_afternoon_start_ts: NanosecondTimestamp | None = None
+    prior_day_rth_close_ts: NanosecondTimestamp | None = None
+    prior_day_curb_hard_cutoff_ts: NanosecondTimestamp | None = None
+    evidence_refs: tuple[NonEmpty, ...] = ()
+
+
+class ReadOnlySuggestion(GuardianModel):
+    """Final Verifier review prompt. Never executable and never an order."""
+
+    prompt_id: VersionedIdentifier
+    kind: SuggestionKind
+    read_only: Literal[True] = True
+    executable: Literal[False] = False
+    order_placed: Literal[False] = False
+    stop_modified: Literal[False] = False
+    exit_claimed: Literal[False] = False
+    final_verifier_review_required: Literal[True] = True
+    record_kind: Literal["guardian-review-prompt"] = "guardian-review-prompt"
+    loss_claim: Literal["none"] = "none"
+    expires_at_utc: NanosecondTimestamp
+    evidence_refs: tuple[NonEmpty, ...]
+    invalidation_reference_symbol: NonEmpty
+    detail: NonEmpty
+
+
+class GuardianEvaluation(GuardianModel):
+    """Causal evaluation at an injected as-of time."""
+
+    evaluation_id: VersionedIdentifier
+    correlation_id: NonEmpty
+    as_of_ts: NanosecondTimestamp
+    code_version: CodeVersion
+    owner_config_version: OwnerConfigReference
+    config_id: VersionedIdentifier
+    guardian_record_version: Literal["guardian:1"] = GUARDIAN_RECORD_VERSION
+    settlement_profile: SettlementProfile
+    primary_state: PrimaryState
+    secondary_flags: tuple[str, ...]
+    suggestions: tuple[ReadOnlySuggestion, ...]
+    structure_observation: StructureObservation | None = None
+    premium_suppressed: bool = Field(strict=True)
+    pnl_suppressed: bool = Field(strict=True)
+    option_premium: ExactDecimal | None = None
+    unrealized_pnl: ExactDecimal | None = None
+    greek_quality: ReportedGreekQuality
+    sentinel_status: SentinelStatus
+    sentinel_effective_status: Literal["GREEN", "AMBER", "RED"]
+    certainty_multiplier: ExactDecimal
+    analysis_permitted: bool = Field(strict=True)
+    defined_risk: bool = Field(strict=True)
+    owner_declared_stop: ExactDecimal | None = None
+    broker_working_stop_status: BrokerWorkingStopStatus
+    dne_guaranteed_on_half_day: bool = Field(strict=True)
+    exit_claimed: Literal[False] = False
+    stop_modified: Literal[False] = False
+    order_placed: Literal[False] = False
+    limitations: tuple[NonEmpty, ...]
+    detail_notes: tuple[NonEmpty, ...]
+    evidence_refs: tuple[NonEmpty, ...]
+    source_watermarks: dict[str, NonNegativeInteger]
+
+    @model_validator(mode="after")
+    def validate_evaluation(self) -> GuardianEvaluation:
+        unknown = set(self.secondary_flags) - SECONDARY_FLAGS
+        if unknown:
+            raise ValueError("secondary flag is not recognized")
+        if len(self.secondary_flags) != len(set(self.secondary_flags)):
+            raise ValueError("secondary flags must be unique")
+        if self.premium_suppressed and self.option_premium is not None:
+            raise ValueError("suppressed premium cannot carry a number")
+        if self.pnl_suppressed and self.unrealized_pnl is not None:
+            raise ValueError("suppressed P&L cannot carry a number")
+        if not self.premium_suppressed and self.option_premium is None:
+            raise ValueError("usable premium must be present")
+        if not self.pnl_suppressed and self.unrealized_pnl is None:
+            raise ValueError("usable P&L must be present")
+        if self.primary_state == "CONFIRMATION_REQUIRED" and self.suggestions:
+            raise ValueError("confirmation required blocks dependent suggestions")
+        if self.exit_claimed or self.stop_modified or self.order_placed:
+            raise ValueError("guardian cannot claim an exit, stop change, or order")
+        object.__setattr__(
+            self,
+            "source_watermarks",
+            MappingProxyType(dict(self.source_watermarks)),
+        )
+        return self
+
+    @field_serializer("source_watermarks")
+    def serialize_source_watermarks(self, value: MappingProxyType) -> dict[str, int]:
+        return dict(value)
+
+
+class GuardianEvaluationRequest(GuardianModel):
+    evaluation_id: VersionedIdentifier
+    correlation_id: NonEmpty
+    as_of_ts: NanosecondTimestamp
+    code_version: CodeVersion
+    owner_config_version: OwnerConfigReference
+    position: ConfirmedPosition
+    thesis: ThesisInvalidation
+    settlement: SettlementContext
+    schedule: InjectedSessionSchedule
+    config: GuardianScheduleConfig
+    underlying_quote: UnderlyingQuote | None = None
+    option_quotes: tuple[OptionLegQuote, ...] = ()
+    sentinel_gate: SentinelGate
+
+    @model_validator(mode="after")
+    def validate_request(self) -> GuardianEvaluationRequest:
+        if self.position.correlation_id != self.correlation_id:
+            raise ValueError("position correlation_id must match the request")
+        if self.thesis.correlation_id != self.correlation_id:
+            raise ValueError("thesis correlation_id must match the request")
+        quote_ids = [quote.leg_id for quote in self.option_quotes]
+        if len(quote_ids) != len(set(quote_ids)):
+            raise ValueError("option quote leg IDs must be unique")
+        return self
+
+
+class WatchdogObservation(GuardianModel):
+    as_of_ts: NanosecondTimestamp
+    process_heartbeat_ts: NanosecondTimestamp | None = None
+    feed_heartbeat_ts: NanosecondTimestamp | None = None
+    monitoring_available: bool = Field(strict=True)
+    code_version: CodeVersion
+    alert_id: VersionedIdentifier
+
+
+class WatchdogAlert(GuardianModel):
+    """Liveness alert. Emission has no side effects."""
+
+    alert_id: VersionedIdentifier
+    as_of_ts: NanosecondTimestamp
+    code_version: CodeVersion
+    state: Literal["LIVE", "STALE", "DEAD", "MONITORING_UNAVAILABLE"]
+    process_state: Literal["live", "stale", "dead", "unavailable"]
+    feed_state: Literal["live", "stale", "dead", "unavailable"]
+    automated_monitoring_available: bool = Field(strict=True)
+    owner_must_check_broker_directly: bool = Field(strict=True)
+    side_effects: Literal["none"] = "none"
+    read_only: Literal[True] = True
+    order_placed: Literal[False] = False
+    stop_modified: Literal[False] = False
+    exit_claimed: Literal[False] = False
+    detail: NonEmpty

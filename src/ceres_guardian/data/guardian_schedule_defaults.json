@@ -1,0 +1,52 @@
+{
+  "config_id": "guardian-schedule:defaults",
+  "effective_from_local": "2026-12-12",
+  "timezone": "America/New_York",
+  "warning_lead_ns": 900000000000,
+  "pin_window_lead_ns": 3600000000000,
+  "quote_staleness_limit_ns": 60000000000,
+  "pin_distance": "1",
+  "review_prompt_ttl_ns": 300000000000,
+  "citations": [
+    "https://robinhood.com/us/en/support/articles/options-trading-hours/",
+    "https://www.cboe.com/about/hours/us-options/",
+    "https://www.cboe.com/en/tradable-products/sp-500/spx-options/spx-specifications/"
+  ],
+  "profiles": [
+    {
+      "profile": "PHYSICAL_STANDARD",
+      "broker_auto_closeout_applies": true,
+      "dne_guaranteed_on_half_day": false,
+      "rth_close": "16:00",
+      "broker_closeout_start": "15:30",
+      "dne_deadline": "17:00"
+    },
+    {
+      "profile": "PHYSICAL_LATE_CLOSE",
+      "broker_auto_closeout_applies": true,
+      "dne_guaranteed_on_half_day": false,
+      "rth_close": "16:15",
+      "broker_closeout_start": "15:45",
+      "underlying_reference_close": "16:00",
+      "dne_deadline": "17:00"
+    },
+    {
+      "profile": "CASH_INDEX_PM",
+      "broker_auto_closeout_applies": false,
+      "dne_guaranteed_on_half_day": false,
+      "expiration_day_trading_close": "16:00"
+    },
+    {
+      "profile": "CASH_INDEX_AM",
+      "broker_auto_closeout_applies": false,
+      "dne_guaranteed_on_half_day": false,
+      "prior_day_rth_close": "16:15",
+      "prior_day_curb_hard_cutoff": "17:00"
+    }
+  ],
+  "watchdog": {
+    "heartbeat_stale_after_ns": 30000000000,
+    "heartbeat_dead_after_ns": 90000000000,
+    "feed_stale_after_ns": 30000000000
+  }
+}
