@@ -43,7 +43,7 @@ after execution:
 | `uv run ruff check .` | Exit 0; all checks passed. |
 | `uv run ruff format --check .` | Exit 0; 48 files already formatted. |
 | `uv run python -m ceres_contracts.schema --check` | Exit 0; schema is current. |
-| `uv run pytest -q` | Exit 0; 1109 passed, 0 skipped. |
+| `uv run pytest -q` | Exit 0; 1115 passed, 0 skipped. |
 | GitHub pull-request checks | 8/8 green, including Ubuntu and Windows Python jobs. |
 | `git hash-object uv.lock` | `f8bf753757c5f8da04f3d952f29b9abc83e9f798`, identical to base SHA `207ae4c192194da5148d8c66814ed4141bba807e`. |
 
