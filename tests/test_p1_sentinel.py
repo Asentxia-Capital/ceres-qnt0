@@ -287,11 +287,28 @@ def evaluation_request(
             if dependency is None:
                 bound_recovery.append(proof)
                 continue
-            fingerprint_input = (
-                dependency.registry.model_dump_json()
-                if isinstance(dependency, EntitlementDependencySignal)
-                else dependency.model_dump_json()
-            )
+            if isinstance(dependency, EntitlementDependencySignal):
+                policy = next(
+                    (
+                        item.entitlement_policy
+                        for item in required
+                        if item.dependency_id == proof.dependency_id
+                    ),
+                    None,
+                )
+                matches = [
+                    record
+                    for record in dependency.registry.records
+                    if record.source == dependency.source
+                    and record.entitlement_policy == policy
+                ]
+                fingerprint_input = (
+                    matches[0].model_dump_json()
+                    if matches
+                    else dependency.model_dump_json()
+                )
+            else:
+                fingerprint_input = dependency.model_dump_json()
             dependency_fingerprint = hashlib.sha256(
                 fingerprint_input.encode()
             ).hexdigest()
@@ -2097,6 +2114,157 @@ def test_duplicate_previous_health_is_discarded_as_continuity() -> None:
 
     assert result.gate.status == "RED"
     assert "recovery-proof-incomplete" in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_malformed_duplicate_previous_health_cannot_fail_open() -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    malformed = previous.model_dump()
+    malformed["status"] = "not-a-status"
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(),),
+            evaluation_time_utc=EVALUATION_TIME + 1,
+            feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+            previous=(previous, malformed),
+        )
+    )
+
+    assert result.gate.status == "RED"
+    assert "recovery-proof-incomplete" in reason_codes(result)
+
+
+@pytest.mark.parametrize(
+    "dependency_id",
+    (
+        ["dependency:feed"],
+        {"dependency_id": "dependency:feed"},
+        {"dependency:feed"},
+    ),
+)
+@P1_SENTINEL
+def test_unhashable_previous_health_dependency_id_is_quarantined(
+    dependency_id: object,
+) -> None:
+    previous = evaluate_sentinel(healthy_evaluation_request()).dependency_health[0]
+    malformed = previous.model_dump()
+    malformed["dependency_id"] = dependency_id
+    base = evaluation_request(
+        (requirement(),),
+        evaluation_time_utc=EVALUATION_TIME + 1,
+        feeds=(feed_signal(evaluation_time_utc=EVALUATION_TIME + 1),),
+    ).model_dump()
+    payload = base | {"previous_health": (previous.model_dump(), malformed)}
+
+    request = SentinelEvaluationRequest.model_validate(payload)
+    solo = SentinelEvaluationRequest.model_validate(
+        base | {"previous_health": (malformed,)}
+    )
+
+    assert request.previous_health == (previous,)
+    assert solo.previous_health == ()
+    assert all(isinstance(item.dependency_id, str) for item in request.previous_health)
+
+
+@P1_SENTINEL
+def test_feed_evaluation_does_not_copy_seen_event_ids_per_observation() -> None:
+    feed_source = (
+        (SOURCE_ROOT / "ceres_sentinel" / "service.py")
+        .read_text(encoding="utf-8")
+        .split("def _evaluate_feed", 1)[1]
+        .split("\ndef ", 1)[0]
+    )
+    assert "set(seen_event_ids)" not in feed_source
+    prior = observation()
+    correction = observation(
+        event_id="event:revision",
+        sequence_number=11,
+        source_watermark=11,
+        revision=1,
+        correction=True,
+        supersedes_event_id="event:one",
+        event_time_utc=EVALUATION_TIME - 5,
+        provider_time_utc=EVALUATION_TIME - 4,
+        received_time_utc=EVALUATION_TIME - 3,
+        available_time_utc=EVALUATION_TIME - 2,
+    )
+    self_correction = observation(
+        event_id="event:self",
+        sequence_number=12,
+        source_watermark=12,
+        revision=1,
+        correction=True,
+        supersedes_event_id="event:self",
+        event_time_utc=EVALUATION_TIME - 4,
+        provider_time_utc=EVALUATION_TIME - 3,
+        received_time_utc=EVALUATION_TIME - 2,
+        available_time_utc=EVALUATION_TIME - 1,
+    )
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement(expected_watermark=12),),
+            feeds=(
+                feed_signal(
+                    observations=(prior, correction, self_correction),
+                    source_watermark=12,
+                ),
+            ),
+            recovery=(
+                recovery_proof(
+                    "dependency:feed",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=12,
+                ),
+            ),
+        )
+    )
+
+    assert "correction-applied" in reason_codes(result)
+    assert "correction-target-unknown" in reason_codes(result)
+
+
+@P1_SENTINEL
+def test_unrelated_entitlement_record_does_not_suppress_healthy_feed() -> None:
+    base = entitlement_registry()
+    other_payload = base.records[0].model_dump()
+    other_payload["source"] = "other-provider"
+    other_payload["entitlement_policy"] = "entitlement:other"
+    other_payload["evidence_refs"] = ("owner-synthetic:other",)
+    other = ProviderEntitlement.model_validate(other_payload)
+    combined = EntitlementRegistry(
+        schema_version="1.0.0",
+        records=(base.records[0], other),
+    )
+    proof = recovery_proof(
+        "dependency:entitlement",
+        evaluation_time_utc=EVALUATION_TIME,
+        watermark=EVALUATION_TIME - 100,
+    )
+    first = evaluate_sentinel(
+        evaluation_request(
+            (requirement("entitlement"),),
+            entitlements=(entitlement_dependency(registry=base),),
+            recovery=(proof,),
+        )
+    )
+    assert first.gate.status == "GREEN"
+    later = EVALUATION_TIME + 1
+    second = evaluate_sentinel(
+        evaluation_request(
+            (requirement("entitlement"),),
+            evaluation_time_utc=later,
+            entitlements=(
+                entitlement_dependency(registry=combined, evaluation_time_utc=later),
+            ),
+            previous=first.dependency_health,
+        )
+    )
+
+    assert second.gate.status == "GREEN"
+    assert (
+        second.dependency_health[0].dependency_fingerprint
+        == first.dependency_health[0].dependency_fingerprint
+    )
 
 
 @P1_SENTINEL

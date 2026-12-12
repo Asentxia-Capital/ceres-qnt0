@@ -270,10 +270,15 @@ class TimestampMapping(CeresBaseModel):
                 raise ValueError(
                     "next-business-day-0800-et requires second or date-only precision"
                 )
-        if self.precision == "date-only" and self.mapping_kind not in {
-            "release-calendar",
-            "next-business-day-0800-et",
-        }:
+        if (
+            self.canonical_field == "available_time_utc"
+            and self.precision == "date-only"
+            and self.mapping_kind
+            not in {
+                "release-calendar",
+                "next-business-day-0800-et",
+            }
+        ):
             raise ValueError(
                 "date-only precision requires a calendar availability mapping"
             )

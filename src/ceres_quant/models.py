@@ -97,11 +97,11 @@ def discount_factor_consistent(
 ) -> bool:
     """True when discount_factor matches exp(-rate * tte) within tolerance."""
     expected = math.exp(-rate * tte_years)
-    scale = max(abs(expected), 1.0)
-    return math.isfinite(expected) and (
-        abs(discount_factor - expected)
-        <= DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE * scale
-    )
+    if not math.isfinite(expected) or expected == 0.0:
+        return False
+    return abs(
+        discount_factor - expected
+    ) <= DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE * abs(expected)
 
 
 class QuantModel(BaseModel):

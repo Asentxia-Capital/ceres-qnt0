@@ -960,7 +960,8 @@ class SqliteStorage:
         )
         temp_path = staging_directory / "database.sqlite3"
         target: apsw.Connection | None = None
-        backup_old_path: Path | None = None
+        parked_sidecars: list[tuple[Path, Path]] = []
+        rollback_path: Path | None = None
         new_backup_published = False
         backup_committed = False
         published_inode: tuple[int, int] | None = None
@@ -981,24 +982,39 @@ class SqliteStorage:
             target.close()
             target = None
             fsync_file(temp_path)
+            # Fold any published WAL into the current main file before its
+            # sidecar names are removed. A crash after that checkpoint can
+            # still read the previous backup without those sidecars.
+            SqliteStorage._checkpoint_published_backup(destination)
+            SqliteStorage._park_sqlite_sidecars(destination, parked_sidecars)
+            rollback_path: Path | None = None
             if destination.exists():
-                backup_old_path = staging_directory / "previous-backup.sqlite3"
-                if backup_old_path.exists():
+                rollback_path = destination.with_name(
+                    f".{destination.name}.previous-{uuid.uuid4().hex}"
+                )
+                if rollback_path.exists():
                     raise FileExistsError(
-                        f"backup preservation path exists: {backup_old_path}"
+                        f"backup preservation path exists: {rollback_path}"
                     )
-                os.replace(destination, backup_old_path)
+                # Keep the published name in place until atomic replacement.
+                os.link(destination, rollback_path)
                 fsync_directory(destination.parent)
-            os.link(temp_path, destination)
+                os.replace(temp_path, destination)
+            else:
+                os.link(temp_path, destination)
             published_stat = destination.stat()
             published_inode = (published_stat.st_dev, published_stat.st_ino)
             new_backup_published = True
-            temp_path.unlink()
+            if temp_path.exists():
+                temp_path.unlink()
             fsync_directory(destination.parent)
             backup_committed = True
-            if backup_old_path is not None:
+            if rollback_path is not None or parked_sidecars:
                 try:
-                    backup_old_path.unlink()
+                    if rollback_path is not None:
+                        rollback_path.unlink()
+                    for _, parked in parked_sidecars:
+                        parked.unlink()
                     fsync_directory(destination.parent)
                 except OSError as cleanup_error:
                     LOGGER.warning(
@@ -1017,16 +1033,25 @@ class SqliteStorage:
             if not backup_committed:
                 if new_backup_published and destination.exists():
                     SqliteStorage._unlink_if_owned(destination, published_inode)
-                if backup_old_path is not None and backup_old_path.exists():
+                if rollback_path is not None and rollback_path.exists():
                     if destination.exists():
                         SqliteStorage._preserve_unrestored(
-                            backup_old_path,
+                            rollback_path,
                             destination,
                             "backup",
                         )
                     else:
-                        os.link(backup_old_path, destination)
-                        backup_old_path.unlink()
+                        os.link(rollback_path, destination)
+                        rollback_path.unlink()
+                for original, parked in parked_sidecars:
+                    if parked.exists() and not original.exists():
+                        os.replace(parked, original)
+                    elif parked.exists():
+                        SqliteStorage._preserve_unrestored(
+                            parked,
+                            original,
+                            "backup",
+                        )
                 fsync_directory(destination.parent)
             raise
         finally:
@@ -1171,6 +1196,42 @@ class SqliteStorage:
                 restore_lock_token,
             )
         return destination
+
+    @staticmethod
+    def _checkpoint_published_backup(destination: Path) -> None:
+        """Make a published backup readable without its current WAL sidecars."""
+        sidecars = (Path(f"{destination}-wal"), Path(f"{destination}-shm"))
+        if not destination.is_file() or not any(path.exists() for path in sidecars):
+            return
+        connection = apsw.Connection(str(destination))
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _park_sqlite_sidecars(
+        destination: Path,
+        parked: list[tuple[Path, Path]],
+    ) -> None:
+        """Move leftover destination WAL sidecars off the published names.
+
+        A replacement main file must not be opened beside the previous
+        destination's ``-wal``/``-shm`` files. Each successful move is recorded
+        before the next one. Those sidecars are parked beside the destination,
+        not inside the staging directory, so an in-process failure can restore
+        them without hiding the published backup.
+        """
+        for sidecar in (Path(f"{destination}-wal"), Path(f"{destination}-shm")):
+            if not sidecar.exists():
+                continue
+            parked_path = destination.with_name(
+                f".{sidecar.name}.parked-{uuid.uuid4().hex}"
+            )
+            if parked_path.exists():
+                raise FileExistsError(f"backup sidecar park path exists: {parked_path}")
+            os.replace(sidecar, parked_path)
+            parked.append((sidecar, parked_path))
 
     @staticmethod
     def _remove_paths(*paths: Path) -> None:

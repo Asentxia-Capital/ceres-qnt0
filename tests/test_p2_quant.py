@@ -1448,3 +1448,80 @@ def test_ceres_quant_imports_are_stdlib_math_and_contracts_only() -> None:
                 assert node.module.split(".")[0] in allowed, (
                     f"{path.name}: {node.module}"
                 )
+
+
+@P2_QUANT_04
+def test_american_iv_solves_root_above_invalid_low_vol_lattice() -> None:
+    spot = 100.0
+    strike = 100.0 * math.exp(0.05)
+    rate = 0.05
+    volatility = 0.004
+    priced = crr_price(
+        "call",
+        style="american",
+        spot=spot,
+        strike=strike,
+        rate=rate,
+        tte_years=1.0,
+        volatility=volatility,
+        steps=200,
+    )
+    assert priced.status == "ok"
+    solved = solve_iv_american(
+        "call",
+        market_price=priced.price,
+        spot=spot,
+        strike=strike,
+        rate=rate,
+        tte_years=1.0,
+        steps=200,
+    )
+    assert solved.status == "ok"
+    assert solved.implied_volatility is not None
+    assert abs(solved.implied_volatility - volatility) < 1e-4
+
+
+@P2_QUANT_01
+def test_extreme_forward_strike_ratio_is_typed_rejection() -> None:
+    priced = price_european(
+        "call",
+        forward=1e-300,
+        strike=1e300,
+        discount_factor=1.0,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert priced.status == "rejected"
+    assert priced.rejection.reason == "invalid-input"
+    assert "extreme" in priced.rejection.detail
+    greeks = greeks_european(
+        "call",
+        forward=1e-300,
+        strike=1e300,
+        discount_factor=1.0,
+        rate=0.0,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert greeks.status == "rejected"
+    assert greeks.rejection.reason == "invalid-input"
+    assert "extreme" in greeks.rejection.detail
+
+
+@P2_QUANT_02
+def test_discount_consistency_uses_true_relative_tolerance() -> None:
+    from ceres_quant.models import discount_factor_consistent
+
+    assert discount_factor_consistent(1e-9, 20.0, 1.0) is False
+    rejected = greeks_european(
+        "call",
+        forward=100.0,
+        strike=100.0,
+        discount_factor=1e-9,
+        rate=20.0,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert rejected.status == "rejected"
+    assert rejected.rejection.reason == "invalid-input"
+    assert "discount_factor" in rejected.rejection.detail

@@ -527,19 +527,55 @@ def test_market_snapshot_watermarks_are_strict_non_negative(
 def test_replay_manifest_watermarks_are_strict_non_negative(
     source_watermarks: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError):
-        ReplayManifest.model_validate(
-            {
-                "manifest_id": "manifest:1",
-                "replay_id": "replay:1",
-                "seed": 0,
-                "source_watermarks": source_watermarks,
-                "event_ids": [],
-                "start_time_utc": 0,
-                "end_time_utc": 1,
-                "created_time_utc": 2,
-            }
-        )
+    payload = {
+        "schema_version": "1.0.0",
+        "manifest_id": "manifest:1",
+        "replay_id": "replay:1",
+        "seed": 0,
+        "source_watermarks": {"source": 0},
+        "event_ids": [],
+        "start_time_utc": 0,
+        "end_time_utc": 1,
+        "created_time_utc": 2,
+    }
+    accepted = ReplayManifest.model_validate(payload)
+    assert accepted.source_watermarks["source"] == 0
+    payload["source_watermarks"] = source_watermarks
+    with pytest.raises(ValidationError, match="source_watermarks"):
+        ReplayManifest.model_validate(payload)
+
+
+@P1_CONTRACT_04
+def test_validated_watermark_mappings_are_immutable() -> None:
+    snapshot = MarketSnapshot.model_validate(load_fixture("market_snapshot.json"))
+    manifest = ReplayManifest.model_validate(
+        {
+            "schema_version": "1.0.0",
+            "manifest_id": "manifest:1",
+            "replay_id": "replay:1",
+            "seed": 0,
+            "source_watermarks": {"source": 0},
+            "event_ids": [],
+            "start_time_utc": 0,
+            "end_time_utc": 1,
+            "created_time_utc": 2,
+        }
+    )
+    snapshot_key = next(iter(snapshot.source_watermarks))
+    with pytest.raises(TypeError):
+        snapshot.source_watermarks[snapshot_key] = snapshot.source_watermarks[
+            snapshot_key
+        ]
+    with pytest.raises(TypeError):
+        manifest.source_watermarks["source"] = 1
+    assert type(snapshot.model_dump()["source_watermarks"]) is dict
+    assert type(manifest.model_dump()["source_watermarks"]) is dict
+    assert (
+        MarketSnapshot.model_validate(snapshot.model_dump()).source_watermarks[
+            snapshot_key
+        ]
+        == snapshot.source_watermarks[snapshot_key]
+    )
 
 
 @P1_CONTRACT_04

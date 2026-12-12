@@ -465,6 +465,22 @@ class SentinelEvaluationRequest(CeresBaseModel):
             payload["previous_health"] = ()
             return payload
 
+        identifiable_ids: list[str] = []
+        for raw_health in raw_history:
+            candidate = (
+                raw_health.model_dump()
+                if isinstance(raw_health, DependencyHealth)
+                else raw_health
+            )
+            if isinstance(candidate, dict):
+                dependency_id = candidate.get("dependency_id")
+                if isinstance(dependency_id, str) and dependency_id:
+                    identifiable_ids.append(dependency_id)
+        duplicate_ids = {
+            dependency_id
+            for dependency_id in set(identifiable_ids)
+            if identifiable_ids.count(dependency_id) > 1
+        }
         valid: list[DependencyHealth] = []
         for raw_health in raw_history:
             candidate = (
@@ -472,6 +488,12 @@ class SentinelEvaluationRequest(CeresBaseModel):
                 if isinstance(raw_health, DependencyHealth)
                 else raw_health
             )
+            if isinstance(candidate, dict):
+                dependency_id = candidate.get("dependency_id")
+                # Set membership hashes the id. List, dict, and set ids are
+                # malformed and must be quarantined before that lookup.
+                if not isinstance(dependency_id, str) or dependency_id in duplicate_ids:
+                    continue
             try:
                 valid.append(DependencyHealth.model_validate(candidate))
             except (ValidationError, TypeError, ValueError):

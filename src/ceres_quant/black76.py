@@ -115,9 +115,15 @@ def _d1_d2(
 ) -> tuple[float, float]:
     root_t = math.sqrt(tte_years)
     vol_root_t = volatility * root_t
-    d1 = (
-        math.log(forward / strike) + 0.5 * volatility * vol_root_t * root_t
-    ) / vol_root_t
+    if vol_root_t == 0.0 or not math.isfinite(vol_root_t):
+        raise ArithmeticError("volatility term is not finite")
+    ratio = forward / strike
+    if ratio == 0.0 or not math.isfinite(ratio):
+        raise ArithmeticError("forward/strike is outside the finite domain")
+    log_moneyness = math.log(forward) - math.log(strike)
+    if not math.isfinite(log_moneyness):
+        raise ArithmeticError("log moneyness is not finite")
+    d1 = (log_moneyness + 0.5 * volatility * vol_root_t * root_t) / vol_root_t
     return d1, d1 - vol_root_t
 
 
