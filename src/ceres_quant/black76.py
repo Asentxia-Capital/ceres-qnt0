@@ -13,6 +13,13 @@ Conventions (explicit, per plan 5.4.1):
 
 All public functions fail closed: missing or invalid inputs return a typed
 ``PricingRejection`` instead of a guessed number.
+
+Negative rates are rejected. ``greeks_european`` also rejects a discount
+factor that is not within ``DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE`` (1e-8
+relative) of ``exp(-rate * tte_years)``. A computed price in
+``[-PRICE_ROUNDING_TOLERANCE, 0)`` (1e-12) is clamped to 0 before validation;
+a more negative computed price is rejected. This removes binary64 underflow
+on deep-OTM puts without treating a genuine negative price as zero.
 """
 
 from __future__ import annotations
@@ -20,11 +27,16 @@ from __future__ import annotations
 import math
 
 from .models import (
+    DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE,
+    NEGATIVE_RATE_DETAIL,
+    PRICE_ROUNDING_TOLERANCE,
     Greeks,
     GreeksOutcome,
     OptionRight,
     PriceOutcome,
     PricingRejection,
+    clamp_price_artifact,
+    discount_factor_consistent,
 )
 
 _OPTION_RIGHTS = ("call", "put")
@@ -109,6 +121,21 @@ def _d1_d2(
     return d1, d1 - vol_root_t
 
 
+def _accept_price(price: float) -> float | PricingRejection:
+    """Clamp a sub-tolerance negative artifact; reject a genuine negative."""
+    if not math.isfinite(price):
+        return PricingRejection(
+            reason="invalid-input",
+            detail="computed price is not finite for these inputs",
+        )
+    if price < -PRICE_ROUNDING_TOLERANCE:
+        return PricingRejection(
+            reason="invalid-input",
+            detail="computed price is negative beyond rounding tolerance",
+        )
+    return clamp_price_artifact(price)
+
+
 def _price_core(
     option_right: str,
     forward: float,
@@ -150,15 +177,10 @@ def price_european(
                 detail="inputs too extreme for a finite computation",
             ),
         )
-    if not math.isfinite(price):
-        return PriceOutcome(
-            status="rejected",
-            rejection=PricingRejection(
-                reason="invalid-input",
-                detail="computed price is not finite for these inputs",
-            ),
-        )
-    return PriceOutcome(status="ok", price=price)
+    accepted = _accept_price(price)
+    if isinstance(accepted, PricingRejection):
+        return PriceOutcome(status="rejected", rejection=accepted)
+    return PriceOutcome(status="ok", price=accepted)
 
 
 def greeks_european(
@@ -189,6 +211,25 @@ def greeks_european(
                 detail="rate must be a finite number",
             ),
         )
+    if rate < 0.0:
+        return GreeksOutcome(
+            status="rejected",
+            rejection=PricingRejection(
+                reason="invalid-input",
+                detail=NEGATIVE_RATE_DETAIL,
+            ),
+        )
+    if not discount_factor_consistent(discount_factor, rate, tte_years):
+        return GreeksOutcome(
+            status="rejected",
+            rejection=PricingRejection(
+                reason="invalid-input",
+                detail=(
+                    "discount_factor must match exp(-rate * tte_years) within "
+                    f"relative tolerance {DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE}"
+                ),
+            ),
+        )
     try:
         d1, d2 = _d1_d2(forward, strike, tte_years, volatility)
         root_t = math.sqrt(tte_years)
@@ -217,6 +258,14 @@ def greeks_european(
                 detail="inputs too extreme for a finite computation",
             ),
         )
+    accepted = _accept_price(price)
+    if isinstance(accepted, PricingRejection):
+        return GreeksOutcome(status="rejected", rejection=accepted)
+    price = accepted
+    rho = -tte_years * price
+    theta = rate * price - discount_factor * forward * pdf_d1 * volatility / (
+        2.0 * root_t
+    )
     if not all(
         math.isfinite(value) for value in (price, delta, gamma, theta, vega, rho)
     ):

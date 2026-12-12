@@ -35,9 +35,14 @@ the configured registry rather than market-hour literals in test code.
 
 ## Verification commands
 
-The following commands are acceptance gates. Observed results were recorded at
-Phase 1 acceptance (pre-WP-10); a post-WP-10 run observes 54 formatted files
-and 1668 passed tests:
+The following commands are acceptance gates. Observed results in the table
+were recorded at Phase 1 acceptance (pre-WP-10) and are not replaced by later
+runs.
+
+**VERIFIED (local command output, 2026-12-12)** — A later Round 1 remediation
+run of `uv run ruff format --check .` reported 54 files already formatted, and
+`uv run pytest -q` reported 1696 passed, 0 skipped. That run is not the Phase
+1 acceptance gate.
 
 | Command | Observed evidence |
 | --- | --- |
@@ -155,4 +160,5 @@ SEPARATE pending owner decision and are NOT granted by this approval.
 CI/test evidence does not approve Phase 2; this section records the explicit
 owner decision that does, within the scope above.
 
-No signature, date, or live authorization is prefilled.
+No signature or live authorization is prefilled. The owner-confirmed date
+records when this scoped approval was given.

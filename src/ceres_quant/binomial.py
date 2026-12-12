@@ -17,13 +17,23 @@ Dividend handling:
   time is treated as already detached at that node.
 
 All public functions fail closed with a typed ``PricingRejection``.
+
+Negative rates are rejected, matching Black-76 and the implied-volatility
+solver. A negative rate is not representable under the ``(0, 1]`` discount
+convention.
 """
 
 from __future__ import annotations
 
 import math
 
-from .models import OptionRight, OptionStyle, PriceOutcome, PricingRejection
+from .models import (
+    NEGATIVE_RATE_DETAIL,
+    OptionRight,
+    OptionStyle,
+    PriceOutcome,
+    PricingRejection,
+)
 
 MAX_CRR_STEPS = 10_000
 
@@ -88,6 +98,8 @@ def _validate_inputs(
         return PricingRejection(
             reason="invalid-input", detail="continuous_yield cannot be negative"
         )
+    if rate < 0.0:
+        return PricingRejection(reason="invalid-input", detail=NEGATIVE_RATE_DETAIL)
     if not 1 <= steps <= MAX_CRR_STEPS:
         return PricingRejection(
             reason="invalid-input",

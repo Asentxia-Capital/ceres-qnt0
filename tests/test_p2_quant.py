@@ -1070,6 +1070,276 @@ def test_extreme_inputs_fail_closed_without_raising() -> None:
 
 
 @P2_QUANT_06
+@pytest.mark.parametrize(("strike", "hours"), [(4075.0, 1.0), (3075.0, 3.0)])
+def test_deep_otm_spx_puts_do_not_raise(strike: float, hours: float) -> None:
+    tte = hours / 24.0 / 365.0
+    rate = 0.04
+    discount = math.exp(-rate * tte)
+    priced = price_european(
+        "put",
+        forward=5000.0,
+        strike=strike,
+        discount_factor=discount,
+        tte_years=tte,
+        volatility=0.5,
+    )
+    assert priced.status == "ok"
+    assert priced.price == 0.0
+    with_greeks = greeks_european(
+        "put",
+        forward=5000.0,
+        strike=strike,
+        discount_factor=discount,
+        rate=rate,
+        tte_years=tte,
+        volatility=0.5,
+    )
+    assert with_greeks.status == "ok"
+    assert with_greeks.price == 0.0
+    assert with_greeks.greeks.rho == 0.0
+    for market_price in (0.0, 1e-12, 0.01, 1.0):
+        solved = solve_iv_european(
+            "put",
+            market_price=market_price,
+            forward=5000.0,
+            strike=strike,
+            discount_factor=discount,
+            tte_years=tte,
+        )
+        assert solved.status in ("ok", "rejected")
+        if solved.status == "rejected":
+            assert solved.rejection.reason in (
+                "no-solution",
+                "arbitrage-bound-violation",
+            )
+
+
+@P2_QUANT_06
+def test_price_rounding_clamps_only_sub_tolerance_artifacts() -> None:
+    from ceres_quant.black76 import _accept_price
+    from ceres_quant.models import PRICE_ROUNDING_TOLERANCE, clamp_price_artifact
+
+    assert PRICE_ROUNDING_TOLERANCE == 1e-12
+    assert clamp_price_artifact(-2.1e-320) == 0.0
+    assert clamp_price_artifact(-1e-15) == 0.0
+    assert clamp_price_artifact(-1e-6) == -1e-6
+    assert _accept_price(-2.1e-320) == 0.0
+    rejected = _accept_price(-1e-6)
+    assert rejected.reason == "invalid-input"
+
+
+@P2_QUANT_04
+@pytest.mark.parametrize(
+    "market_price",
+    (1e-212, 1e-200, 1e-180, 1e-300, 1e-320, 4.151530614711552e-186),
+)
+def test_near_zero_iv_residual_does_not_raise(market_price: float) -> None:
+    solved = solve_iv_european(
+        "call",
+        market_price=market_price,
+        forward=100.0,
+        strike=10000.0,
+        discount_factor=math.exp(-0.01 * 10.0),
+        tte_years=10.0,
+    )
+    assert solved.status == "rejected"
+    assert solved.rejection.reason == "no-solution"
+
+
+@P2_QUANT_04
+def test_brent_zero_denominator_does_not_raise() -> None:
+    from ceres_quant.implied_vol import _brent_root
+
+    def flat_then_rise(point: float) -> float:
+        if point < 0.5:
+            return -1e-320
+        return 1.0
+
+    root = _brent_root(flat_then_rise, 0.0, 1.0, 1e-12, 50)
+    assert root is not None
+
+
+@P2_QUANT_04
+def test_american_iv_rejects_bad_dividends_without_raising() -> None:
+    mismatched = solve_iv_american(
+        "call",
+        market_price=5.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        dividend_times_years=(0.5,),
+        dividend_amounts=(1.0, 2.0),
+    )
+    assert mismatched.status == "rejected"
+    assert mismatched.rejection.reason == "invalid-input"
+    non_numeric = solve_iv_american(
+        "call",
+        market_price=5.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        dividend_times_years=("soon",),
+        dividend_amounts=(1.0,),
+    )
+    assert non_numeric.status == "rejected"
+    assert non_numeric.rejection.reason == "invalid-input"
+    past_expiry = solve_iv_american(
+        "call",
+        market_price=5.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        dividend_times_years=(1.5,),
+        dividend_amounts=(1.0,),
+    )
+    assert past_expiry.status == "rejected"
+    assert past_expiry.rejection.reason == "invalid-input"
+
+
+@P2_QUANT_04
+@pytest.mark.parametrize("max_iterations", (True, 1.5, 0, -1))
+def test_max_iterations_must_be_a_positive_int(max_iterations: object) -> None:
+    european = solve_iv_european(
+        "call",
+        market_price=8.0,
+        forward=100.0,
+        strike=100.0,
+        discount_factor=1.0,
+        tte_years=1.0,
+        max_iterations=max_iterations,
+    )
+    assert european.status == "rejected"
+    assert european.rejection.reason == "invalid-input"
+    american = solve_iv_american(
+        "call",
+        market_price=8.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        max_iterations=max_iterations,
+    )
+    assert american.status == "rejected"
+    assert american.rejection.reason == "invalid-input"
+
+
+@P2_QUANT_04
+@pytest.mark.parametrize("market_price", (0.5, 5.0, 10.0, 15.0, 19.0, 19.9))
+def test_american_put_below_intrinsic_is_arbitrage(market_price: float) -> None:
+    solved = solve_iv_american(
+        "put",
+        market_price=market_price,
+        spot=100.0,
+        strike=120.0,
+        rate=0.05,
+        tte_years=1.0,
+        steps=100,
+    )
+    assert solved.status == "rejected"
+    assert solved.rejection.reason == "arbitrage-bound-violation"
+
+
+@P2_QUANT_04
+@pytest.mark.parametrize("steps", (0, -1, 100_001, True, 1.5))
+def test_american_iv_rejects_bad_steps(steps: object) -> None:
+    solved = solve_iv_american(
+        "call",
+        market_price=8.0,
+        spot=100.0,
+        strike=100.0,
+        rate=0.05,
+        tte_years=1.0,
+        steps=steps,
+    )
+    assert solved.status == "rejected"
+    assert solved.rejection.reason == "invalid-input"
+
+
+@P2_QUANT_06
+def test_greeks_reject_inconsistent_discount_and_negative_rates() -> None:
+    mismatched = greeks_european(
+        "call",
+        forward=100.0,
+        strike=100.0,
+        discount_factor=1.0,
+        rate=0.05,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert mismatched.status == "rejected"
+    assert mismatched.rejection.reason == "invalid-input"
+    assert "discount_factor" in mismatched.rejection.detail
+    consistent = greeks_european(
+        "call",
+        forward=100.0,
+        strike=100.0,
+        discount_factor=math.exp(-0.05),
+        rate=0.05,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert consistent.status == "ok"
+    negative_greeks = greeks_european(
+        "call",
+        forward=100.0,
+        strike=100.0,
+        discount_factor=1.0,
+        rate=-0.01,
+        tte_years=1.0,
+        volatility=0.2,
+    )
+    assert negative_greeks.status == "rejected"
+    assert "cannot be negative" in negative_greeks.rejection.detail
+    lattice = crr_price(
+        "call",
+        style="american",
+        spot=100.0,
+        strike=100.0,
+        rate=-0.01,
+        tte_years=1.0,
+        volatility=0.2,
+        steps=50,
+    )
+    assert lattice.status == "rejected"
+    assert "cannot be negative" in lattice.rejection.detail
+    american = solve_iv_american(
+        "call",
+        market_price=5.0,
+        spot=100.0,
+        strike=100.0,
+        rate=-0.01,
+        tte_years=1.0,
+    )
+    assert american.status == "rejected"
+    assert "cannot be negative" in american.rejection.detail
+    european = solve_iv_european(
+        "call",
+        market_price=5.0,
+        forward=100.0,
+        strike=100.0,
+        discount_factor=1.01,
+        tte_years=1.0,
+    )
+    assert european.status == "rejected"
+    assert european.rejection.reason == "invalid-input"
+    with pytest.raises(ValidationError):
+        GreeksRecord(
+            **_provenance_fields(
+                rate="-0.01",
+                price="1",
+                delta="0.5",
+                gamma="0.01",
+                theta="-1",
+                vega="1",
+                rho="-0.01",
+            )
+        )
+
+
+@P2_QUANT_06
 def test_authority_scan_covers_ceres_quant() -> None:
     spec = importlib.util.spec_from_file_location(
         "ceres_p1_auth_tests",

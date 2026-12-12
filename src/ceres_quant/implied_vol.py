@@ -13,16 +13,26 @@ carries an explicit typed reason:
   ``[lower, upper]`` no-arbitrage band for the contract, beyond a relative
   band tolerance of 1e-12.
 - ``no-solution``: the root lies at or beyond the volatility bracket bounds,
-  or the solver did not converge within ``max_iterations``.
+  the solver did not converge within ``max_iterations``, or a candidate root
+  does not reprice the quote within ``IV_REPRICE_RELATIVE_TOLERANCE``.
 
-Tolerances: the Brent residual convergence test is ``|b - a| <= xtol`` on the
-volatility axis with default ``xtol = 1e-12``; the default bracket is
-``[1e-6, 5.0]`` (0.0001% to 500% annualized); the default iteration cap is
-100. A deterministic 32-point geometric pre-scan locates a sign-changing
-sub-bracket, skipping points where the pricing model is numerically unstable
-(for example a drift-dominated lattice near zero volatility). Repricing the
-solved root reproduces the input price within solver tolerance by
-construction of the root finder.
+Tolerances: the Brent bracket test is ``|b - a| <= xtol`` on the volatility
+axis with default ``xtol = 1e-12``; the default bracket is ``[1e-6, 5.0]``
+(0.0001% to 500% annualized); the default iteration cap is 100. A root is
+``ok`` only after ``_reprice_matches``: the price residual must be within
+``IV_REPRICE_RELATIVE_TOLERANCE`` (1e-8 relative to the market price), or
+exactly zero when the quote is zero. A volatility bracket that collapses
+without meeting that reprice check is ``no-solution``. A deterministic
+32-point geometric pre-scan locates a sign-changing sub-bracket, skipping
+points where the pricing model is numerically unstable (for example a
+drift-dominated lattice near zero volatility).
+
+A zero or non-finite secant or inverse-quadratic denominator falls back to
+bisection instead of raising. ``max_iterations`` must be an ``int`` of at
+least 1; ``bool`` is not an integer here. Negative rates are rejected.
+American quotes below the intrinsic lower bound are
+``arbitrage-bound-violation``. Invalid steps or dividends are
+``invalid-input``, not ``no-solution``.
 """
 
 from __future__ import annotations
@@ -30,9 +40,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
-from .binomial import crr_price
+from .binomial import MAX_CRR_STEPS, crr_price
 from .black76 import price_european
 from .models import (
+    NEGATIVE_RATE_DETAIL,
     ImpliedVolatilityOutcome,
     OptionRight,
     PricingRejection,
@@ -45,6 +56,35 @@ DEFAULT_MAX_ITERATIONS = 100
 DEFAULT_AMERICAN_STEPS = 200
 BRACKET_GRID_POINTS = 32
 _BAND_RELATIVE_TOLERANCE = 1e-12
+IV_REPRICE_RELATIVE_TOLERANCE = 1e-8
+
+
+def _brent_interpolant(
+    a: float, b: float, c: float, fa: float, fb: float, fc: float
+) -> float | None:
+    """Inverse-quadratic or secant step; None when a denominator is unsafe."""
+    try:
+        if fa != fc and fb != fc:
+            denom_a = (fa - fb) * (fa - fc)
+            denom_b = (fb - fa) * (fb - fc)
+            denom_c = (fc - fa) * (fc - fb)
+            if denom_a == 0.0 or denom_b == 0.0 or denom_c == 0.0:
+                return None
+            step = (
+                (a * fb * fc) / denom_a
+                + (b * fa * fc) / denom_b
+                + (c * fa * fb) / denom_c
+            )
+        else:
+            denom = fb - fa
+            if denom == 0.0:
+                return None
+            step = b - fb * (b - a) / denom
+    except ZeroDivisionError:
+        return None
+    if not math.isfinite(step):
+        return None
+    return step
 
 
 def _brent_root(
@@ -74,27 +114,22 @@ def _brent_root(
     d = a
     mflag = True
     for iteration in range(1, max_iterations + 1):
-        if fa != fc and fb != fc:
-            s = (
-                (a * fb * fc) / ((fa - fb) * (fa - fc))
-                + (b * fa * fc) / ((fb - fa) * (fb - fc))
-                + (c * fa * fb) / ((fc - fa) * (fc - fb))
-            )
-        else:
-            s = b - fb * (b - a) / (fb - fa)
+        interpolant = _brent_interpolant(a, b, c, fa, fb, fc)
         bound_low, bound_high = (3.0 * a + b) / 4.0, b
         if bound_low > bound_high:
             bound_low, bound_high = bound_high, bound_low
         if (
-            not bound_low < s < bound_high
-            or (mflag and abs(s - b) >= abs(b - c) / 2.0)
-            or (not mflag and abs(s - b) >= abs(c - d) / 2.0)
+            interpolant is None
+            or not bound_low < interpolant < bound_high
+            or (mflag and abs(interpolant - b) >= abs(b - c) / 2.0)
+            or (not mflag and abs(interpolant - b) >= abs(c - d) / 2.0)
             or (mflag and abs(b - c) < xtol)
             or (not mflag and abs(c - d) < xtol)
         ):
             s = (a + b) / 2.0
             mflag = True
         else:
+            s = interpolant
             mflag = False
         fs = function(s)
         if not math.isfinite(fs):
@@ -168,10 +203,15 @@ def _validate_common(
             reason="invalid-input",
             detail="volatility bracket must satisfy 0 < lower < upper",
         )
-    if xtol <= 0.0 or max_iterations < 1:
+    if (
+        xtol <= 0.0
+        or isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, int)
+        or max_iterations < 1
+    ):
         return PricingRejection(
             reason="invalid-input",
-            detail="xtol must be positive and max_iterations at least 1",
+            detail="xtol must be positive and max_iterations must be an integer >= 1",
         )
     if market_price < 0.0:
         return PricingRejection(
@@ -209,6 +249,54 @@ def _validate_common(
     return None
 
 
+def _validate_steps_and_dividends(
+    steps: int,
+    tte_years: float,
+    dividend_times_years: tuple[float, ...],
+    dividend_amounts: tuple[float, ...],
+) -> PricingRejection | None:
+    if (
+        isinstance(steps, bool)
+        or not isinstance(steps, int)
+        or not 1 <= steps <= MAX_CRR_STEPS
+    ):
+        return PricingRejection(
+            reason="invalid-input",
+            detail=f"steps must be an integer between 1 and {MAX_CRR_STEPS}",
+        )
+    if len(dividend_times_years) != len(dividend_amounts):
+        return PricingRejection(
+            reason="invalid-input",
+            detail="dividend times and amounts must have equal length",
+        )
+    previous = 0.0
+    for time, amount in zip(dividend_times_years, dividend_amounts, strict=True):
+        if (
+            isinstance(time, bool)
+            or isinstance(amount, bool)
+            or not isinstance(time, (int, float))
+            or not isinstance(amount, (int, float))
+            or not math.isfinite(time)
+            or not math.isfinite(amount)
+        ):
+            return PricingRejection(
+                reason="invalid-input",
+                detail="dividend times and amounts must be finite numbers",
+            )
+        if time <= previous or time > tte_years:
+            return PricingRejection(
+                reason="invalid-input",
+                detail="dividend times must be ascending within (0, tte_years]",
+            )
+        if amount < 0.0:
+            return PricingRejection(
+                reason="invalid-input",
+                detail="dividend amounts cannot be negative",
+            )
+        previous = time
+    return None
+
+
 def _check_band(
     market_price: float, band_lower: float, band_upper: float
 ) -> PricingRejection | None:
@@ -225,8 +313,18 @@ def _check_band(
     return None
 
 
+def _reprice_matches(residual: float, market_price: float) -> bool:
+    """True when the residual reprices the quote within documented tolerance."""
+    if not math.isfinite(residual):
+        return False
+    if market_price == 0.0:
+        return residual == 0.0
+    return abs(residual) <= IV_REPRICE_RELATIVE_TOLERANCE * abs(market_price)
+
+
 def _solve_on_bracket(
     function: Callable[[float], float],
+    market_price: float,
     vol_lower: float,
     vol_upper: float,
     xtol: float,
@@ -248,6 +346,14 @@ def _solve_on_bracket(
                     rejection=PricingRejection(
                         reason="no-solution",
                         detail="solution coincides with a volatility bracket bound",
+                    ),
+                )
+            if not _reprice_matches(value, market_price):
+                return ImpliedVolatilityOutcome(
+                    status="rejected",
+                    rejection=PricingRejection(
+                        reason="no-solution",
+                        detail="grid hit does not reprice the quote",
                     ),
                 )
             return ImpliedVolatilityOutcome(
@@ -289,6 +395,15 @@ def _solve_on_bracket(
             ),
         )
     root, iterations = solved
+    residual = function(root)
+    if not _reprice_matches(residual, market_price):
+        return ImpliedVolatilityOutcome(
+            status="rejected",
+            rejection=PricingRejection(
+                reason="no-solution",
+                detail="converged volatility does not reprice the quote",
+            ),
+        )
     return ImpliedVolatilityOutcome(
         status="ok", implied_volatility=root, solver_iterations=iterations
     )
@@ -342,19 +457,24 @@ def solve_iv_european(
         return ImpliedVolatilityOutcome(status="rejected", rejection=rejection)
 
     def residual(volatility: float) -> float:
-        outcome = price_european(
-            option_right,
-            forward=forward,
-            strike=strike,
-            discount_factor=discount_factor,
-            tte_years=tte_years,
-            volatility=volatility,
-        )
+        try:
+            outcome = price_european(
+                option_right,
+                forward=forward,
+                strike=strike,
+                discount_factor=discount_factor,
+                tte_years=tte_years,
+                volatility=volatility,
+            )
+        except (ArithmeticError, ValueError):
+            return math.nan
         if outcome.status != "ok":
             return math.nan
         return outcome.price - market_price
 
-    return _solve_on_bracket(residual, vol_lower, vol_upper, xtol, max_iterations)
+    return _solve_on_bracket(
+        residual, market_price, vol_lower, vol_upper, xtol, max_iterations
+    )
 
 
 def solve_iv_american(
@@ -409,7 +529,7 @@ def solve_iv_american(
             status="rejected",
             rejection=PricingRejection(
                 reason="invalid-input",
-                detail="rate cannot be negative under the (0, 1] discount convention",
+                detail=NEGATIVE_RATE_DETAIL,
             ),
         )
     discount_factor = math.exp(-rate * tte_years)
@@ -442,6 +562,11 @@ def solve_iv_american(
                 detail="continuous_yield must be a finite non-negative number",
             ),
         )
+    rejection = _validate_steps_and_dividends(
+        steps, tte_years, dividend_times_years, dividend_amounts
+    )
+    if rejection is not None:
+        return ImpliedVolatilityOutcome(status="rejected", rejection=rejection)
     pv_dividends = sum(
         amount * math.exp(-rate * time)
         for time, amount in zip(dividend_times_years, dividend_amounts, strict=True)
@@ -465,23 +590,44 @@ def solve_iv_american(
     rejection = _check_band(market_price, band_lower, band_upper)
     if rejection is not None:
         return ImpliedVolatilityOutcome(status="rejected", rejection=rejection)
+    if option_right == "call":
+        intrinsic = max(spot - strike, 0.0)
+    else:
+        intrinsic = max(strike - spot, 0.0)
+    intrinsic_tolerance = _BAND_RELATIVE_TOLERANCE * max(intrinsic, 1.0)
+    if market_price < intrinsic - intrinsic_tolerance:
+        return ImpliedVolatilityOutcome(
+            status="rejected",
+            rejection=PricingRejection(
+                reason="arbitrage-bound-violation",
+                detail=(
+                    f"market price {market_price!r} is below the American "
+                    f"intrinsic lower bound {intrinsic!r}"
+                ),
+            ),
+        )
 
     def residual(volatility: float) -> float:
-        outcome = crr_price(
-            option_right,
-            style="american",
-            spot=spot,
-            strike=strike,
-            rate=rate,
-            tte_years=tte_years,
-            volatility=volatility,
-            steps=steps,
-            continuous_yield=continuous_yield,
-            dividend_times_years=dividend_times_years,
-            dividend_amounts=dividend_amounts,
-        )
+        try:
+            outcome = crr_price(
+                option_right,
+                style="american",
+                spot=spot,
+                strike=strike,
+                rate=rate,
+                tte_years=tte_years,
+                volatility=volatility,
+                steps=steps,
+                continuous_yield=continuous_yield,
+                dividend_times_years=dividend_times_years,
+                dividend_amounts=dividend_amounts,
+            )
+        except (ArithmeticError, ValueError):
+            return math.nan
         if outcome.status != "ok":
             return math.nan
         return outcome.price - market_price
 
-    return _solve_on_bracket(residual, vol_lower, vol_upper, xtol, max_iterations)
+    return _solve_on_bracket(
+        residual, market_price, vol_lower, vol_upper, xtol, max_iterations
+    )

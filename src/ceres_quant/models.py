@@ -13,6 +13,15 @@ Conventions (all explicit, none inferred):
   canonical contract conventions in ``ceres_contracts.contracts``.
 - Time-to-expiration rule: ``(expiry_time_utc - valuation_time_utc)`` in
   nanoseconds divided by the Act/365F year length.
+- Negative-rate policy: a negative rate is invalid everywhere it is an input.
+  Discount factors must stay in ``(0, 1]``, which is the same policy: a
+  negative rate would require a discount factor above 1.
+- Price-rounding policy: a computed price in
+  ``[-PRICE_ROUNDING_TOLERANCE, 0)`` is a binary64 artifact and clamps to 0.
+  A more negative computed price is rejected, not clamped.
+- Discount consistency: when both a rate and a discount factor are inputs,
+  the discount factor must match ``exp(-rate * time_to_expiry_years)`` within
+  ``DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE``.
 """
 
 from __future__ import annotations
@@ -38,6 +47,13 @@ TTE_RULE = "expiry-minus-valuation-act365f"
 UTC_TIMEZONE = "UTC"
 NS_PER_YEAR_ACT_365F = 31_536_000_000_000_000
 INTERNAL_SOURCE = "ceres-quant"
+# Deep-OTM puts can underflow to about -1e-320. 1e-12 is far above that
+# artifact and far below a tradable tick, so only sub-tolerance negatives clamp.
+PRICE_ROUNDING_TOLERANCE = 1e-12
+# 1e-8 relative absorbs a float round-trip of exp(-rate * T) and rejects a
+# mismatched pair such as discount_factor=1 with rate=0.05.
+DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE = 1e-8
+NEGATIVE_RATE_DETAIL = "rate cannot be negative; discount factors must stay in (0, 1]"
 
 QuantModelVersion = Annotated[
     str,
@@ -67,6 +83,25 @@ def exact_from_float(value: float) -> Decimal:
 def years_between_utc_ns(start_time_utc: int, end_time_utc: int) -> float:
     """Act/365F years between two UTC int64-nanosecond timestamps."""
     return (end_time_utc - start_time_utc) / NS_PER_YEAR_ACT_365F
+
+
+def clamp_price_artifact(price: float) -> float:
+    """Clamp only a sub-tolerance negative rounding artifact to zero."""
+    if -PRICE_ROUNDING_TOLERANCE <= price < 0.0:
+        return 0.0
+    return price
+
+
+def discount_factor_consistent(
+    discount_factor: float, rate: float, tte_years: float
+) -> bool:
+    """True when discount_factor matches exp(-rate * tte) within tolerance."""
+    expected = math.exp(-rate * tte_years)
+    scale = max(abs(expected), 1.0)
+    return math.isfinite(expected) and (
+        abs(discount_factor - expected)
+        <= DISCOUNT_CONSISTENCY_RELATIVE_TOLERANCE * scale
+    )
 
 
 class QuantModel(BaseModel):
@@ -246,6 +281,8 @@ class QuantProvenance(CeresBaseModel):
             raise ValueError("valuation_time_utc must precede expiry_time_utc")
         if self.created_time_utc < self.valuation_time_utc:
             raise ValueError("created_time_utc cannot precede valuation_time_utc")
+        if self.rate < 0:
+            raise ValueError(NEGATIVE_RATE_DETAIL)
         return self
 
 
