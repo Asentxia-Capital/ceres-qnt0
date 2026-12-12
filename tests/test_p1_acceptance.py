@@ -670,20 +670,27 @@ def test_synthetic_adapter_to_replay_has_exact_cross_session_parity(
 ) -> None:
     times = (
         local_to_utc_ns(dt.date(2026, 11, 25), "10:00", NEW_YORK),
+        local_to_utc_ns(dt.date(2026, 11, 26), "10:00", NEW_YORK),
         local_to_utc_ns(dt.date(2026, 11, 27), "08:00", NEW_YORK),
-        local_to_utc_ns(dt.date(2026, 11, 28), "10:00", NEW_YORK),
+        local_to_utc_ns(dt.date(2026, 11, 28), "07:00", NEW_YORK),
     )
     records = tuple(
         _storage_record(
             index,
             event_time,
-            scenario=("normal", "early-close", "weekend")[index - 1],
+            scenario=(
+                "normal",
+                "pre-early-close",
+                "early-close",
+                "weekend",
+            )[index - 1],
         )
         for index, event_time in enumerate(times, start=1)
     )
     registry = load_registry()
     assert tuple(registry.session_at("SPXW", value) for value in times) == (
         "rth",
+        "gth",
         "gth",
         "closed",
     )
@@ -707,7 +714,7 @@ def test_synthetic_adapter_to_replay_has_exact_cross_session_parity(
             )
         recovery = storage.recover(as_of_utc, quarantine=True)
         assert recovery.issues == ()
-        assert len(storage.manifest.segment_manifest()) == 3
+        assert len(storage.manifest.segment_manifest()) == 4
         assert (
             storage.manifest.connection.execute("PRAGMA integrity_check").fetchone()[0]
             == "ok"
@@ -729,7 +736,7 @@ def test_synthetic_adapter_to_replay_has_exact_cross_session_parity(
             purpose="replay",
             timestamp_contract=_pipeline_timestamp_contract(),
         )
-        assert table.num_rows == 3
+        assert table.num_rows == 4
         replay = _engine().run_storage(
             reader,
             layer="silver",
@@ -762,17 +769,26 @@ def test_synthetic_adapter_to_replay_has_exact_cross_session_parity(
         item.sentinel_evaluation.gate.status
         for item in replay.state.dispositions
         if item.sentinel_evaluation is not None
-    ] == ["GREEN", "RED", "RED"]
+    ] == ["GREEN", "GREEN", "GREEN", "RED"]
+    early_close_gth = replay.state.dispositions[2]
+    assert "time-gap" not in early_close_gth.classifications
+    early_close_session = next(
+        health
+        for health in early_close_gth.sentinel_evaluation.dependency_health
+        if health.kind == "session"
+    )
+    assert "registry-session-kind:gth" in early_close_session.evidence_refs
+    assert early_close_session.status == "GREEN"
     assert replay.state.source_watermarks == {SOURCE: records[-1].available_time_utc}
     assert [
         (item.analysis_permitted, str(item.certainty_multiplier))
         for item in replay.state.dispositions
-    ] == [(True, "1"), (False, "0"), (False, "0")]
+    ] == [(True, "1"), (True, "1"), (True, "1"), (False, "0")]
     assert [
         item.snapshot.quality_state
         for item in replay.state.dispositions
         if item.snapshot is not None
-    ] == ["green", "red", "red"]
+    ] == ["green", "green", "green", "red"]
     assert replay.manifest.source_watermarks == live.manifest.source_watermarks
     assert replay.state.latest_dependency_health == (
         live.state.latest_dependency_health
@@ -942,6 +958,15 @@ def test_random_crash_resume_and_hmac_tamper_rejection(
             as_of_utc=as_of_utc,
             checkpoint=tampered,
         )
+    mutated_payload = checkpoint.model_copy(update={"seed": checkpoint.seed + 1})
+    with pytest.raises(ReplayCheckpointError, match="authentication"):
+        _run_direct(
+            records,
+            replay_id="replay:acceptance-checkpoints",
+            thresholds=thresholds,
+            as_of_utc=as_of_utc,
+            checkpoint=mutated_payload,
+        )
 
 
 @P1_ACCEPTANCE_03
@@ -955,6 +980,7 @@ def test_future_rows_are_excluded_and_corrupt_parquet_is_quarantined(
     timestamps = _pipeline_timestamp_contract()
     as_of_utc = known.available_time_utc + 100
     results = []
+    checkpoints = []
     for root_name, records in (("known", (known,)), ("mixed", (known, future))):
         with ParquetSegmentStorage(tmp_path / root_name) as storage:
             storage.write_segment(
@@ -963,27 +989,33 @@ def test_future_rows_are_excluded_and_corrupt_parquet_is_quarantined(
                 future.available_time_utc + 10,
             )
             reader = DuckDBHistoryReader(storage.layout)
-            results.append(
-                _engine().run_storage(
-                    reader,
-                    layer="silver",
-                    source=SOURCE,
-                    record_type=RECORD_TYPE,
-                    available_from_utc=known.available_time_utc,
-                    available_to_utc=known.available_time_utc,
-                    entitlement=entitlement,
-                    as_of_utc=as_of_utc,
-                    timestamp_contract=timestamps,
-                    sentinel_request_factory=_sentinel_request_factory(
-                        entitlement,
-                        _thresholds(),
-                    ),
-                    replay_id="replay:acceptance-lookahead",
-                    event_time_gap_limit_ns=DAY_NS,
-                )
+            table = reader.read(
+                "silver",
+                SOURCE,
+                available_from_utc=known.available_time_utc,
+                available_to_utc=future.available_time_utc,
+                entitlement=entitlement,
+                as_of_utc=as_of_utc,
+                purpose="display",
             )
+            reader_records = tuple(
+                StorageRecord.model_validate(row) for row in table.to_pylist()
+            )
+            if root_name == "mixed":
+                assert len(reader_records) == 2
+                assert reader_records[-1].available_time_utc > as_of_utc
+            engine = _engine()
+            result = _run_direct(
+                reader_records,
+                replay_id="replay:acceptance-lookahead",
+                thresholds=_thresholds(),
+                as_of_utc=as_of_utc,
+            )
+            results.append(result)
+            checkpoints.append(engine.checkpoint(result))
     assert canonical_model_bytes(results[0]) == canonical_model_bytes(results[1])
     assert results[1].state.run_input_sha256 == results[0].state.run_input_sha256
+    assert checkpoints[1] == checkpoints[0]
     with ParquetSegmentStorage(tmp_path / "corrupt") as storage:
         entry = storage.write_segment(
             (known,),

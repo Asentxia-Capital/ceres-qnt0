@@ -73,6 +73,9 @@ FORBIDDEN_NETWORK_MODULES = (
     "websockets",
 )
 FORBIDDEN_DIRECTORY_NAMES = ("adapter", "adapters", "broker", "simulator")
+SOURCE_TOKEN_ALLOWLIST = {
+    "ceres_registry/models.py": ("    exercise_style: TextFact | None = None",),
+}
 
 
 def normalize_identifier(value: str) -> str:
@@ -174,6 +177,14 @@ def scan_source_tree(source_dir: Path) -> None:
         normalized = normalize_identifier(identifier)
         assert not any(token in normalized for token in forbidden_operations)
 
+    def assert_allowed_attribute(node: ast.expr) -> None:
+        if isinstance(node, ast.Name):
+            assert_allowed_identifier(node.id)
+        elif isinstance(node, ast.Attribute):
+            assert_allowed_identifier(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert_allowed_identifier(node.value)
+
     for path in source_dir.rglob("*"):
         normalized_parts = [
             normalize_identifier(part) for part in path.relative_to(source_dir).parts
@@ -186,6 +197,24 @@ def scan_source_tree(source_dir: Path) -> None:
         if not path.is_file() or path.suffix != ".py":
             continue
         source = path.read_text(encoding="utf-8")
+        allowlisted_lines: tuple[str, ...] = ()
+        try:
+            relative_to_src = path.relative_to(SOURCE_ROOT)
+        except ValueError:
+            pass
+        else:
+            allowlisted_lines = SOURCE_TOKEN_ALLOWLIST.get(
+                relative_to_src.as_posix(),
+                (),
+            )
+        source_lines = source.splitlines()
+        for allowed_line in allowlisted_lines:
+            assert source_lines.count(allowed_line) == 1
+            source = source.replace(allowed_line, "", 1)
+        normalized_source = normalize_identifier(source)
+        assert not any(
+            token in normalized_source for token in FORBIDDEN_CAPABILITY_TOKENS
+        )
         tree = ast.parse(source)
         for node in ast.walk(tree):
             if isinstance(
@@ -197,6 +226,12 @@ def scan_source_tree(source_dir: Path) -> None:
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         assert_allowed_identifier(target.id)
+                assert_allowed_attribute(node.value)
+            if isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name):
+                    assert_allowed_identifier(node.target.id)
+                if node.value is not None:
+                    assert_allowed_attribute(node.value)
             if isinstance(node, ast.Call) and (
                 (isinstance(node.func, ast.Name) and node.func.id == "__import__")
                 or (
@@ -210,7 +245,10 @@ def scan_source_tree(source_dir: Path) -> None:
                     assert_allowed_identifier(node.func.id)
                 elif isinstance(node.func, ast.Attribute):
                     assert_allowed_identifier(node.func.attr)
+                for argument in node.args:
+                    assert_allowed_attribute(argument)
                 for keyword in node.keywords:
+                    assert_allowed_attribute(keyword.value)
                     if (
                         keyword.arg is not None
                         and isinstance(keyword.value, ast.Constant)
@@ -223,6 +261,8 @@ def scan_source_tree(source_dir: Path) -> None:
                 modules = (
                     [] if node.module == "urllib.parse" else [node.module.split(".")[0]]
                 )
+                for alias in node.names:
+                    assert_allowed_identifier(alias.name)
             else:
                 continue
             assert not set(modules) & (
@@ -249,6 +289,12 @@ def scan_source_tree(source_dir: Path) -> None:
         "empty_broker_directory",
         "import ib_async",
         "from ibapi.client import EClient",
+        "annassign_transmit",
+        "getattr_place_order",
+        "attribute_submit_order",
+        "transmit_default",
+        "transmit_keyword",
+        "from_import_place_order",
     ],
 )
 def test_negative_capability_scan_probes_fail(
@@ -261,7 +307,7 @@ def test_negative_capability_scan_probes_fail(
     elif "/" in probe:
         target = tmp_path / probe_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("")
+        target.write_text("", encoding="utf-8")
     else:
         target = tmp_path / "probe.py"
         source_by_probe = {
@@ -278,8 +324,14 @@ def test_negative_capability_scan_probes_fail(
             "brokerWriteEndpoint": "def brokerWriteEndpoint(): pass",
             "import ib_async": "import ib_async",
             "from ibapi.client import EClient": ("from ibapi.client import EClient"),
+            "annassign_transmit": "transmit: bool = True",
+            "getattr_place_order": 'getattr(client, "place_order")()',
+            "attribute_submit_order": "handler = client.submit_order",
+            "transmit_default": "def send(transmit=True): pass",
+            "transmit_keyword": "send(transmit=1)",
+            "from_import_place_order": "from pkg import place_order",
         }
-        target.write_text(source_by_probe[probe])
+        target.write_text(source_by_probe[probe], encoding="utf-8")
     with pytest.raises(AssertionError):
         scan_source_tree(tmp_path)
 

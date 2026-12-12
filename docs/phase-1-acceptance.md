@@ -106,8 +106,8 @@ invariants.
 - bit-identical canonical direct/live and manifest-backed replay outputs;
 - identical health states, source watermarks, suppression, certainty, and
   emitted snapshot quality across the two replay paths;
-- stale quote suppression and continued RED state after reconnect-only,
-  backfill-only, reconciliation-only, or watermark-only recovery attempts;
+- stale quote suppression and continued RED state when reconnect, verified
+  backfill/baseline, reconciliation, or watermark recovery proof is missing;
 - explicit duplicate, out-of-order, late-arrival, sequence-gap, data-gap, and
   time-gap dispositions;
 - exclusion of unavailable future rows before result, input-hash, or checkpoint
