@@ -149,12 +149,21 @@ def test_operational_ibkr_governance_bundle_remains_fail_closed() -> None:
     )
 
     validate_governance_bundle(entitlements, capabilities, timestamps)
-    entitlement = entitlements.records[0]
-    timestamp_contract = timestamps.contracts[0]
-    assert entitlement.allows_storage(1796860800000000000) is False
-    assert entitlement.allows_display(1796860800000000000) is False
-    assert timestamp_contract.strict_replay_eligible is False
-    assert timestamp_contract.is_strict_replay_eligible(1796860800000000000) is False
+    entitlement = next(
+        record for record in entitlements.records if record.source == "ibkr"
+    )
+    timestamp_contract = next(
+        contract
+        for contract in timestamps.contracts
+        if contract.source == "ibkr" and contract.record_type == "es"
+    )
+    as_of_utc = 1797206400000000000
+    assert entitlement.allows_storage(as_of_utc) is False
+    assert entitlement.allows_display(as_of_utc) is False
+    assert entitlement.trading == "forbidden"
+    assert timestamp_contract.strict_replay_eligible is True
+    assert timestamp_contract.availability_delay_seconds == 600
+    assert timestamp_contract.is_strict_replay_eligible(as_of_utc) is True
     with pytest.raises(ValueError, match="synthetic IBKR entitlement policy"):
         IbkrSyntheticReadOnlyAdapter(
             entitlement=entitlement,

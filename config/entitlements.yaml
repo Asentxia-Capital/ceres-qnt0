@@ -1,14 +1,16 @@
 schema_version: "1.0.0"
-# Owner-confirmed (Dec 10, 2026): IBKR is the approved live SPXW source target.
-# Rights remain fail-closed until the selected subscription and terms are verified.
+# Owner-confirmed (Dec 14, 2026). Rights that were not stated stay
+# unknown and fail closed. Raw redistribution is denied. Trading is
+# forbidden on every row. This file grants no fetch or network path.
 records:
   - schema_version: "1.0.0"
-    entitlement_policy: "entitlement:ibkr-read-only-target"
-    source: "ibkr"
-    tier: "TODO: verify selected IBKR market-data subscription"
+    entitlement_policy: "entitlement:moomoo-primary-live"
+    source: "moomoo"
+    tier: "primary-live"
     data_classification: "raw-provider"
-    delivery_mode: "unknown"
+    delivery_mode: "live"
     delay_seconds: 0
+    trading: "forbidden"
     storage_right: "unknown"
     display_right: "unknown"
     retention_right: "denied"
@@ -16,10 +18,142 @@ records:
     provider_payload_right: "denied"
     retention_days: null
     rate_limits:
-      - "TODO: verify IBKR pacing and subscription limits"
+      - "Not stated in the owner-confirmed registry facts."
     live_history_schema_consistent: "unknown"
     verification_status: "owner-confirmed"
     evidence_refs:
-      - "Owner-confirmed (Dec 10, 2026): IBKR read-only live SPXW target"
-    reviewed_at_utc: 1796860800000000000
-    expires_at_utc: 1828396800000000000
+      - "Owner-confirmed (Dec 14, 2026): moomoo is the primary live intraday source."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:ibkr-read-only-backup"
+    source: "ibkr"
+    tier: "read-only-backup"
+    data_classification: "raw-provider"
+    delivery_mode: "mixed"
+    delay_seconds: 0
+    trading: "forbidden"
+    storage_right: "unknown"
+    display_right: "unknown"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Per-instrument delays are ES 600s, SPX index 900s, SPXW options 900s, and SPY real-time. Read-only backup; never trading."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): IBKR is a read-only backup and intel source, never a trading source."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:thetadata-free-eod"
+    source: "thetadata"
+    tier: "free"
+    data_classification: "raw-provider"
+    delivery_mode: "delayed"
+    delay_seconds: 86400
+    trading: "forbidden"
+    storage_right: "unknown"
+    display_right: "unknown"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Paid-only endpoints are refused."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan is end of day only, with history from 2023-06-01, a one-day delay, and no intraday."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:fred-risk-free"
+    source: "fred"
+    tier: "daily-reference"
+    data_classification: "reference"
+    delivery_mode: "delayed"
+    delay_seconds: 86400
+    trading: "forbidden"
+    storage_right: "unknown"
+    display_right: "unknown"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Daily series only; no intraday."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): FRED supplies daily risk-free rates, end of day, with no intraday."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:databento-disabled"
+    source: "databento"
+    tier: "disabled"
+    data_classification: "raw-provider"
+    delivery_mode: "unknown"
+    delay_seconds: 0
+    trading: "forbidden"
+    storage_right: "denied"
+    display_right: "denied"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Disabled. No requests are authorized."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): Databento is disabled."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:unusual-whales-planned"
+    source: "unusual-whales"
+    tier: "planned-not-wired"
+    data_classification: "raw-provider"
+    delivery_mode: "unknown"
+    delay_seconds: 0
+    trading: "forbidden"
+    storage_right: "denied"
+    display_right: "denied"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Planned flow source, not yet wired."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): Unusual Whales is a planned flow source and is not yet wired."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:benzinga-human-only"
+    source: "benzinga"
+    tier: "human-use-only"
+    data_classification: "reference"
+    delivery_mode: "unknown"
+    delay_seconds: 0
+    trading: "forbidden"
+    storage_right: "denied"
+    display_right: "denied"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Human-use only. Never scraped."
+    live_history_schema_consistent: "unknown"
+    verification_status: "owner-confirmed"
+    evidence_refs:
+      - "Owner-confirmed (Dec 14, 2026): Benzinga is human-use only and is never scraped."
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
