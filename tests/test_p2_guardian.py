@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
+import pickle
 import re
 from datetime import date
 from decimal import Decimal
@@ -29,6 +31,7 @@ from ceres_guardian import (
 from ceres_guardian.evaluator import _quote_unusable
 from ceres_guardian.models import (
     ConfirmedPosition,
+    GuardianEvaluation,
     GuardianEvaluationRequest,
     NetEntry,
     OptionLegQuote,
@@ -38,6 +41,8 @@ from ceres_guardian.models import (
     UnderlyingQuote,
     UpcomingExDividend,
 )
+from ceres_registry.errors import DefinitionNotEffective, RegistryError
+from ceres_registry.registry import load_registry
 from ceres_registry.timeutil import local_to_utc_ns
 from ceres_sentinel.models import SentinelGate
 
@@ -1027,6 +1032,7 @@ def test_max_underlying_age_is_explicit_and_consistent(tmp_path: Path) -> None:
         load_schedule_config(inconsistent)
 
 
+@P2_GUARDIAN_05
 def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
     payload = json.loads(DEFAULTS.read_text(encoding="utf-8"))
     for rule in payload["profiles"]:
@@ -1297,6 +1303,9 @@ def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
         )
     )
     assert "half-day-clock-undefined" in pm_result.limitations
+    assert pm_schedule.is_half_day is True
+    assert pm_schedule.half_day_flag_mismatch is False
+    assert pm_result.primary_state == "CONFIRMATION_REQUIRED"
 
 
 @P2_GUARDIAN_05
@@ -1312,6 +1321,18 @@ def test_pm_half_day_flag_mismatch_uses_calendar_close() -> None:
     assert schedule.is_half_day is True
     assert schedule.half_day_flag_mismatch is True
     assert schedule.expiration_day_trading_close_ts is not None
+    as_of = at("2026-12-24", "12:00")
+    result = evaluate_position(
+        request(
+            as_of,
+            profile="CASH_INDEX_PM",
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "5000"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "half-day-flag-mismatch" in result.limitations
 
 
 @P2_GUARDIAN_05
@@ -1326,6 +1347,18 @@ def test_pm_regular_day_is_not_half_day() -> None:
     )
     assert schedule.is_half_day is False
     assert schedule.half_day_flag_mismatch is True
+    as_of = at("2026-12-15", "12:00")
+    result = evaluate_position(
+        request(
+            as_of,
+            profile="CASH_INDEX_PM",
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "5000"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "half-day-flag-mismatch" in result.limitations
 
 
 @P2_GUARDIAN_05
@@ -1386,6 +1419,8 @@ def test_2025_physical_replay_date_still_resolves() -> None:
         )
         assert schedule.calendar_coverage_missing is False
         assert schedule.session_date == "2025-12-24"
+        assert schedule.is_half_day is False
+        assert schedule.half_day_flag_mismatch is False
 
 
 @P2_GUARDIAN_06
@@ -1482,6 +1517,11 @@ def test_watchdog_staleness_death_and_unavailable() -> None:
         config,
     )
     missing = evaluate_watchdog(observe(process_heartbeat_ts=None), config)
+    missing_feed = evaluate_watchdog(observe(feed_heartbeat_ts=None), config)
+    dead_feed = evaluate_watchdog(
+        observe(feed_heartbeat_ts=as_of - 90_000_000_000),
+        config,
+    )
     unavailable = evaluate_watchdog(observe(monitoring_available=False), config)
     future = evaluate_watchdog(observe(feed_heartbeat_ts=as_of + 1), config)
     again = evaluate_watchdog(observe(), config)
@@ -1492,9 +1532,20 @@ def test_watchdog_staleness_death_and_unavailable() -> None:
     assert stale.state == "STALE"
     assert dead.state == "DEAD"
     assert missing.state == "DEAD"
+    assert "Guardian heartbeat is dead" in missing.detail
+    assert missing_feed.state == "DEAD"
+    assert missing_feed.feed_state == "dead"
+    assert missing_feed.process_state == "live"
+    assert "feed heartbeat was never seen" in missing_feed.detail
+    assert "Guardian heartbeat is dead" not in missing_feed.detail
+    assert dead_feed.state == "DEAD"
+    assert dead_feed.feed_state == "dead"
+    assert dead_feed.process_state == "live"
+    assert "feed heartbeat is dead" in dead_feed.detail
+    assert "Guardian heartbeat is dead" not in dead_feed.detail
     assert unavailable.state == "MONITORING_UNAVAILABLE"
     assert future.state == "MONITORING_UNAVAILABLE"
-    for alert in (stale, dead, missing, unavailable, future):
+    for alert in (stale, dead, missing, missing_feed, dead_feed, unavailable, future):
         assert alert.owner_must_check_broker_directly is True
         assert "Check Robinhood directly." in alert.detail
         assert alert.side_effects == "none"
@@ -1625,7 +1676,366 @@ def test_inverted_or_stale_event_time_cannot_drive_price() -> None:
 @P2_GUARDIAN_06
 def test_source_watermarks_are_frozen() -> None:
     result = evaluate_position(request(at(DAY, "12:00")))
-    assert dict(result.source_watermarks) == {"SPY": 11, "leg:call": 12}
+    assert dict(result.source_watermarks) == {
+        "underlying:SPY": 11,
+        "leg:leg:call": 12,
+    }
     with pytest.raises(TypeError):
-        result.source_watermarks["SPY"] = 99
-    assert result.model_dump()["source_watermarks"] == {"SPY": 11, "leg:call": 12}
+        result.source_watermarks["underlying:SPY"] = 99
+    assert result.model_dump()["source_watermarks"] == {
+        "underlying:SPY": 11,
+        "leg:leg:call": 12,
+    }
+    assert result.source_watermark("underlying:SPY") == 11
+    assert result.source_watermark("leg:leg:call") == 12
+    assert "underlying:SPY" in result.source_watermarks
+    assert "absent" not in result.source_watermarks
+    assert result.source_watermarks["underlying:SPY"] == 11
+    assert result.source_watermarks.get("leg:leg:call") == 12
+    assert result.source_watermarks.get("absent") is None
+    assert len(result.source_watermarks) == 2
+    assert set(result.source_watermarks) == {"underlying:SPY", "leg:leg:call"}
+    with pytest.raises(TypeError):
+        result.source_watermarks._values["underlying:SPY"] = 1
+    with pytest.raises(AttributeError):
+        result.source_watermarks.extra = 1
+
+
+@P2_GUARDIAN_03
+def test_spy_quote_verified_translation_to_spx_thesis_is_accepted() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="SPY", strike="500", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", warning="50", stop=None),
+            quote=underlying(
+                as_of,
+                "510",
+                symbol="SPY",
+                translated="SPX",
+                translated_price="5100",
+                verified=True,
+            ),
+        )
+    )
+    assert result.primary_state == "NORMAL_PULLBACK"
+    assert "leg-underlying-symbol-mismatch" not in result.limitations
+
+
+@P2_GUARDIAN_03
+def test_unverified_own_symbol_translation_stays_a_mismatch() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="SPY", strike="500", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", warning="50", stop=None),
+            quote=underlying(
+                as_of,
+                "510",
+                symbol="SPY",
+                translated="SPX",
+                translated_price="5100",
+                verified=False,
+            ),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.suggestions == ()
+
+
+@P2_GUARDIAN_03
+def test_leg_multiplier_mismatch_fails_closed() -> None:
+    as_of = at(DAY, "12:00")
+    mini = leg().model_copy(update={"multiplier": Decimal("10")})
+    result = evaluate_position(request(as_of, held=position((mini,))))
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-multiplier-mismatch" in result.limitations
+    assert result.unrealized_pnl is None
+    assert result.pnl_suppressed is True
+    assert result.suggestions == ()
+
+
+@P2_GUARDIAN_03
+def test_matching_leg_multiplier_is_the_package_scale() -> None:
+    as_of = at(DAY, "12:00")
+    mini = leg().model_copy(update={"multiplier": Decimal("10")})
+    entry = position().net_entry.model_copy(update={"multiplier": Decimal("10")})
+    held = position((mini,)).model_copy(update={"net_entry": entry})
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            quotes=(option_quote(as_of, bid="3", ask="3.10"),),
+        )
+    )
+    assert result.primary_state == "NORMAL_PULLBACK"
+    assert "leg-multiplier-mismatch" not in result.limitations
+    assert result.unrealized_pnl == Decimal("5")
+
+
+@P2_GUARDIAN_06
+def test_source_watermarks_reject_untyped_values() -> None:
+    result = evaluate_position(request(at(DAY, "12:00")))
+    payload = result.model_dump()
+    schema = GuardianEvaluation.model_json_schema()["properties"]["source_watermarks"]
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"]["type"] == "integer"
+    assert schema["additionalProperties"]["minimum"] == 0
+    rejected = (
+        {"underlying:SPY": -5},
+        {"underlying:SPY": "abc"},
+        {"underlying:SPY": 1.5},
+        {"underlying:SPY": True},
+        {1: 11},
+    )
+    for watermarks in rejected:
+        candidate = dict(payload)
+        candidate["source_watermarks"] = watermarks
+        with pytest.raises(ValidationError):
+            GuardianEvaluation.model_validate(candidate)
+
+
+@P2_GUARDIAN_06
+def test_source_watermarks_round_trip_deepcopy_and_pickle() -> None:
+    result = evaluate_position(request(at(DAY, "12:00")))
+    cloned = copy.deepcopy(result)
+    restored = pickle.loads(pickle.dumps(result))
+    assert dict(cloned.source_watermarks) == dict(result.source_watermarks)
+    assert dict(restored.source_watermarks) == dict(result.source_watermarks)
+    assert cloned.model_dump() == result.model_dump()
+    assert restored.model_dump() == result.model_dump()
+    with pytest.raises(TypeError):
+        cloned.source_watermarks["underlying:SPY"] = 1
+    with pytest.raises(TypeError):
+        restored.source_watermarks["underlying:SPY"] = 1
+    assert cloned.source_watermark("leg:leg:call") == 12
+    assert restored.source_watermark("underlying:SPY") == 11
+    assert "underlying:SPY" in restored.source_watermarks
+    assert restored.source_watermarks["leg:leg:call"] == 12
+
+
+@P2_GUARDIAN_06
+def test_watermark_namespaces_keep_colliding_symbols() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="leg:call"),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="leg:call"),
+            quote=underlying(as_of, "110", symbol="leg:call"),
+        )
+    )
+    assert result.source_watermark("underlying:leg:call") == 11
+    assert result.source_watermark("leg:leg:call") == 12
+    assert dict(result.source_watermarks) == {
+        "underlying:leg:call": 11,
+        "leg:leg:call": 12,
+    }
+
+
+def _raise_from_select(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    registry = load_registry()
+
+    def select_calendar(series_id: str, as_of_utc_ns: int) -> object:
+        raise error
+
+    monkeypatch.setattr(registry, "select_calendar", select_calendar)
+    monkeypatch.setattr(
+        "ceres_guardian.config.load_registry",
+        lambda root=None: registry,
+    )
+
+
+@P2_GUARDIAN_06
+def test_definition_not_effective_is_calendar_coverage_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _raise_from_select(monkeypatch, DefinitionNotEffective("patched"))
+    config = default_schedule_config()
+    physical = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2026, 12, 15),
+    )
+    assert physical.calendar_coverage_missing is True
+    as_of = at("2026-12-15", "12:00")
+    physical_result = evaluate_position(
+        request(as_of, schedule=physical, config=config, quote=underlying(as_of, "110"))
+    )
+    assert physical_result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in physical_result.limitations
+
+    am_day = date(2026, 12, 17)
+    am = resolve_session_schedule(
+        config,
+        "CASH_INDEX_AM",
+        am_day,
+        settlement_date=date(2026, 12, 18),
+    )
+    assert am.calendar_coverage_missing is True
+    am_as_of = at("2026-12-17", "12:00")
+    am_result = evaluate_position(
+        request(
+            am_as_of,
+            profile="CASH_INDEX_AM",
+            schedule=am,
+            config=config,
+            quote=underlying(am_as_of, "5000"),
+        )
+    )
+    assert am_result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in am_result.limitations
+
+
+@P2_GUARDIAN_06
+def test_calendar_registry_error_still_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _raise_from_select(monkeypatch, RegistryError("calendar lookup failed"))
+    with pytest.raises(RegistryError, match="calendar lookup failed"):
+        resolve_session_schedule(
+            default_schedule_config(),
+            "PHYSICAL_STANDARD",
+            date(2026, 12, 15),
+        )
+
+
+@P2_GUARDIAN_05
+def test_session_calendar_has_no_fixed_anchor_date() -> None:
+    source = (SOURCE / "config.py").read_text(encoding="utf-8")
+    assert "date(2026, 1, 1)" not in source
+    assert "2026, 1, 1" not in source
+
+
+@P2_GUARDIAN_05
+def test_dst_gap_clock_override_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="session zone"):
+        resolve_session_schedule(
+            default_schedule_config(),
+            "PHYSICAL_STANDARD",
+            date(2026, 3, 8),
+            clock_overrides={"rth_close": "02:30"},
+        )
+
+
+@P2_GUARDIAN_03
+def test_qqq_leg_is_still_rejected_when_spy_translates_to_spx() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="QQQ", strike="500", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", warning="50", stop=None),
+            quote=underlying(
+                as_of,
+                "510",
+                symbol="SPY",
+                translated="SPX",
+                translated_price="5100",
+                verified=True,
+            ),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.suggestions == ()
+
+
+@P2_GUARDIAN_05
+def test_session_after_coverage_end_fails_closed() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2028, 1, 3),
+    )
+    assert schedule.calendar_coverage_missing is True
+    as_of = at("2028-01-03", "12:00")
+    result = evaluate_position(
+        request(
+            as_of,
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "110"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in result.limitations
+
+
+@P2_GUARDIAN_05
+def test_ambiguous_clock_override_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="ambiguous local time") as raised:
+        resolve_session_schedule(
+            default_schedule_config(),
+            "PHYSICAL_STANDARD",
+            date(2026, 11, 1),
+            clock_overrides={"rth_close": "01:30"},
+        )
+    assert "not a valid local time" not in str(raised.value)
+
+
+@P2_GUARDIAN_06
+def test_loaded_revisions_classify_a_select_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_calendars`` is the only way to tell a pre-coverage date from a miss.
+
+    The public calendar API selects one effective revision. It does not list
+    coverage when ``select_calendar`` raises, so the loaded revisions are
+    read only on that miss.
+    """
+    _raise_from_select(monkeypatch, DefinitionNotEffective("patched"))
+    config = default_schedule_config()
+    before = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2025, 12, 24),
+    )
+    assert before.calendar_coverage_missing is False
+    assert before.is_half_day is False
+
+    class RegistryWithoutRevisions:
+        def select_calendar(self, series_id: str, as_of_utc_ns: int) -> object:
+            raise DefinitionNotEffective("patched")
+
+    monkeypatch.setattr(
+        "ceres_guardian.config.load_registry",
+        lambda root=None: RegistryWithoutRevisions(),
+    )
+    unseen = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2025, 12, 24),
+    )
+    assert unseen.calendar_coverage_missing is True
+
+
+@P2_GUARDIAN_06
+def test_load_registry_definition_not_effective_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_load(root: object = None) -> object:
+        raise DefinitionNotEffective("registry load")
+
+    monkeypatch.setattr("ceres_guardian.config.load_registry", fail_load)
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2026, 12, 15),
+    )
+    assert schedule.calendar_coverage_missing is True
+    as_of = at("2026-12-15", "12:00")
+    result = evaluate_position(
+        request(as_of, schedule=schedule, config=config, quote=underlying(as_of, "110"))
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in result.limitations

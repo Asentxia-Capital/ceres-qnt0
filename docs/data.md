@@ -214,7 +214,7 @@ canonical UTF-8 JSON bytes.
 - `StructureState`, `FlowState`, `Scenario`, and `ChartDelta` records.
 - NO_TRADE or advisory, verified, expiring `TradeSuggestion` records.
 - Position observations and structural expiry/invalidation alerts.
-- Read-only `ceres_guardian` evaluations. **PROPOSAL** — Primary state and secondary flags are advisory. Premium, Greek, and P&L numbers are omitted when quotes or Sentinel state do not support them. Suggestions are Final Verifier review prompts, not orders.
+- Read-only `ceres_guardian` evaluations. **PROPOSAL** — Primary state and secondary flags are advisory. Premium, Greek, and P&L numbers are omitted when quotes or Sentinel state do not support them. Suggestions are Final Verifier review prompts, not orders. `source_watermarks` keys are `underlying:<symbol>` for the underlying quote and `leg:<leg_id>` for each option quote.
 - Data-quality, uncertainty, evidence, and policy states.
 **PROPOSAL** — Guardian's single `max_underlying_age_seconds` limit governs both underlying and option-quote staleness. It is explicitly required in schedule config and currently 60 seconds. AM schedule construction reads the Cboe repository calendar for holiday-aware prior trading days; `evaluate_position()` itself remains injected-timestamp and I/O-free.
 
