@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
+from types import MappingProxyType
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -17,6 +18,8 @@ from pydantic import (
     Field,
     PlainValidator,
     StringConstraints,
+    TypeAdapter,
+    WithJsonSchema,
     field_serializer,
     model_validator,
 )
@@ -485,25 +488,34 @@ class ReadOnlySuggestion(GuardianModel):
     detail: NonEmpty
 
 
+_WatermarkMap = dict[str, NonNegativeInteger]
+_WATERMARKS = TypeAdapter(_WatermarkMap)
+_WATERMARK_SCHEMA = _WATERMARKS.json_schema()
+
+
 class FrozenSourceWatermarks(Mapping[str, int]):
     """Immutable source watermarks. Deepcopy and pickle safe.
 
     Keys are ``underlying:<symbol>`` for the underlying quote and
     ``leg:<leg_id>`` for each option quote. Membership, indexing, ``get``,
     ``len``, and iteration follow a read-only mapping. ``model_dump``
-    returns a dict. Item assignment raises ``TypeError``.
+    returns a dict. Item assignment raises ``TypeError``. Stored pairs and
+    the lookup are private; the lookup is a read-only proxy.
     """
+
+    __slots__ = ("_pairs", "_values")
 
     def __init__(
         self,
         value: Mapping[str, int] | tuple[tuple[str, int], ...],
     ) -> None:
         if isinstance(value, Mapping):
-            pairs = tuple(value.items())
+            raw = dict(value.items())
         else:
-            pairs = tuple(value)
-        self._pairs = pairs
-        self._values = dict(pairs)
+            raw = dict(value)
+        validated = _WATERMARKS.validate_python(raw)
+        object.__setattr__(self, "_pairs", tuple(validated.items()))
+        object.__setattr__(self, "_values", MappingProxyType(validated))
 
     def __getitem__(self, key: str) -> int:
         return self._values[key]
@@ -516,6 +528,12 @@ class FrozenSourceWatermarks(Mapping[str, int]):
 
     def __setitem__(self, key: str, value: int) -> None:
         raise TypeError("source watermarks are immutable")
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("source watermarks are immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("source watermarks are immutable")
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         return (self.__class__, (self._pairs,))
@@ -570,6 +588,7 @@ class GuardianEvaluation(GuardianModel):
     source_watermarks: Annotated[
         FrozenSourceWatermarks,
         PlainValidator(_freeze_source_watermarks),
+        WithJsonSchema(_WATERMARK_SCHEMA),
     ]
 
     @model_validator(mode="after")

@@ -31,6 +31,7 @@ from ceres_guardian import (
 from ceres_guardian.evaluator import _quote_unusable
 from ceres_guardian.models import (
     ConfirmedPosition,
+    GuardianEvaluation,
     GuardianEvaluationRequest,
     NetEntry,
     OptionLegQuote,
@@ -1517,6 +1518,10 @@ def test_watchdog_staleness_death_and_unavailable() -> None:
     )
     missing = evaluate_watchdog(observe(process_heartbeat_ts=None), config)
     missing_feed = evaluate_watchdog(observe(feed_heartbeat_ts=None), config)
+    dead_feed = evaluate_watchdog(
+        observe(feed_heartbeat_ts=as_of - 90_000_000_000),
+        config,
+    )
     unavailable = evaluate_watchdog(observe(monitoring_available=False), config)
     future = evaluate_watchdog(observe(feed_heartbeat_ts=as_of + 1), config)
     again = evaluate_watchdog(observe(), config)
@@ -1533,9 +1538,14 @@ def test_watchdog_staleness_death_and_unavailable() -> None:
     assert missing_feed.process_state == "live"
     assert "feed heartbeat was never seen" in missing_feed.detail
     assert "Guardian heartbeat is dead" not in missing_feed.detail
+    assert dead_feed.state == "DEAD"
+    assert dead_feed.feed_state == "dead"
+    assert dead_feed.process_state == "live"
+    assert "feed heartbeat is dead" in dead_feed.detail
+    assert "Guardian heartbeat is dead" not in dead_feed.detail
     assert unavailable.state == "MONITORING_UNAVAILABLE"
     assert future.state == "MONITORING_UNAVAILABLE"
-    for alert in (stale, dead, missing, missing_feed, unavailable, future):
+    for alert in (stale, dead, missing, missing_feed, dead_feed, unavailable, future):
         assert alert.owner_must_check_broker_directly is True
         assert "Check Robinhood directly." in alert.detail
         assert alert.side_effects == "none"
@@ -1685,6 +1695,10 @@ def test_source_watermarks_are_frozen() -> None:
     assert result.source_watermarks.get("absent") is None
     assert len(result.source_watermarks) == 2
     assert set(result.source_watermarks) == {"underlying:SPY", "leg:leg:call"}
+    with pytest.raises(TypeError):
+        result.source_watermarks._values["underlying:SPY"] = 1
+    with pytest.raises(AttributeError):
+        result.source_watermarks.extra = 1
 
 
 @P2_GUARDIAN_03
@@ -1762,6 +1776,28 @@ def test_matching_leg_multiplier_is_the_package_scale() -> None:
     assert result.primary_state == "NORMAL_PULLBACK"
     assert "leg-multiplier-mismatch" not in result.limitations
     assert result.unrealized_pnl == Decimal("5")
+
+
+@P2_GUARDIAN_06
+def test_source_watermarks_reject_untyped_values() -> None:
+    result = evaluate_position(request(at(DAY, "12:00")))
+    payload = result.model_dump()
+    schema = GuardianEvaluation.model_json_schema()["properties"]["source_watermarks"]
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"]["type"] == "integer"
+    assert schema["additionalProperties"]["minimum"] == 0
+    rejected = (
+        {"underlying:SPY": -5},
+        {"underlying:SPY": "abc"},
+        {"underlying:SPY": 1.5},
+        {"underlying:SPY": True},
+        {1: 11},
+    )
+    for watermarks in rejected:
+        candidate = dict(payload)
+        candidate["source_watermarks"] = watermarks
+        with pytest.raises(ValidationError):
+            GuardianEvaluation.model_validate(candidate)
 
 
 @P2_GUARDIAN_06
@@ -1936,13 +1972,14 @@ def test_session_after_coverage_end_fails_closed() -> None:
 
 @P2_GUARDIAN_05
 def test_ambiguous_clock_override_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="session zone"):
+    with pytest.raises(ValueError, match="ambiguous local time") as raised:
         resolve_session_schedule(
             default_schedule_config(),
             "PHYSICAL_STANDARD",
             date(2026, 11, 1),
             clock_overrides={"rth_close": "01:30"},
         )
+    assert "not a valid local time" not in str(raised.value)
 
 
 @P2_GUARDIAN_06

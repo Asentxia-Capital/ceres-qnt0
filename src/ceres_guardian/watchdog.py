@@ -27,6 +27,10 @@ _FEED_NEVER_SEEN = (
     "The feed heartbeat was never seen. Automated monitoring is not "
     f"reliable. {CHECK_BROKER_DIRECTLY}"
 )
+_FEED_DEAD = (
+    "The feed heartbeat is dead. Automated monitoring is not reliable. "
+    f"{CHECK_BROKER_DIRECTLY}"
+)
 _STALE = (
     "Guardian heartbeat or feed is stale. Treat monitoring as degraded. "
     f"{CHECK_BROKER_DIRECTLY}"
@@ -107,11 +111,12 @@ def evaluate_watchdog(
     )
     if process_state == "dead" or feed_state == "dead":
         state = "DEAD"
-        feed_never_seen = observation.feed_heartbeat_ts is None
-        if feed_never_seen and process_state != "dead":
+        if process_state == "dead":
+            detail = _DEAD
+        elif observation.feed_heartbeat_ts is None:
             detail = _FEED_NEVER_SEEN
         else:
-            detail = _DEAD
+            detail = _FEED_DEAD
         available = False
         check_broker = True
     elif process_state == "stale" or feed_state == "stale":

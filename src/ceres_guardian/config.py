@@ -355,6 +355,10 @@ def resolve_session_schedule(
         try:
             return local_to_utc_ns(session_date, clock.as_hhmm(), zone)
         except RegistryError as error:
+            if "ambiguous" in str(error):
+                raise ValueError(
+                    "schedule clock is an ambiguous local time in the session zone"
+                ) from error
             raise ValueError(
                 "schedule clock is not a valid local time in the session zone"
             ) from error
