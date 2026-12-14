@@ -29,7 +29,7 @@ from .models import (
 )
 
 _DEFAULTS_PATH = Path(__file__).with_name("data") / "guardian_schedule_defaults.json"
-_CLOCK_FIELDS = (
+_SESSION_CLOCK_FIELDS = (
     "rth_close",
     "broker_closeout_start",
     "dne_deadline",
@@ -37,6 +37,9 @@ _CLOCK_FIELDS = (
     "expiration_day_trading_close",
     "prior_day_rth_close",
     "prior_day_curb_hard_cutoff",
+)
+_CLOCK_FIELDS = _SESSION_CLOCK_FIELDS + tuple(
+    f"half_day_{field}" for field in _SESSION_CLOCK_FIELDS
 )
 EXCHANGE_ZONE = ZoneInfo("America/New_York")
 
@@ -167,6 +170,7 @@ def resolve_session_schedule(
     clock_overrides: Mapping[str, str | None] | None = None,
     is_half_day: bool = False,
     is_expiration_session: bool = False,
+    settlement_date: date | None = None,
     evidence_refs: tuple[str, ...] = (),
 ) -> InjectedSessionSchedule:
     """Apply config clocks to one civil date.
@@ -176,11 +180,19 @@ def resolve_session_schedule(
     """
     zone = exchange_zone()
     rule = config.rule_for(profile)
+    if profile == "CASH_INDEX_AM":
+        if settlement_date is None:
+            raise ValueError("AM settlement requires an explicit settlement date")
+        if session_date >= settlement_date:
+            raise ValueError("AM cutoff session must precede the settlement date")
     clocks: dict[str, LocalClock | None] = {
-        field: getattr(rule, field) for field in _CLOCK_FIELDS
+        field: getattr(rule, field) for field in _SESSION_CLOCK_FIELDS
     }
+    if is_half_day:
+        for field in _SESSION_CLOCK_FIELDS:
+            clocks[field] = getattr(rule, f"half_day_{field}")
     if clock_overrides:
-        unknown = set(clock_overrides) - set(_CLOCK_FIELDS)
+        unknown = set(clock_overrides) - set(_SESSION_CLOCK_FIELDS)
         if unknown:
             raise ValueError("clock override field is not recognized")
         for field, value in clock_overrides.items():
@@ -199,6 +211,11 @@ def resolve_session_schedule(
             raise ValueError("pin window lead precedes the UTC epoch")
     return InjectedSessionSchedule(
         session_date=session_date.isoformat(),
+        am_settlement_date=(
+            settlement_date.isoformat()
+            if profile == "CASH_INDEX_AM" and settlement_date is not None
+            else None
+        ),
         is_half_day=is_half_day,
         is_expiration_session=is_expiration_session,
         rth_close_ts=rth_close,

@@ -94,6 +94,7 @@ def leg(
     strike: str = "100",
     symbol: str = "SPY",
     confirmed: bool = True,
+    expiry_day: str = "2026-12-19",
 ) -> PositionLeg:
     return PositionLeg(
         leg_id=leg_id,
@@ -103,7 +104,7 @@ def leg(
         option_right=right,  # type: ignore[arg-type]
         option_style=style,  # type: ignore[arg-type]
         strike=Decimal(strike),
-        expiry_time_utc=at("2026-12-19", "16:00"),
+        expiry_time_utc=at(expiry_day, "16:00"),
         signed_quantity=quantity,
         multiplier=Decimal("100"),
         confirmed=confirmed,
@@ -174,6 +175,7 @@ def underlying(
     symbol: str = "SPY",
     quality: str = "ok",
     translated: str | None = None,
+    translated_price: str | None = None,
     verified: bool = False,
 ) -> UnderlyingQuote:
     return UnderlyingQuote(
@@ -184,6 +186,9 @@ def underlying(
         available_time_utc=as_of,
         quality=quality,  # type: ignore[arg-type]
         translated_reference_symbol=translated,
+        translated_price=(
+            None if translated_price is None else Decimal(translated_price)
+        ),
         basis_translation_verified=verified,
         source_watermark=11,
         evidence_refs=("evidence:underlying",),
@@ -219,10 +224,16 @@ def schedule_for(
     **kwargs: object,
 ) -> InjectedSessionSchedule:
     chosen = config or default_schedule_config()
+    settlement_day = None
+    if profile == "CASH_INDEX_AM":
+        settlement_day_value = kwargs.pop("settlement_day", None)
+        if settlement_day_value is not None:
+            settlement_day = date.fromisoformat(settlement_day_value)
     return resolve_session_schedule(
         chosen,
         profile,  # type: ignore[arg-type]
         date.fromisoformat(day),
+        settlement_date=settlement_day,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -254,7 +265,13 @@ def request(
             profile=profile,  # type: ignore[arg-type]
             upcoming_ex_dividend=dividend,
         ),
-        schedule=schedule or schedule_for(profile, config=chosen),
+        schedule=schedule
+        or schedule_for(
+            profile,
+            config=chosen,
+            is_expiration_session=profile
+            in {"PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"},
+        ),
         config=chosen,
         underlying_quote=quote if quote is not None else underlying(as_of, "110"),
         option_quotes=(quotes if quotes is not None else (option_quote(as_of),)),
@@ -314,6 +331,12 @@ def test_time_stop_is_causal_and_read_only() -> None:
 @pytest.mark.parametrize("mode", ["stale", "crossed", "absent"])
 def test_structure_and_closeout_survive_bad_option_quotes(mode: str) -> None:
     as_of = at(DAY, "15:40")
+    expiring_schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        is_expiration_session=True,
+    )
+    expiring_position = position((leg(expiry_day=DAY),))
     quotes: tuple[OptionLegQuote, ...]
     if mode == "absent":
         quotes = ()
@@ -324,6 +347,8 @@ def test_structure_and_closeout_survive_bad_option_quotes(mode: str) -> None:
     result = evaluate_position(
         request(
             as_of,
+            held=expiring_position,
+            schedule=expiring_schedule,
             quote=underlying(as_of, "99"),
             quotes=quotes,
         )
@@ -344,7 +369,12 @@ def test_structure_and_closeout_survive_bad_option_quotes(mode: str) -> None:
 @P2_GUARDIAN_02
 def test_am_cutoff_survives_stale_option_quotes() -> None:
     config = default_schedule_config()
-    schedule = schedule_for("CASH_INDEX_AM", TUESDAY, config)
+    schedule = schedule_for(
+        "CASH_INDEX_AM",
+        TUESDAY,
+        config,
+        settlement_day="2026-12-16",
+    )
     as_of = schedule.prior_day_rth_close_ts
     assert as_of is not None
     result = evaluate_position(
@@ -368,10 +398,18 @@ def test_am_cutoff_survives_stale_option_quotes() -> None:
 @P2_GUARDIAN_02
 def test_red_and_unknown_suppress_numbers_not_structure() -> None:
     as_of = at(DAY, "15:40")
+    expiring_schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        is_expiration_session=True,
+    )
+    expiring_position = position((leg(expiry_day=DAY),))
     for status in ("RED", "UNKNOWN"):
         result = evaluate_position(
             request(
                 as_of,
+                held=expiring_position,
+                schedule=expiring_schedule,
                 quote=underlying(as_of, "99"),
                 sentinel=gate(status, permitted=False, suppressed=True, certainty="0"),
             )
@@ -403,6 +441,7 @@ def test_reference_mismatch_blocks_scale_comparison_and_suggestions() -> None:
                 "5100",
                 symbol="ES",
                 translated="SPX",
+                translated_price="5100",
                 verified=True,
             ),
         )
@@ -583,7 +622,15 @@ def test_cash_index_profiles_ignore_injected_broker_closeout() -> None:
     close = at(DAY, "16:00")
     as_of = at(DAY, "15:40")
     for profile in ("CASH_INDEX_PM", "CASH_INDEX_AM"):
-        base = schedule_for(profile, config=config)
+        base = (
+            schedule_for(
+                profile,
+                config=config,
+                settlement_day="2026-12-18",
+            )
+            if profile == "CASH_INDEX_AM"
+            else schedule_for(profile, config=config)
+        )
         injected = base.model_copy(
             update={
                 "broker_closeout_start_ts": start,
@@ -603,7 +650,19 @@ def test_cash_index_profiles_ignore_injected_broker_closeout() -> None:
         assert "broker-closeout-not-applicable" in result.limitations
 
     physical = evaluate_position(
-        request(as_of, profile="PHYSICAL_STANDARD", quote=underlying(as_of, "110"))
+        request(
+            as_of,
+            profile="PHYSICAL_STANDARD",
+            held=position((leg(expiry_day=DAY),)),
+            schedule=schedule_for(
+                "PHYSICAL_STANDARD",
+                DAY,
+                config=config,
+                is_expiration_session=True,
+            ),
+            config=config,
+            quote=underlying(as_of, "110"),
+        )
     )
     assert "BROKER_CLOSEOUT_WINDOW_APPROACHING" in flags(physical)
 
@@ -611,13 +670,19 @@ def test_cash_index_profiles_ignore_injected_broker_closeout() -> None:
 @P2_GUARDIAN_05
 def test_late_close_warning_uses_configured_window() -> None:
     config = default_schedule_config()
-    schedule = schedule_for("PHYSICAL_LATE_CLOSE", config=config)
+    schedule = schedule_for(
+        "PHYSICAL_LATE_CLOSE",
+        config=config,
+        is_expiration_session=True,
+    )
+    expiring_position = position((leg(expiry_day=DAY),))
     inside = at(DAY, "15:50")
     before = at(DAY, "15:20")
     flagged = evaluate_position(
         request(
             inside,
             profile="PHYSICAL_LATE_CLOSE",
+            held=expiring_position,
             schedule=schedule,
             config=config,
             quote=underlying(inside, "110"),
@@ -627,6 +692,7 @@ def test_late_close_warning_uses_configured_window() -> None:
         request(
             before,
             profile="PHYSICAL_LATE_CLOSE",
+            held=expiring_position,
             schedule=schedule,
             config=config,
             quote=underlying(before, "110"),
@@ -641,7 +707,13 @@ def test_late_close_warning_uses_configured_window() -> None:
 @pytest.mark.parametrize("day", [TUESDAY, THURSDAY])
 def test_am_prior_day_rth_and_curb_windows(day: str) -> None:
     config = default_schedule_config()
-    schedule = schedule_for("CASH_INDEX_AM", day, config)
+    settlement_day = "2026-12-16" if day == TUESDAY else "2026-12-18"
+    schedule = schedule_for(
+        "CASH_INDEX_AM",
+        day,
+        config,
+        settlement_day=settlement_day,
+    )
     assert schedule.prior_day_rth_close_ts is not None
     assert schedule.prior_day_curb_hard_cutoff_ts is not None
     lead = config.warning_lead_ns
@@ -668,7 +740,13 @@ def test_am_prior_day_rth_and_curb_windows(day: str) -> None:
         assert "BROKER_CLOSEOUT_WINDOW_APPROACHING" not in flags(result)
 
     other = THURSDAY if day == TUESDAY else TUESDAY
-    other_schedule = schedule_for("CASH_INDEX_AM", other, config)
+    other_settlement = "2026-12-16" if other == TUESDAY else "2026-12-18"
+    other_schedule = schedule_for(
+        "CASH_INDEX_AM",
+        other,
+        config,
+        settlement_day=other_settlement,
+    )
     assert schedule.prior_day_rth_close_ts != other_schedule.prior_day_rth_close_ts
     assert (
         schedule.prior_day_curb_hard_cutoff_ts
@@ -694,8 +772,13 @@ def test_half_day_pin_says_dne_is_not_guaranteed() -> None:
     as_of = at("2026-11-27", "12:30")
     spread = position(
         (
-            leg(strike="500"),
-            leg("leg:short", quantity=-1, strike="505"),
+            leg(strike="500", expiry_day="2026-11-27"),
+            leg(
+                "leg:short",
+                quantity=-1,
+                strike="505",
+                expiry_day="2026-11-27",
+            ),
         )
     )
     result = evaluate_position(
@@ -776,6 +859,125 @@ def test_short_call_dividend_risk_and_suppression() -> None:
 
 
 @P2_GUARDIAN_05
+def test_non_expiring_physical_position_has_no_closeout_flag() -> None:
+    config = default_schedule_config()
+    schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        config=config,
+        is_expiration_session=True,
+    )
+    held = position((leg(expiry_day="2027-03-19"),))
+    for clock in ("15:40", "15:50"):
+        as_of = at(DAY, clock)
+        result = evaluate_position(
+            request(
+                as_of,
+                held=held,
+                schedule=schedule,
+                config=config,
+                quote=underlying(as_of, "110"),
+            )
+        )
+        assert "BROKER_CLOSEOUT_WINDOW_APPROACHING" not in flags(result)
+        assert not any(
+            suggestion.kind == "closeout_window_review"
+            for suggestion in result.suggestions
+        )
+
+
+@P2_GUARDIAN_05
+def test_spx_quote_cannot_drive_spy_spread_strike_check() -> None:
+    as_of = at(DAY, "15:50")
+    held = position(
+        (
+            leg(strike="600", expiry_day=DAY),
+            leg("leg:605", quantity=-1, strike="605", expiry_day=DAY),
+        )
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", stop=None),
+            quote=underlying(as_of, "600", symbol="SPX"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.suggestions == ()
+    assert PIN_RISK_FLAG not in flags(result)
+
+
+@P2_GUARDIAN_05
+def test_spx_quote_does_not_create_spy_dividend_assignment_risk() -> None:
+    as_of = at(DAY, "15:00")
+    held = position((leg(quantity=-1, strike="700", symbol="SPY", expiry_day=DAY),))
+    dividend = UpcomingExDividend(
+        ex_dividend_date="2026-12-16",
+        cash_dividend_per_share=Decimal("1.50"),
+        warning_start_ts=at(DAY, "14:00"),
+        market_close_ts=at(DAY, "16:00"),
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            dividend=dividend,
+            idea=thesis(reference="SPX", invalidation="5000", stop=None),
+            quote=underlying(as_of, "6000", symbol="SPX"),
+            quotes=(option_quote(as_of, bid="1", ask="1"),),
+        )
+    )
+    assert "EARLY_ASSIGNMENT_DIVIDEND_RISK" not in flags(result)
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+
+
+@P2_GUARDIAN_05
+def test_late_close_pin_window_runs_until_option_close() -> None:
+    config = default_schedule_config()
+    schedule = schedule_for(
+        "PHYSICAL_LATE_CLOSE",
+        DAY,
+        config=config,
+        is_expiration_session=True,
+    )
+    as_of = at(DAY, "16:05")
+    held = position(
+        (
+            leg(strike="500", expiry_day=DAY),
+            leg("leg:short", quantity=-1, strike="505", expiry_day=DAY),
+        )
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            profile="PHYSICAL_LATE_CLOSE",
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "500"),
+        )
+    )
+    assert PIN_RISK_FLAG in flags(result)
+
+
+@P2_GUARDIAN_05
+def test_missing_am_settlement_date_is_rejected() -> None:
+    config = default_schedule_config()
+    with pytest.raises(ValueError, match="AM settlement requires"):
+        schedule_for("CASH_INDEX_AM", TUESDAY, config)
+    with pytest.raises(ValueError, match="settlement date"):
+        resolve_session_schedule(
+            config,
+            "CASH_INDEX_AM",
+            date.fromisoformat(TUESDAY),
+            settlement_date=date.fromisoformat(TUESDAY),
+        )
+
+
+@P2_GUARDIAN_05
 def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
     payload = json.loads(DEFAULTS.read_text(encoding="utf-8"))
     for rule in payload["profiles"]:
@@ -835,11 +1037,17 @@ def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
     )
     from_toml = load_schedule_config(toml_path)
     as_of = at(DAY, "13:40")
+    expiring_position = position((leg(expiry_day=DAY),))
     custom = evaluate_position(
         request(
             as_of,
+            held=expiring_position,
             config=overridden,
-            schedule=schedule_for("PHYSICAL_STANDARD", config=overridden),
+            schedule=schedule_for(
+                "PHYSICAL_STANDARD",
+                config=overridden,
+                is_expiration_session=True,
+            ),
             quote=underlying(as_of, "110"),
         )
     )
@@ -972,6 +1180,18 @@ def test_guardian_sources_stay_offline_and_clock_free() -> None:
 
 
 @P2_GUARDIAN_02
+def test_missing_underlying_quote_marks_structure_unavailable() -> None:
+    as_of = at(DAY, "12:00")
+    base = request(as_of, idea=thesis(stop="100"))
+    missing = base.model_copy(update={"underlying_quote": None})
+    result = evaluate_position(missing)
+    assert result.primary_state == "STALE_QUOTES_ONLY"
+    assert result.structure_observation is None
+    assert "underlying-quote-unusable" in result.limitations
+    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
+
+
+@P2_GUARDIAN_02
 def test_inverted_or_stale_event_time_cannot_drive_price() -> None:
     as_of = at(DAY, "12:00")
     with pytest.raises(ValidationError):
@@ -1010,10 +1230,10 @@ def test_inverted_or_stale_event_time_cannot_drive_price() -> None:
             ),
         )
     )
-    assert result.structure_observation is None
-    assert result.primary_state == "STALE_QUOTES_ONLY"
-    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
-    assert "underlying-quote-unusable" in result.limitations
+    assert result.structure_observation == "INVALIDATION"
+    assert result.primary_state == "INVALIDATION"
+    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" in flags(result)
+    assert "underlying-quote-stale" in result.limitations
 
 
 @P2_GUARDIAN_06

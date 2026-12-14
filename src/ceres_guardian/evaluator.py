@@ -12,13 +12,17 @@ from __future__ import annotations
 from decimal import Decimal
 
 from ceres_contracts.contracts import EXACT_DECIMAL_PATTERN
+from ceres_registry.timeutil import utc_ns_to_local
 
+from .config import exchange_zone
 from .models import (
     PHYSICAL_PROFILES,
     PIN_RISK_FLAG,
     GuardianEvaluation,
     GuardianEvaluationRequest,
+    InjectedSessionSchedule,
     OptionLegQuote,
+    PositionLeg,
     ReadOnlySuggestion,
     ReportedGreekQuality,
     SettlementProfile,
@@ -107,12 +111,74 @@ def _mid(bid: Decimal, ask: Decimal) -> Decimal:
     return (bid + ask) / _MIDPOINT_DIVISOR
 
 
-def _reference_aligned(quote: UnderlyingQuote, reference_symbol: str) -> bool:
-    if quote.symbol == reference_symbol:
-        return True
-    return bool(
-        quote.basis_translation_verified
-        and quote.translated_reference_symbol == reference_symbol
+def _aligned_price(
+    quote: UnderlyingQuote | None,
+    symbol: str,
+    as_of_ts: int,
+) -> tuple[Decimal | None, str | None]:
+    """Return a same-symbol or explicitly translated causal price.
+
+    The price may be stale; callers decide whether their check accepts a
+    last-known observation. Raw prices are never used across symbols.
+    """
+    if quote is None:
+        return None, "underlying-quote-missing"
+    if quote.symbol != symbol:
+        if (
+            not quote.basis_translation_verified
+            or quote.translated_reference_symbol != symbol
+        ):
+            return None, "underlying-symbol-mismatch"
+        if quote.translated_price is None:
+            return None, "translated-price-missing"
+    if (
+        quote.quality == "crossed"
+        or quote.event_time_utc > quote.available_time_utc
+        or quote.event_time_utc > as_of_ts
+        or quote.available_time_utc > as_of_ts
+    ):
+        return None, "underlying-price-unusable"
+    if quote.symbol == symbol:
+        if (
+            quote.bid is None
+            or quote.ask is None
+            or quote.bid < 0
+            or quote.ask < 0
+            or quote.bid > quote.ask
+        ):
+            return None, "underlying-price-unusable"
+        return _mid(quote.bid, quote.ask), None
+    return quote.translated_price, None
+
+
+def _leg_strike_price(
+    quote: UnderlyingQuote | None,
+    leg: PositionLeg,
+    as_of_ts: int,
+    staleness_limit_ns: int,
+) -> tuple[Decimal | None, str | None]:
+    price, reason = _aligned_price(quote, leg.underlying_symbol, as_of_ts)
+    if reason == "underlying-symbol-mismatch":
+        return None, "leg-underlying-symbol-mismatch"
+    if reason == "translated-price-missing":
+        return None, "leg-translated-price-missing"
+    if reason is not None or _underlying_unusable(quote, as_of_ts, staleness_limit_ns):
+        return None, "leg-underlying-quote-unusable"
+    return price, None
+
+
+def _session_has_expiring_leg(
+    schedule: InjectedSessionSchedule,
+    legs: tuple[PositionLeg, ...],
+) -> bool:
+    if not schedule.is_expiration_session:
+        return False
+    zone = exchange_zone()
+    return any(
+        leg.expiry_time_utc is not None
+        and utc_ns_to_local(leg.expiry_time_utc, zone).date().isoformat()
+        == schedule.session_date
+        for leg in legs
     )
 
 
@@ -184,12 +250,13 @@ def _window(as_of: int, start: int | None, end: int | None) -> bool:
 def _broker_closeout(
     profile: SettlementProfile,
     applies: bool,
+    expiration_session: bool,
     as_of: int,
     closeout_start: int | None,
     rth_close: int | None,
     lead_ns: int,
 ) -> bool:
-    if profile not in PHYSICAL_PROFILES or not applies:
+    if profile not in PHYSICAL_PROFILES or not applies or not expiration_session:
         return False
     if closeout_start is None:
         return False
@@ -266,12 +333,19 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     limitations.extend(confirmation)
     reference_mismatch = False
     underlying_bad = _underlying_unusable(underlying, as_of, staleness)
-    if underlying is not None and not _reference_aligned(
-        underlying, thesis.invalidation_reference_symbol
-    ):
+    structure_price, alignment_error = _aligned_price(
+        underlying,
+        thesis.invalidation_reference_symbol,
+        as_of,
+    )
+    if alignment_error == "underlying-symbol-mismatch":
         reference_mismatch = True
         limitations.append("reference-symbol-mismatch")
-        underlying_bad = True
+    elif alignment_error == "translated-price-missing":
+        reference_mismatch = True
+        limitations.append("translated-price-missing")
+    if reference_mismatch:
+        structure_price = None
 
     effective, analysis_permitted, advice_suppressed, certainty = _sentinel(request)
     if request.sentinel_gate.status == "UNKNOWN":
@@ -282,26 +356,30 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
         limitations.append("sentinel-amber")
 
     structure: StructureObservation | None = None
-    price: Decimal | None = None
     if reference_mismatch:
         notes.append(
-            "Reference symbol does not match the invalidation symbol, so "
-            "prices were not compared."
+            "The underlying price is not aligned to the invalidation symbol, "
+            "so prices were not compared."
         )
-    elif underlying_bad:
+    elif structure_price is None:
         limitations.append("underlying-quote-unusable")
-    elif (
-        underlying is not None
-        and underlying.bid is not None
-        and underlying.ask is not None
-    ):
-        price = _mid(underlying.bid, underlying.ask)
+        notes.append(
+            "No causal underlying price is available. Structure and the "
+            "owner-declared stop have no reliable current-price conclusion."
+        )
+    else:
         structure = _structure(
             thesis.direction,
-            price,
+            structure_price,
             thesis.structural_invalidation_price,
             thesis.structural_warning_distance,
         )
+        if underlying_bad:
+            limitations.append("underlying-quote-stale")
+            notes.append(
+                "Structure and owner-declared stop use a last-known underlying "
+                "price marked stale; they are not current-price confirmations."
+            )
 
     option_bad = any(
         _option_unusable(quotes.get(leg.leg_id), as_of, staleness)
@@ -356,9 +434,14 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     if greek_quality != "ok":
         limitations.append("greek-quality-suppressed")
 
+    expires_in_session = _session_has_expiring_leg(
+        schedule,
+        request.position.legs,
+    )
     if _broker_closeout(
         request.settlement.profile,
         rule.broker_auto_closeout_applies,
+        expires_in_session,
         as_of,
         schedule.broker_closeout_start_ts,
         schedule.rth_close_ts,
@@ -366,19 +449,26 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     ):
         flags.append(_FLAG_BROKER)
         notes.append(
-            "Broker best-effort at-risk closeout window is approaching or open. "
-            "This is not an exit and no stop was changed."
+            "Broker best-effort at-risk closeout window is approaching or open "
+            "for a leg expiring in this session. This is not an exit and no "
+            "stop was changed."
         )
     elif request.settlement.profile not in PHYSICAL_PROFILES:
         limitations.append("broker-closeout-not-applicable")
 
     if request.settlement.profile == "CASH_INDEX_AM":
+        am_date_valid = schedule.am_settlement_date is not None and (
+            schedule.session_date < schedule.am_settlement_date
+        )
+        if not am_date_valid:
+            confirmation.append("am-settlement-session-unconfirmed")
+            limitations.append("am-settlement-date-invalid")
         if (
             schedule.prior_day_rth_close_ts is None
             and schedule.prior_day_curb_hard_cutoff_ts is None
         ):
             limitations.append("am-cutoff-timestamps-missing")
-        elif _am_cutoff(
+        elif am_date_valid and _am_cutoff(
             request.settlement.profile,
             as_of,
             schedule.prior_day_rth_close_ts,
@@ -391,10 +481,9 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                 "or open for AM settlement. No exit is claimed."
             )
 
-    if (
+    pin_window_open = (
         request.settlement.profile in PHYSICAL_PROFILES
-        and schedule.is_expiration_session
-        and price is not None
+        and expires_in_session
         and schedule.expiration_afternoon_start_ts is not None
         and schedule.rth_close_ts is not None
         and _window(
@@ -402,11 +491,38 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             schedule.expiration_afternoon_start_ts,
             schedule.rth_close_ts,
         )
-        and any(
-            leg.strike is not None and abs(price - leg.strike) <= config.pin_distance
-            for leg in request.position.legs
-        )
-    ):
+    )
+    pin_risk = False
+    if pin_window_open:
+        for leg in request.position.legs:
+            if leg.strike is None:
+                continue
+            leg_price, reason = _leg_strike_price(
+                underlying,
+                leg,
+                as_of,
+                staleness,
+            )
+            if reason in {
+                "leg-underlying-symbol-mismatch",
+                "leg-translated-price-missing",
+            }:
+                confirmation.append(reason)
+                limitations.append(reason)
+                notes.append(
+                    f"Strike comparison for {leg.leg_id} requires an aligned "
+                    f"{leg.underlying_symbol} price and was skipped."
+                )
+                continue
+            if reason is not None:
+                limitations.append(reason)
+                continue
+            if (
+                leg_price is not None
+                and abs(leg_price - leg.strike) <= config.pin_distance
+            ):
+                pin_risk = True
+    if pin_risk:
         flags.append(PIN_RISK_FLAG)
         pin_note = (
             "Expiration-afternoon pin or after-hours assignment risk. "
@@ -427,6 +543,7 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
         and dividend.warning_start_ts <= as_of < dividend.market_close_ts
     ):
         compared = False
+        alignment_blocked = False
         for leg in request.position.legs:
             if not (
                 leg.signed_quantity < 0
@@ -435,9 +552,27 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                 and leg.strike is not None
             ):
                 continue
+            leg_price, price_reason = _leg_strike_price(
+                underlying,
+                leg,
+                as_of,
+                staleness,
+            )
+            if price_reason in {
+                "leg-underlying-symbol-mismatch",
+                "leg-translated-price-missing",
+            }:
+                alignment_blocked = True
+                confirmation.append(price_reason)
+                limitations.append(price_reason)
+                notes.append(
+                    f"Dividend comparison for {leg.leg_id} requires an aligned "
+                    f"{leg.underlying_symbol} price and was skipped."
+                )
+                continue
             quote = quotes.get(leg.leg_id)
             if (
-                price is None
+                price_reason is not None
                 or _option_unusable(quote, as_of, staleness)
                 or quote is None
                 or quote.bid is None
@@ -445,10 +580,13 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             ):
                 limitations.append("dividend-extrinsic-suppressed")
                 continue
-            if price <= leg.strike:
+            if leg_price is None:
+                limitations.append("dividend-extrinsic-suppressed")
+                continue
+            if leg_price <= leg.strike:
                 compared = True
                 continue
-            intrinsic = price - leg.strike
+            intrinsic = leg_price - leg.strike
             extrinsic = _mid(quote.bid, quote.ask) - intrinsic
             if extrinsic < 0:
                 extrinsic = Decimal(0)
@@ -461,11 +599,19 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                     "No assignment is claimed."
                 )
                 break
-        if not compared and "dividend-extrinsic-suppressed" not in limitations:
+        if (
+            not compared
+            and not alignment_blocked
+            and "dividend-extrinsic-suppressed" not in limitations
+        ):
             limitations.append("dividend-extrinsic-not-applicable")
 
-    if price is not None and thesis.owner_declared_stop is not None:
-        if _stop_breached(thesis.direction, price, thesis.owner_declared_stop):
+    if structure_price is not None and thesis.owner_declared_stop is not None:
+        if _stop_breached(
+            thesis.direction,
+            structure_price,
+            thesis.owner_declared_stop,
+        ):
             flags.append(_FLAG_STOP)
             notes.append(
                 "Owner-declared stop level has been reached. The broker "

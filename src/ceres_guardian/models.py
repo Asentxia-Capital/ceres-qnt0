@@ -130,6 +130,13 @@ class ProfileScheduleRule(GuardianModel):
     expiration_day_trading_close: LocalClock | None = None
     prior_day_rth_close: LocalClock | None = None
     prior_day_curb_hard_cutoff: LocalClock | None = None
+    half_day_rth_close: LocalClock | None = None
+    half_day_broker_closeout_start: LocalClock | None = None
+    half_day_dne_deadline: LocalClock | None = None
+    half_day_underlying_reference_close: LocalClock | None = None
+    half_day_expiration_day_trading_close: LocalClock | None = None
+    half_day_prior_day_rth_close: LocalClock | None = None
+    half_day_prior_day_curb_hard_cutoff: LocalClock | None = None
 
     @model_validator(mode="after")
     def validate_profile_policy(self) -> ProfileScheduleRule:
@@ -344,6 +351,7 @@ class UnderlyingQuote(GuardianModel):
     available_time_utc: NanosecondTimestamp
     quality: QuoteQuality
     translated_reference_symbol: NonEmpty | None = None
+    translated_price: ExactDecimal | None = None
     basis_translation_verified: bool = Field(default=False, strict=True)
     source_watermark: NonNegativeInteger | None = None
     evidence_refs: tuple[NonEmpty, ...] = ()
@@ -354,6 +362,11 @@ class UnderlyingQuote(GuardianModel):
             raise ValueError("event_time_utc must not follow available_time_utc")
         if self.basis_translation_verified and self.translated_reference_symbol is None:
             raise ValueError("verified basis translation requires a reference symbol")
+        if self.translated_price is not None:
+            if self.translated_price <= 0:
+                raise ValueError("translated price must be positive")
+            if self.translated_reference_symbol is None:
+                raise ValueError("translated price requires a reference symbol")
         return self
 
 
@@ -383,6 +396,7 @@ class InjectedSessionSchedule(GuardianModel):
     """
 
     session_date: SessionDate
+    am_settlement_date: SessionDate | None = None
     is_half_day: bool = Field(default=False, strict=True)
     is_expiration_session: bool = Field(default=False, strict=True)
     rth_close_ts: NanosecondTimestamp | None = None
@@ -394,6 +408,15 @@ class InjectedSessionSchedule(GuardianModel):
     prior_day_rth_close_ts: NanosecondTimestamp | None = None
     prior_day_curb_hard_cutoff_ts: NanosecondTimestamp | None = None
     evidence_refs: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_am_settlement_date(self) -> InjectedSessionSchedule:
+        if (
+            self.am_settlement_date is not None
+            and self.session_date >= self.am_settlement_date
+        ):
+            raise ValueError("AM cutoff session must precede the settlement date")
+        return self
 
 
 class ReadOnlySuggestion(GuardianModel):

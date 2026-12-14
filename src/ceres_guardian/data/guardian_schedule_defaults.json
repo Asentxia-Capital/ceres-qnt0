@@ -19,7 +19,9 @@
       "dne_guaranteed_on_half_day": false,
       "rth_close": "16:00",
       "broker_closeout_start": "15:30",
-      "dne_deadline": "17:00"
+      "dne_deadline": "17:00",
+      "half_day_rth_close": "13:00",
+      "half_day_broker_closeout_start": "12:30"
     },
     {
       "profile": "PHYSICAL_LATE_CLOSE",
@@ -28,7 +30,10 @@
       "rth_close": "16:15",
       "broker_closeout_start": "15:45",
       "underlying_reference_close": "16:00",
-      "dne_deadline": "17:00"
+      "dne_deadline": "17:00",
+      "half_day_rth_close": "13:15",
+      "half_day_broker_closeout_start": "12:45",
+      "half_day_underlying_reference_close": "13:00"
     },
     {
       "profile": "CASH_INDEX_PM",
