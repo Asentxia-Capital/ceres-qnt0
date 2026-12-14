@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from ceres_contracts import (
     CAPABILITY_DIMENSIONS,
+    REGISTERED_SOURCES,
     CapabilityAssessment,
     EntitlementRegistry,
     ProviderEntitlement,
@@ -22,6 +23,7 @@ from ceres_contracts import (
     TimestampContractRegistry,
     TimestampMapping,
     load_yaml_model,
+    validate_data_source_registry,
     validate_governance_bundle,
 )
 from ceres_contracts.schema import SCHEMA_PATH
@@ -240,12 +242,21 @@ def test_entitlement_registry_rejects_duplicate_sources() -> None:
 @P1_ENTITLEMENTS
 def test_operational_entitlement_registry_is_fail_closed() -> None:
     registry = load_yaml_model(CONFIG_DIR / "entitlements.yaml", EntitlementRegistry)
+    capabilities = load_yaml_model(
+        CONFIG_DIR / "source-capabilities.yaml", SourceCapabilityMatrix
+    )
+    timestamps = load_yaml_model(
+        CONFIG_DIR / "timestamp-contracts.yaml", TimestampContractRegistry
+    )
+    validate_data_source_registry(registry, capabilities, timestamps)
 
-    assert len(registry.records) == 1
-    entitlement = registry.records[0]
-    assert entitlement.source == "ibkr"
-    assert entitlement.allows_storage(1796860800000000000) is False
-    assert entitlement.allows_display(1796860800000000000) is False
+    assert {record.source for record in registry.records} == set(REGISTERED_SOURCES)
+    as_of_utc = 1797206400000000000
+    for entitlement in registry.records:
+        assert entitlement.trading == "forbidden"
+        assert entitlement.redistribution_right == "denied"
+        assert entitlement.allows_storage(as_of_utc) is False
+        assert entitlement.allows_display(as_of_utc) is False
 
 
 @P1_CAPABILITIES
@@ -280,15 +291,17 @@ def test_source_capability_matrix_rejects_duplicate_rows() -> None:
 
 
 @P1_CAPABILITIES
-def test_operational_source_matrix_keeps_live_ibkr_capabilities_unverified() -> None:
+def test_operational_source_matrix_keeps_ibkr_live_quotes_delayed() -> None:
     matrix = load_yaml_model(
         CONFIG_DIR / "source-capabilities.yaml", SourceCapabilityMatrix
     )
+    ibkr = next(row for row in matrix.rows if row.source == "ibkr")
+    results = {item.dimension: item.result for item in ibkr.assessments}
 
-    assert [row.source for row in matrix.rows] == ["ibkr"]
-    assert all(
-        assessment.result == "unknown" for assessment in matrix.rows[0].assessments
-    )
+    assert results["live-index-nbbo"] == "unsupported"
+    assert results["live-option-nbbo"] == "unsupported"
+    delays = {feed.instrument: feed.delay_seconds for feed in ibkr.feeds}
+    assert delays == {"es": 600, "spx": 900, "spxw": 900, "spy": 0}
 
 
 @P1_TIMESTAMPS
@@ -493,24 +506,29 @@ def test_timestamp_registry_rejects_duplicate_source_records() -> None:
 
 
 @P1_TIMESTAMPS
-def test_operational_timestamp_registry_keeps_ibkr_strict_replay_fail_closed() -> None:
+def test_operational_ibkr_timestamp_contracts_apply_declared_delays() -> None:
     registry = load_yaml_model(
         CONFIG_DIR / "timestamp-contracts.yaml", TimestampContractRegistry
     )
+    ibkr = {
+        contract.record_type: contract
+        for contract in registry.contracts
+        if contract.source == "ibkr"
+    }
 
-    assert len(registry.contracts) == 1
-    contract = registry.contracts[0]
-    assert contract.source == "ibkr"
-    assert contract.record_type == "option-quote"
-    assert contract.is_strict_replay_eligible(1796860800000000000) is False
-    available = next(
-        mapping
-        for mapping in contract.mappings
-        if mapping.canonical_field == "available_time_utc"
+    assert {
+        record_type: contract.availability_delay_seconds
+        for record_type, contract in ibkr.items()
+    } == {"es": 600, "spx-index": 900, "spxw-option": 900, "spy": 0}
+    as_of_utc = 1797206400000000000
+    assert all(
+        contract.is_strict_replay_eligible(as_of_utc) for contract in ibkr.values()
     )
-    assert available.mapping_kind == "unavailable"
-    assert available.precision == "unknown"
-    assert available.timezone == "unknown"
+    for record_type in ("es", "spx-index", "spxw-option"):
+        assert any(
+            mapping.mapping_kind == "receipt-minus-declared-delay"
+            for mapping in ibkr[record_type].mappings
+        )
 
 
 @P1_ENTITLEMENTS

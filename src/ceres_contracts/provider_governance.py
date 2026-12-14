@@ -21,6 +21,7 @@ from .contracts import (
     EntitlementPolicy,
     NanosecondTimestamp,
     VersionedIdentifier,
+    absolute_end_json_schema,
 )
 
 EntitlementRight = Literal["allowed", "denied", "unknown"]
@@ -64,8 +65,16 @@ class ProviderEntitlement(CeresBaseModel):
         "derived",
         "reference",
     ]
-    delivery_mode: Literal["live", "delayed", "historical", "offline", "unknown"]
+    delivery_mode: Literal[
+        "live",
+        "delayed",
+        "historical",
+        "offline",
+        "unknown",
+        "mixed",
+    ]
     delay_seconds: int = Field(strict=True, ge=0)
+    trading: Literal["forbidden"] = "forbidden"
     storage_right: EntitlementRight
     display_right: EntitlementRight
     retention_right: EntitlementRight
@@ -87,6 +96,8 @@ class ProviderEntitlement(CeresBaseModel):
             raise ValueError("live and offline entitlements cannot declare a delay")
         if self.delivery_mode == "delayed" and self.delay_seconds == 0:
             raise ValueError("delayed entitlements require a positive delay")
+        if self.delivery_mode == "mixed" and self.delay_seconds != 0:
+            raise ValueError("mixed entitlements cannot declare a single delay")
         if self.retention_right == "allowed":
             if self.retention_days is None:
                 raise ValueError("allowed retention requires retention_days")
@@ -177,6 +188,51 @@ CAPABILITY_DIMENSIONS: tuple[CapabilityDimension, ...] = (
     "monthly-cost",
     "one-time-cost",
 )
+REGISTERED_SOURCES: frozenset[str] = frozenset(
+    {
+        "moomoo",
+        "ibkr",
+        "thetadata",
+        "fred",
+        "databento",
+        "unusual-whales",
+        "benzinga",
+    }
+)
+SourceRole = Literal[
+    "primary-live",
+    "read-only-backup",
+    "historical-eod",
+    "reference-eod",
+    "disabled",
+    "planned",
+    "human-use-only",
+]
+ACTIVE_SOURCE_ROLES = frozenset(
+    {
+        "primary-live",
+        "read-only-backup",
+        "historical-eod",
+        "reference-eod",
+    }
+)
+INACTIVE_SOURCE_ROLES = frozenset({"disabled", "planned", "human-use-only"})
+EOD_SOURCE_ROLES = frozenset({"historical-eod", "reference-eod"})
+DELAYED_FEED_ROLES = frozenset({"read-only-backup", "historical-eod", "reference-eod"})
+LIVE_CAPABILITY_DIMENSIONS = frozenset({"live-index-nbbo", "live-option-nbbo"})
+DECLARED_DELAY_MAPPINGS = frozenset(
+    {
+        "receipt-minus-declared-delay",
+        "session-date-plus-declared-delay",
+        "next-business-day-0800-et",
+    }
+)
+HistoryStart = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=10, max_length=10),
+    Field(strict=True, pattern=r"^\d{4}-\d{2}-\d{2}\z"),
+    absolute_end_json_schema(r"^\d{4}-\d{2}-\d{2}\z"),
+]
 
 
 class CapabilityAssessment(CeresBaseModel):
@@ -196,12 +252,44 @@ class CapabilityAssessment(CeresBaseModel):
         return self
 
 
+class InstrumentDelay(CeresBaseModel):
+    instrument: SourceSlug
+    freshness: Literal["live", "delayed", "end-of-day", "unavailable"]
+    delay_seconds: int = Field(strict=True, ge=0)
+    notes: StrippedNonEmpty
+
+    @model_validator(mode="after")
+    def validate_delay(self) -> InstrumentDelay:
+        if self.freshness == "live" and self.delay_seconds != 0:
+            raise ValueError("live instruments cannot declare a delay")
+        if self.freshness == "delayed" and self.delay_seconds <= 0:
+            raise ValueError("delayed instruments require a positive delay")
+        if self.freshness == "end-of-day" and self.delay_seconds <= 0:
+            raise ValueError("end-of-day instruments require a positive delay")
+        if self.freshness == "unavailable" and self.delay_seconds != 0:
+            raise ValueError("unavailable instruments cannot declare a delay")
+        return self
+
+
 class SourceCapabilityRow(CeresBaseModel):
     source: SourceSlug
     entitlement_policy: EntitlementPolicy
     assessments: tuple[CapabilityAssessment, ...]
     evaluated_at_utc: NanosecondTimestamp
     expires_at_utc: NanosecondTimestamp
+    role: SourceRole | None = None
+    enabled: bool | None = Field(default=None, strict=True)
+    intraday: bool | None = Field(default=None, strict=True)
+    chain_list: bool | None = Field(default=None, strict=True)
+    snapshot_ladder: bool | None = Field(default=None, strict=True)
+    builds_own_contract_codes: bool | None = Field(default=None, strict=True)
+    option_ladder_call: Literal["snapshot", "quote", "not-applicable"] | None = None
+    vendor_greeks: Literal["informational-only", "not-stated"] | None = None
+    authoritative_greeks: Literal["repository-quant-only"] = "repository-quant-only"
+    paid_endpoints: Literal["refused", "not-applicable"] | None = None
+    ingestion: Literal["owner-api", "human-only", "not-wired"] | None = None
+    history_start: HistoryStart | None = None
+    feeds: tuple[InstrumentDelay, ...] = ()
 
     @model_validator(mode="after")
     def validate_row(self) -> SourceCapabilityRow:
@@ -212,7 +300,98 @@ class SourceCapabilityRow(CeresBaseModel):
             raise ValueError("capability dimensions must be unique")
         if set(dimensions) != set(CAPABILITY_DIMENSIONS):
             raise ValueError("capability row must cover every required dimension")
+        instruments = [feed.instrument for feed in self.feeds]
+        if len(instruments) != len(set(instruments)):
+            raise ValueError("instrument feeds must be unique")
+        if self._uses_registry_fields():
+            self._validate_registry_fields()
         return self
+
+    def _uses_registry_fields(self) -> bool:
+        return bool(self.feeds) or any(
+            value is not None
+            for value in (
+                self.role,
+                self.enabled,
+                self.intraday,
+                self.chain_list,
+                self.snapshot_ladder,
+                self.builds_own_contract_codes,
+                self.option_ladder_call,
+                self.vendor_greeks,
+                self.paid_endpoints,
+                self.ingestion,
+                self.history_start,
+            )
+        )
+
+    def _validate_registry_fields(self) -> None:
+        if (
+            self.role is None
+            or self.enabled is None
+            or self.intraday is None
+            or self.ingestion is None
+        ):
+            raise ValueError("missing field")
+        ladder_fields = (
+            self.chain_list,
+            self.snapshot_ladder,
+            self.builds_own_contract_codes,
+            self.option_ladder_call,
+        )
+        if any(value is not None for value in ladder_fields) and any(
+            value is None for value in ladder_fields
+        ):
+            raise ValueError("missing field")
+        if self.role in INACTIVE_SOURCE_ROLES and self.enabled:
+            raise ValueError("inactive source cannot be enabled")
+        if self.role in ACTIVE_SOURCE_ROLES and not self.enabled:
+            raise ValueError("active source must be enabled")
+        if self.ingestion == "human-only" and (
+            self.enabled or self.role != "human-use-only"
+        ):
+            raise ValueError("human-only ingestion cannot be enabled")
+        if self.role == "human-use-only" and self.ingestion != "human-only":
+            raise ValueError("human-use-only source cannot be ingested")
+        live_claim = (self.role in EOD_SOURCE_ROLES) or (self.intraday is False)
+        supported_live = any(
+            assessment.dimension in LIVE_CAPABILITY_DIMENSIONS
+            and assessment.result == "supported"
+            for assessment in self.assessments
+        )
+        live_feed = any(feed.freshness == "live" for feed in self.feeds)
+        index_feeds = [feed for feed in self.feeds if feed.instrument in {"spx", "vix"}]
+        option_feeds = [feed for feed in self.feeds if feed.instrument == "spxw"]
+        delayed_index_claim = bool(index_feeds) and all(
+            feed.freshness != "live" for feed in index_feeds
+        )
+        delayed_option_claim = bool(option_feeds) and all(
+            feed.freshness != "live" for feed in option_feeds
+        )
+        if live_claim and (supported_live or live_feed):
+            raise ValueError("live claim on a delayed/EOD source")
+        if delayed_index_claim and any(
+            assessment.dimension == "live-index-nbbo"
+            and assessment.result == "supported"
+            for assessment in self.assessments
+        ):
+            raise ValueError("live claim on a delayed/EOD source")
+        if delayed_option_claim and any(
+            assessment.dimension == "live-option-nbbo"
+            and assessment.result == "supported"
+            for assessment in self.assessments
+        ):
+            raise ValueError("live claim on a delayed/EOD source")
+        if self.snapshot_ladder and self.option_ladder_call != "snapshot":
+            raise ValueError("snapshot ladder requires the snapshot call")
+        if (
+            self.snapshot_ladder
+            and self.chain_list is False
+            and not self.builds_own_contract_codes
+        ):
+            raise ValueError(
+                "snapshot ladder without chain list requires built contract codes"
+            )
 
 
 class SourceCapabilityMatrix(CeresBaseModel):
@@ -245,6 +424,9 @@ TimestampMappingKind = Literal[
     "system-receipt",
     "release-calendar",
     "next-business-day-0800-et",
+    "receipt-minus-declared-delay",
+    "session-date",
+    "session-date-plus-declared-delay",
     "unavailable",
 ]
 
@@ -263,6 +445,20 @@ class TimestampMapping(CeresBaseModel):
             raise ValueError("source-field mappings require source_field")
         if self.mapping_kind != "source-field" and self.source_field is not None:
             raise ValueError("non-source mappings cannot declare source_field")
+        if self.mapping_kind == "receipt-minus-declared-delay" and (
+            self.precision != "second" or self.timezone != "UTC"
+        ):
+            raise ValueError(
+                "receipt-minus-declared-delay requires UTC second precision"
+            )
+        if self.mapping_kind == "session-date" and self.precision != "date-only":
+            raise ValueError("session-date requires date-only precision")
+        if self.mapping_kind == "session-date-plus-declared-delay" and (
+            self.precision != "second" or self.timezone != "UTC"
+        ):
+            raise ValueError(
+                "session-date-plus-declared-delay requires UTC second precision"
+            )
         if self.mapping_kind == "next-business-day-0800-et":
             if self.timezone != "America/New_York":
                 raise ValueError("next-business-day-0800-et requires America/New_York")
@@ -295,6 +491,7 @@ class ProviderTimestampContract(CeresBaseModel):
     record_type: StrippedNonEmpty
     mappings: tuple[TimestampMapping, ...]
     strict_replay_eligible: bool = Field(strict=True)
+    availability_delay_seconds: int = Field(default=0, strict=True, ge=0)
     unknown_intraday_availability: Literal["exclude-from-strict-replay"]
     verification_status: VerificationStatus
     evidence_refs: tuple[StrippedNonEmpty, ...]
@@ -368,6 +565,25 @@ class ProviderTimestampContract(CeresBaseModel):
             )
         if self.verification_status == "verified" and not self.evidence_refs:
             raise ValueError("verified timestamp contracts require evidence references")
+        declared_delay = any(
+            mapping.mapping_kind
+            in {
+                "receipt-minus-declared-delay",
+                "session-date-plus-declared-delay",
+            }
+            for mapping in self.mappings
+        )
+        if declared_delay and self.availability_delay_seconds <= 0:
+            raise ValueError("declared delay mappings require a positive delay")
+        if (
+            self.strict_replay_eligible
+            and self.availability_delay_seconds > 0
+            and not any(
+                mapping.mapping_kind in DECLARED_DELAY_MAPPINGS
+                for mapping in self.mappings
+            )
+        ):
+            raise ValueError("strict replay must apply the declared delay")
         return self
 
     def is_strict_replay_eligible(self, as_of_utc: int) -> bool:
@@ -460,10 +676,108 @@ def validate_governance_bundle(
             raise ValueError(f"timestamp source {contract.source!r} has no entitlement")
 
 
+def _contracts_for_feed(
+    feed: InstrumentDelay,
+    contracts: tuple[ProviderTimestampContract, ...] | list[ProviderTimestampContract],
+) -> list[ProviderTimestampContract]:
+    return [
+        contract
+        for contract in contracts
+        if contract.record_type == feed.instrument
+        or contract.record_type.startswith(f"{feed.instrument}-")
+    ]
+
+
+def require_registered_source(
+    source: str,
+    capabilities: SourceCapabilityMatrix,
+) -> SourceCapabilityRow:
+    """Return the enabled registry row for a source, or fail closed."""
+    if source not in REGISTERED_SOURCES:
+        raise ValueError(f"unknown source {source!r}")
+    matches = [row for row in capabilities.rows if row.source == source]
+    if len(matches) != 1:
+        raise ValueError(f"unknown source {source!r}")
+    row = matches[0]
+    if row.enabled is not True:
+        raise ValueError(f"source {source!r} is not enabled")
+    return row
+
+
+def validate_data_source_registry(
+    entitlements: EntitlementRegistry,
+    capabilities: SourceCapabilityMatrix,
+    timestamps: TimestampContractRegistry,
+) -> None:
+    """Fail closed unless every registry row is known, complete, and consistent."""
+    capability_sources = [row.source for row in capabilities.rows]
+    entitlement_sources = [record.source for record in entitlements.records]
+    for source in (
+        *capability_sources,
+        *entitlement_sources,
+        *(contract.source for contract in timestamps.contracts),
+    ):
+        if source not in REGISTERED_SOURCES:
+            raise ValueError(f"unknown source {source!r}")
+    if (
+        set(capability_sources) != REGISTERED_SOURCES
+        or set(entitlement_sources) != REGISTERED_SOURCES
+    ):
+        raise ValueError("registry must list every registered source")
+    validate_governance_bundle(entitlements, capabilities, timestamps)
+    contracts_by_source: dict[str, list[ProviderTimestampContract]] = {}
+    for contract in timestamps.contracts:
+        contracts_by_source.setdefault(contract.source, []).append(contract)
+    entitlements_by_source = {record.source: record for record in entitlements.records}
+    for row in capabilities.rows:
+        if row.role is None or row.enabled is None:
+            raise ValueError("missing field")
+        entitlement = entitlements_by_source[row.source]
+        if (row.role in EOD_SOURCE_ROLES or row.intraday is False) and (
+            entitlement.delivery_mode == "live"
+        ):
+            raise ValueError("live claim on a delayed/EOD source")
+        source_contracts = contracts_by_source.get(row.source, [])
+        if row.enabled and not source_contracts:
+            raise ValueError(f"enabled source {row.source!r} has no timestamp contract")
+        if not row.enabled and any(
+            contract.strict_replay_eligible for contract in source_contracts
+        ):
+            raise ValueError("inactive source cannot enable strict replay")
+        if row.role == "read-only-backup" and any(
+            not contract.strict_replay_eligible for contract in source_contracts
+        ):
+            raise ValueError(
+                "read-only backup timestamp contracts must be strict-replay eligible"
+            )
+        if row.role in DELAYED_FEED_ROLES:
+            for feed in row.feeds:
+                matches = _contracts_for_feed(feed, source_contracts)
+                if len(matches) != 1:
+                    raise ValueError(
+                        f"timestamp contract for {feed.instrument!r} is missing"
+                    )
+                contract = matches[0]
+                if contract.availability_delay_seconds != feed.delay_seconds:
+                    raise ValueError(
+                        f"timestamp delay does not match {feed.instrument}"
+                    )
+                if feed.freshness == "live":
+                    continue
+                if not contract.strict_replay_eligible:
+                    raise ValueError("delayed feed must be strict-replay eligible")
+                if not any(
+                    mapping.mapping_kind in DECLARED_DELAY_MAPPINGS
+                    for mapping in contract.mappings
+                ):
+                    raise ValueError("strict replay must apply the declared delay")
+
+
 PROVIDER_GOVERNANCE_MODELS = (
     ProviderEntitlement,
     EntitlementRegistry,
     CapabilityAssessment,
+    InstrumentDelay,
     SourceCapabilityRow,
     SourceCapabilityMatrix,
     TimestampMapping,

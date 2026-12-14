@@ -24,7 +24,7 @@
 - **VERIFIED** — Unusual Whales lists API Basic at $150/month, two years of history, and no daily request cap; WebSocket streaming is listed for Advanced. Source: [Unusual Whales API/pricing](https://unusualwhales.com/public-api), accessed Dec 10, 2026.
 - **TODO: verify** — An undated Unusual Whales changelog is reported to say Basic has 40,000 requests/day; the changelog is undated and the source URL is not yet linked.
 - **TODO: verify** — Reported by owner research (unverified): three concurrent REST requests for Basic; current SPX endpoint coverage (Greek/exposure versus raw quote/OHLC) and SPXW contract-quote coverage remain unconfirmed. [API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 10, 2026.
-- **TODO: verify** — moomoo OpenAPI is reported to have option subscription quotas 20/60/200/400 by tier; US options LV1 is free only above an undocumented threshold, otherwise an OPRA quote purchase. US index quotes are reported unavailable through API, while US index options including SPXW are listed. [moomoo OpenAPI quote docs](https://openapi.moomoo.com/moomoo-api-doc/en/qa/quote.html), accessed Dec 10, 2026.
+- **Owner-confirmed (Dec 14, 2026)** — moomoo is the primary live intraday source. SPX index price is live. VIX is live. SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call. There is no chain-list endpoint: CERES builds the SPXW contract codes for strikes around the money and requests that ladder in one snapshot call (`chain_list: false`, `snapshot_ladder: true`). Vendor Greeks and IV are informational only. Authoritative numbers come only from this repository's tested quant code.
 - **VERIFIED** — SnapTrade's portal defaults `connectionType` to `read` (“Data access only”); its docs say read-only OAuth cannot create a trading-enabled connection. Source: [connection portal](https://docs.snaptrade.com/docs/implement-connection-portal), accessed Dec 10, 2026.
 - **VERIFIED** — SnapTrade currently lists Build at $0 for up to five connections and Launch at $100/month plus $2 per connected user/month. Source: [pricing](https://snaptrade.com/pricing), accessed Dec 10, 2026.
 - **VERIFIED** — SnapTrade says Robinhood trade detection is available at intervals of five minutes or longer, scheduled near regular market hours (about 9:00 a.m.–4:30 p.m. America/New_York), and is not a contractual delivery SLA. Source: [trade detection](https://docs.snaptrade.com/docs/trade-detection), accessed Dec 10, 2026.
@@ -33,36 +33,47 @@
 - **TODO: verify** — Reported by owner research (unverified): Robinhood's MCP gives read access to accounts, positions, balances, and order history while exposing `place_option_order`, `cancel_option_order`, and `exercise_option`; confirm these exact scopes/tools and whether a read-only credential exists. Do not use unless read-only scope is officially documented. [External-agent onboarding](https://robinhood.com/us/en/support/articles/onboarding-an-external-agent/), [trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/), accessed Dec 10, 2026.
 - **TODO: verify** — Robinhood Crypto Trading API is reported crypto-only. [Robinhood Crypto API](https://docs.robinhood.com/crypto/), accessed Dec 10, 2026.
 
-**Owner-confirmed (Dec 10, 2026)** — IBKR is the approved live SPXW source
-target. WP-4 implements only a pure-data, synthetic-fixture adapter boundary;
-it does not connect to IBKR or select a paid market-data package.
+**Owner-confirmed (Dec 14, 2026)** — IBKR is a read-only backup and intel
+source, never a trading source. Delays are ES 600s, SPX index 900s, SPXW
+options 900s, and SPY real-time. ES is delayed because there is no live ES
+subscription. The IBKR timestamp contracts are strict-replay eligible with
+those delays applied. WP-4's synthetic adapter remains fixture-only and does
+not connect to IBKR.
 
-**TODO: verify** — The selected IBKR subscription, live SPXW/index coverage,
-timestamp timezone and precision, chain completeness, pacing, licensing,
-retention, display rights, and costs remain unverified. No live or paid call is
-permitted until those checks are approved.
+**Owner-confirmed (Dec 14, 2026)** — ThetaData's enabled plan is the FREE
+plan: end of day only, history from 2023-06-01, a one-day delay, and no
+intraday. Paid-only endpoints are refused.
 
-**TODO: verify** — Whether ThetaData index tiers are bundled with options plans, its exact delays/coverage, all provider entitlements, history, and costs.
+**Owner-confirmed (Dec 14, 2026)** — FRED supplies daily risk-free rates, end
+of day, with no intraday. Availability stays 08:00 America/New_York on the
+next business day.
 
-**PROPOSAL** — Record a source capability matrix before purchase: live index and option NBBO; RTH/GTH; timestamp meanings; chain completeness; trade/size data; expiration reference; history depth; license/redistribution; local latency; quotas; monthly and one-off cost. Run identical coverage/cost tests for each authorized source. New recurring spend defaults to zero. Live actionable SPXW suggestions stay blocked until the owner selects and approves a validated source. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness. The strict matrix schema requires every dimension. Its IBKR row is
-Owner-confirmed for source selection but all live capability dimensions remain
-`unknown`.
+**Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales is
+a planned flow source and is not yet wired. Benzinga is human-use only and is
+never scraped. A source may be used only when `config/source-capabilities.yaml`
+lists it and marks it enabled. Storage and display rights that were not stated
+stay `unknown` and fail closed. Raw redistribution is denied.
+
+**TODO: verify** — Whether ThetaData index tiers are bundled with options plans, and any coverage, pacing, license, or cost fact that the registry still marks unknown.
+
+**PROPOSAL** — The capability matrix still requires every dimension. Dimensions the owner did not state stay `unknown`. Live actionable SPXW suggestions stay blocked until a validated source is approved for that use. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness.
 
 **PROPOSAL** — `config/entitlements.yaml` is required before storage or
 display. It records storage, display, retention, redistribution,
 real-time/delayed status, tier, limits, and live/history schema consistency.
-Explicit `unknown` rights are fail-closed. The IBKR row records owner approval
-of the target source while keeping live storage and display unauthorized. Raw
-OPRA redistribution is rejected by schema. WP-4's synthetic adapter enforces
-the write-side storage decision; WP-6 now enforces storage, display, and
-strict-replay admission at the corresponding boundaries.
+Explicit `unknown` rights are fail-closed. Owner-confirmed rows keep unstated
+storage and display rights unauthorized. Trading is forbidden on every
+entitlement. Raw OPRA redistribution is rejected by schema. WP-4's synthetic
+adapter enforces the write-side storage decision; WP-6 now enforces storage,
+display, and strict-replay admission at the corresponding boundaries.
 
 **PROPOSAL** — `config/timestamp-contracts.yaml` records source/record-specific
 mappings to `event_time_utc`, `provider_time_utc`, `received_time_utc`, and
-`available_time_utc`. The IBKR `option-quote` mapping keeps event, provider,
-and availability semantics `unavailable` with `unknown` timezone/precision.
-It is therefore strict-replay ineligible until official evidence and fixtures
-approve a mapping. Unknown intraday availability is excluded, never inferred.
+`available_time_utc`. IBKR's ES, SPX index, SPXW option, and SPY contracts are
+strict-replay eligible and apply the owner-confirmed delays. Moomoo's
+event, provider, and availability timestamps stay `unavailable` until those
+semantics are stated, so that contract is not strict-replay eligible. Unknown
+intraday availability is excluded, never inferred.
 
 **PROPOSAL** — WP-3 uses PyYAML's `SafeLoader` subclass to reject duplicate YAML
 keys and Pydantic-validate the three local governance documents. This is
@@ -80,10 +91,10 @@ has no transport, credential, network, order, staging, transmission,
 cancellation, modification, exercise, paper-routing, or broker-write
 operation.
 
-**TODO: verify** — Actual IBKR live admission, provider timestamp semantics,
-licensing, storage/display boundaries, and strict-replay admission remain
-outside this synthetic-only WP-4 slice. Databento remains inactive at the
-documented TODO/$0 baseline.
+**TODO: verify** — Actual IBKR live admission, licensing, and storage/display
+boundaries remain outside this synthetic-only WP-4 slice. The registry's
+strict-replay contracts apply the owner-confirmed delays and do not authorize
+storage, display, or a live connection. Databento is disabled.
 
 **TODO: verify** — Live IBKR disconnect/recovery codes (`1100`, `1101`, `1102`,
 `2103`, and `2104`), the historical request 100-line cap, and stateful

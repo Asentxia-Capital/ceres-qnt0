@@ -1,107 +1,934 @@
 schema_version: "1.0.0"
-# Owner selection does not establish market-data coverage, licensing, or rights.
+# Owner-confirmed (Dec 14, 2026). A source may be used only when it is
+# listed here and enabled. This file grants no fetch or network path.
+# Vendor Greeks and IV are informational only. Authoritative numbers
+# come from the repository's tested quant code.
 rows:
   - schema_version: "1.0.0"
-    source: "ibkr"
-    entitlement_policy: "entitlement:ibkr-read-only-target"
-    evaluated_at_utc: 1796860800000000000
-    expires_at_utc: 1828396800000000000
+    source: "moomoo"
+    entitlement_policy: "entitlement:moomoo-primary-live"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "primary-live"
+    enabled: true
+    intraday: true
+    chain_list: false
+    snapshot_ladder: true
+    builds_own_contract_codes: true
+    option_ladder_call: "snapshot"
+    vendor_greeks: "informational-only"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "owner-api"
+    history_start: null
+    feeds:
+      - schema_version: "1.0.0"
+        instrument: "spx"
+        freshness: "live"
+        delay_seconds: 0
+        notes: "SPX index price is live."
+      - schema_version: "1.0.0"
+        instrument: "spxw"
+        freshness: "live"
+        delay_seconds: 0
+        notes: "Live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call. Vendor Greeks and IV are informational only and never authoritative."
+      - schema_version: "1.0.0"
+        instrument: "vix"
+        freshness: "live"
+        delay_seconds: 0
+        notes: "VIX is live."
     assessments:
       - schema_version: "1.0.0"
         dimension: "live-index-nbbo"
-        result: "unknown"
-        observed_value: null
-        notes: "TODO: verify selected IBKR SPX index-market-data entitlement."
-        verification_status: "todo-verify"
-        evidence_refs: []
+        result: "supported"
+        observed_value: "SPX and VIX index prices are live"
+        notes: "Owner-confirmed (Dec 14, 2026): SPX index price is live and VIX is live. This row does not add an index NBBO size claim beyond that live price."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): SPX index price is live and VIX is live. This row does not add an index NBBO size claim beyond that live price."
       - schema_version: "1.0.0"
         dimension: "live-option-nbbo"
-        result: "unknown"
-        observed_value: null
-        notes: "TODO: verify selected IBKR SPXW option-market-data entitlement."
-        verification_status: "todo-verify"
-        evidence_refs: []
+        result: "supported"
+        observed_value: "SPXW live bid/ask from the snapshot call"
+        notes: "Owner-confirmed (Dec 14, 2026): SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call."
       - schema_version: "1.0.0"
         dimension: "rth-coverage"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify IBKR RTH SPXW coverage."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "gth-coverage"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify IBKR GTH SPXW coverage."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "timestamp-semantics"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify IBKR event, provider, timezone, and precision semantics."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "chain-completeness"
-        result: "unknown"
-        observed_value: null
-        notes: "TODO: verify SPXW chain and strike completeness."
-        verification_status: "todo-verify"
-        evidence_refs: []
+        result: "unsupported"
+        observed_value: "chain_list false; snapshot_ladder true"
+        notes: "Owner-confirmed (Dec 14, 2026): there is no chain-list endpoint. CERES builds the SPXW contract codes for strikes around the money and requests that ladder in one snapshot call."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): there is no chain-list endpoint. CERES builds the SPXW contract codes for strikes around the money and requests that ladder in one snapshot call."
       - schema_version: "1.0.0"
         dimension: "trade-and-size"
-        result: "unknown"
-        observed_value: null
-        notes: "TODO: verify trade, size, bid, and ask field coverage."
-        verification_status: "todo-verify"
-        evidence_refs: []
+        result: "supported"
+        observed_value: "snapshot sizes, open interest, and volume"
+        notes: "Owner-confirmed (Dec 14, 2026): SPXW sizes, open interest, and volume come from the snapshot call, not the quote call."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): SPXW sizes, open interest, and volume come from the snapshot call, not the quote call."
       - schema_version: "1.0.0"
         dimension: "expiration-reference"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify SPXW expiration and settlement references."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "history-depth"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify selected IBKR historical depth and schema."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "local-latency"
         result: "unknown"
         observed_value: null
-        notes: "No live or paid call was made; latency remains unmeasured."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "quotas"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify IBKR pacing, subscription, and connection limits."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "license-and-redistribution"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify storage, display, retention, and redistribution terms."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "monthly-cost"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify owner-approved recurring market-data cost."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
       - schema_version: "1.0.0"
         dimension: "one-time-cost"
         result: "unknown"
         observed_value: null
-        notes: "TODO: verify any one-time IBKR market-data cost."
+        notes: "Not stated in the owner-confirmed registry facts."
         verification_status: "todo-verify"
         evidence_refs: []
+  - schema_version: "1.0.0"
+    source: "ibkr"
+    entitlement_policy: "entitlement:ibkr-read-only-backup"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "read-only-backup"
+    enabled: true
+    intraday: true
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "owner-api"
+    history_start: null
+    feeds:
+      - schema_version: "1.0.0"
+        instrument: "es"
+        freshness: "delayed"
+        delay_seconds: 600
+        notes: "ES is delayed 600s. There is no live ES subscription."
+      - schema_version: "1.0.0"
+        instrument: "spx"
+        freshness: "delayed"
+        delay_seconds: 900
+        notes: "SPX index is delayed 900s."
+      - schema_version: "1.0.0"
+        instrument: "spxw"
+        freshness: "delayed"
+        delay_seconds: 900
+        notes: "SPXW options are delayed 900s."
+      - schema_version: "1.0.0"
+        instrument: "spy"
+        freshness: "live"
+        delay_seconds: 0
+        notes: "SPY is real-time."
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "unsupported"
+        observed_value: "SPX 900s; ES 600s; SPY real-time"
+        notes: "Owner-confirmed (Dec 14, 2026): SPX index is delayed 900s. ES is delayed 600s and has no live ES subscription. SPY is real-time and is not an index."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): SPX index is delayed 900s. ES is delayed 600s and has no live ES subscription. SPY is real-time and is not an index."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "unsupported"
+        observed_value: "SPXW delayed 900s"
+        notes: "Owner-confirmed (Dec 14, 2026): SPXW options are delayed 900s."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): SPXW options are delayed 900s."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "supported"
+        observed_value: "ES 600s; SPX and SPXW 900s; SPY 0s"
+        notes: "Owner-confirmed (Dec 14, 2026): strict replay applies ES 600s, SPX index 900s, SPXW options 900s, and SPY real-time."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): strict replay applies ES 600s, SPX index 900s, SPXW options 900s, and SPY real-time."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+  - schema_version: "1.0.0"
+    source: "thetadata"
+    entitlement_policy: "entitlement:thetadata-free-eod"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "historical-eod"
+    enabled: true
+    intraday: false
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "refused"
+    ingestion: "owner-api"
+    history_start: "2023-06-01"
+    feeds:
+      - schema_version: "1.0.0"
+        instrument: "free-plan"
+        freshness: "end-of-day"
+        delay_seconds: 86400
+        notes: "FREE plan, end of day only, one-day delay, no intraday. History starts 2023-06-01. Paid-only endpoints are refused."
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "unsupported"
+        observed_value: "no intraday"
+        notes: "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan is end of day only, with no intraday."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan is end of day only, with no intraday."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "unsupported"
+        observed_value: "no intraday"
+        notes: "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan is end of day only, with no intraday."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan is end of day only, with no intraday."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "unsupported"
+        observed_value: "end of day only"
+        notes: "Owner-confirmed (Dec 14, 2026): the FREE plan has no intraday session coverage."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): the FREE plan has no intraday session coverage."
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "unsupported"
+        observed_value: "end of day only"
+        notes: "Owner-confirmed (Dec 14, 2026): the FREE plan has no intraday session coverage."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): the FREE plan has no intraday session coverage."
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "supported"
+        observed_value: "one-day delay; no intraday"
+        notes: "Owner-confirmed (Dec 14, 2026): FREE plan history starts 2023-06-01 and is delayed one day. Paid-only endpoints are refused."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FREE plan history starts 2023-06-01 and is delayed one day. Paid-only endpoints are refused."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "supported"
+        observed_value: "2023-06-01"
+        notes: "Owner-confirmed (Dec 14, 2026): FREE plan history starts 2023-06-01."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FREE plan history starts 2023-06-01."
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "supported"
+        observed_value: "0"
+        notes: "Owner-confirmed (Dec 14, 2026): the enabled plan is the FREE plan."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): the enabled plan is the FREE plan."
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+  - schema_version: "1.0.0"
+    source: "fred"
+    entitlement_policy: "entitlement:fred-risk-free"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "reference-eod"
+    enabled: true
+    intraday: false
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "owner-api"
+    history_start: null
+    feeds:
+      - schema_version: "1.0.0"
+        instrument: "risk-free-rate"
+        freshness: "end-of-day"
+        delay_seconds: 86400
+        notes: "Daily risk-free rates, end of day, no intraday. Availability is 08:00 America/New_York on the next business day."
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "unsupported"
+        observed_value: "no intraday"
+        notes: "Owner-confirmed (Dec 14, 2026): FRED supplies daily risk-free rates, end of day, with no intraday."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED supplies daily risk-free rates, end of day, with no intraday."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED is a daily risk-free reference, not an options feed."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED is a daily risk-free reference, not an options feed."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED has no intraday session coverage."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED has no intraday session coverage."
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED has no intraday session coverage."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED has no intraday session coverage."
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "supported"
+        observed_value: "next business day 08:00 America/New_York"
+        notes: "Owner-confirmed (Dec 14, 2026): daily risk-free observations become usable at 08:00 America/New_York on the next business day."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): daily risk-free observations become usable at 08:00 America/New_York on the next business day."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED is not an options chain."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED is not an options chain."
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED publishes a daily rate, not trades."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED publishes a daily rate, not trades."
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Owner-confirmed (Dec 14, 2026): FRED is not an options expiration source."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Owner-confirmed (Dec 14, 2026): FRED is not an options expiration source."
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "unknown"
+        observed_value: null
+        notes: "Not stated in the owner-confirmed registry facts."
+        verification_status: "todo-verify"
+        evidence_refs: []
+  - schema_version: "1.0.0"
+    source: "databento"
+    entitlement_policy: "entitlement:databento-disabled"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "disabled"
+    enabled: false
+    intraday: false
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "not-wired"
+    history_start: null
+    feeds: []
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Disabled. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Disabled. No capability is granted."
+  - schema_version: "1.0.0"
+    source: "unusual-whales"
+    entitlement_policy: "entitlement:unusual-whales-planned"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "planned"
+    enabled: false
+    intraday: false
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "not-wired"
+    history_start: null
+    feeds: []
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Planned flow source, not yet wired. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Planned flow source, not yet wired. No capability is granted."
+  - schema_version: "1.0.0"
+    source: "benzinga"
+    entitlement_policy: "entitlement:benzinga-human-only"
+    evaluated_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+    role: "human-use-only"
+    enabled: false
+    intraday: false
+    chain_list: null
+    snapshot_ladder: null
+    builds_own_contract_codes: null
+    option_ladder_call: null
+    vendor_greeks: "not-stated"
+    authoritative_greeks: "repository-quant-only"
+    paid_endpoints: "not-applicable"
+    ingestion: "human-only"
+    history_start: null
+    feeds: []
+    assessments:
+      - schema_version: "1.0.0"
+        dimension: "live-index-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "live-option-nbbo"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "rth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "gth-coverage"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "timestamp-semantics"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "chain-completeness"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "trade-and-size"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "expiration-reference"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "history-depth"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "local-latency"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "quotas"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "license-and-redistribution"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "monthly-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."
+      - schema_version: "1.0.0"
+        dimension: "one-time-cost"
+        result: "not-applicable"
+        observed_value: null
+        notes: "Human-use only, never scraped. No capability is granted."
+        verification_status: "owner-confirmed"
+        evidence_refs:
+          - "Human-use only, never scraped. No capability is granted."

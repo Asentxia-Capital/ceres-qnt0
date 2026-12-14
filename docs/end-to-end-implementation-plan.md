@@ -163,22 +163,33 @@ Provider facts and owner decisions:
 - **VERIFIED** — Unusual Whales lists API Basic at $150/month, two years of history, and no daily request cap; WebSocket streaming is listed for Advanced. Source: [official API pricing](https://unusualwhales.com/public-api), accessed Dec 10, 2026.
 - **TODO: verify** — An undated Unusual Whales changelog is reported to say Basic has 40,000 requests/day; the changelog is undated and its source URL is not yet linked.
 - **TODO: verify** — Reported by owner research (unverified): three concurrent REST requests for Basic; current SPX endpoint coverage (Greek/exposure versus raw quote/OHLC) and SPXW contract-quote coverage remain unconfirmed. [Official API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 10, 2026.
-- **TODO: verify** — moomoo subscription quotas are reported as 20/60/200/400 by account tier. US options LV1 is reported free only above an undocumented threshold, otherwise an OPRA quote purchase; its docs list US index quotes as unavailable, while US index options such as SPXW are listed. [Official OpenAPI quote documentation](https://openapi.moomoo.com/moomoo-api-doc/en/qa/quote.html), accessed Dec 10, 2026.
+- **Owner-confirmed (Dec 14, 2026)** — moomoo is the primary live intraday source. SPX index price and VIX are live. SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call. There is no chain-list endpoint, so CERES builds SPXW contract codes around the money and requests that ladder in one snapshot call. Vendor Greeks and IV are informational only.
 - **TODO: verify** — Related-market context source selection and rights.
 - **TODO: verify** — Databento OPRA history before 2023-03-28 is reported subsampled and unsuitable for tick/one-second work; OPRA is disabled under the $0 baseline. Confirm the date, timestamp flags, licensing, and current plan. [Databento OPRA documentation](https://databento.com/docs/venues-and-datasets/opra-pillar).
 
 **PROPOSAL** — Keep open-position symbols pinned in any bounded subscription cache; do not silently evict them.
 
-**Owner-confirmed (Dec 10, 2026)** — IBKR is the approved live SPXW source
-target. WP-4 selects only its provider-adapter boundary; no live connection,
-market-data subscription, paid call, or order-capable library is enabled.
+**Owner-confirmed (Dec 14, 2026)** — IBKR is a read-only backup and intel
+source, never a trading source. Delays are ES 600s, SPX index and options
+900s, and SPY real-time. ES has no live subscription. Timestamp contracts for
+those instruments are strict-replay eligible with the delays applied.
+ThetaData's FREE plan is end of day only, with history from 2023-06-01, a
+one-day delay, no intraday, and paid-only endpoints refused. FRED is daily
+risk-free rates, end of day, with no intraday. Databento is disabled, Unusual
+Whales is a planned flow source and is not yet wired, and Benzinga is
+human-use only and is never scraped. No source may be used unless the
+registry lists it and marks it enabled. WP-4 still selects only the synthetic
+adapter boundary; it does not connect to a provider or place an order.
 
-**TODO: verify** — The selected IBKR market-data package, SPX/SPXW NBBO
-coverage, timestamp timezone/precision, chain completeness, pacing, history,
-licensing, retention, display, and cost remain unverified. Synthetic fixtures
-must not be treated as evidence for any live capability.
+**TODO: verify** — IBKR chain completeness, pacing, history, licensing,
+retention, display, and cost remain unstated, so those matrix dimensions stay
+unknown. Synthetic fixtures are not evidence for any live capability.
 
-**PROPOSAL** — Before any purchase, run the same capability matrix for each authorized source: live index plus option NBBO; RTH/GTH; timestamp semantics; chain completeness; trade and size data; expiry reference; history depth; license/redistribution rights; local latency; quotas; monthly and one-off cost. `config/source-capabilities.yaml` requires all matrix dimensions; missing or duplicate dimensions are invalid. Anything requiring live SPXW quotes remains blocked until the owner selects a source and its capability and entitlement tests pass.
+**PROPOSAL** — `config/source-capabilities.yaml` requires all matrix
+dimensions; missing or duplicate dimensions are invalid. Anything requiring
+live SPXW quotes remains blocked until the owner-confirmed moomoo row and its
+entitlement tests are the selected path for that use. Delayed data never
+proves live readiness.
 
 ### 4.3 Canonical data contracts
 
@@ -216,17 +227,17 @@ Event types include `flow`, `news`, `filing`, `macro`, `position`, `fill`, and `
 
 Provider timestamp mappings must be documented in the canonical contracts reference.
 
-**TODO: verify** — Actual IBKR option-quote event, provider, and availability
-timestamps are unavailable in the initial timestamp contract. Their timezone
-and precision remain `unknown`, and the `option-quote` record is ineligible for
-strict replay. A synthetic fixture uses fictional UTC-nanosecond fields only
-and cannot enable live or replay eligibility.
+**Owner-confirmed (Dec 14, 2026)** — IBKR strict replay applies the declared
+delays: ES 600s, SPX index 900s, SPXW options 900s, and SPY real-time. The
+contracts do not name a vendor timestamp field. A synthetic fixture uses
+fictional UTC-nanosecond fields only and cannot enable live or replay
+eligibility.
 
 **PROPOSAL** — `config/timestamp-contracts.yaml` contains versioned,
 source/record-specific mappings for all four canonical timestamps. Every
 contract declares strict-replay eligibility and must exclude unknown intraday
-availability. The checked-in IBKR option-quote mapping has unknown
-availability and authorizes no strict replay.
+availability. IBKR's declared-delay contracts are strict-replay eligible.
+Moomoo availability stays unknown and is excluded from strict replay.
 
 #### 4.3.2 TradeSuggestion and EvidenceClaim
 

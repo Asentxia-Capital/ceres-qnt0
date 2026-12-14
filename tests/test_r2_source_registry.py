@@ -1,0 +1,204 @@
+"""Owner-confirmed data-source registry: schema checks and fail-closed cases."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+from pydantic import ValidationError
+
+from ceres_contracts import (
+    REGISTERED_SOURCES,
+    EntitlementRegistry,
+    ProviderEntitlement,
+    ProviderTimestampContract,
+    SourceCapabilityMatrix,
+    SourceCapabilityRow,
+    TimestampContractRegistry,
+    load_yaml_model,
+    require_registered_source,
+    validate_data_source_registry,
+)
+from ceres_contracts.schema import SCHEMA_PATH
+
+CONFIG_DIR = Path(__file__).parents[1] / "config"
+SCHEMA = json.loads(SCHEMA_PATH.read_text())
+P1_CAPABILITIES = pytest.mark.__getattr__("P1-CAPABILITIES")
+
+
+def _load_registry() -> tuple[
+    EntitlementRegistry,
+    SourceCapabilityMatrix,
+    TimestampContractRegistry,
+]:
+    entitlements = load_yaml_model(
+        CONFIG_DIR / "entitlements.yaml", EntitlementRegistry
+    )
+    capabilities = load_yaml_model(
+        CONFIG_DIR / "source-capabilities.yaml", SourceCapabilityMatrix
+    )
+    timestamps = load_yaml_model(
+        CONFIG_DIR / "timestamp-contracts.yaml", TimestampContractRegistry
+    )
+    return entitlements, capabilities, timestamps
+
+
+def _definition(model: type) -> dict[str, Any]:
+    return {"$ref": f"#/$defs/{model.__name__}", "$defs": SCHEMA["$defs"]}
+
+
+@P1_CAPABILITIES
+def test_every_registry_row_matches_schema() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    validate_data_source_registry(entitlements, capabilities, timestamps)
+
+    rows = (
+        (ProviderEntitlement, entitlements.records),
+        (SourceCapabilityRow, capabilities.rows),
+        (ProviderTimestampContract, timestamps.contracts),
+    )
+    assert {row.source for row in capabilities.rows} == set(REGISTERED_SOURCES)
+    for model, records in rows:
+        definition = _definition(model)
+        assert records
+        for record in records:
+            payload = record.model_dump(mode="json")
+            model.model_validate(payload)
+            jsonschema.validate(payload, definition)
+
+
+@P1_CAPABILITIES
+def test_moomoo_snapshot_ladder_has_no_chain_list() -> None:
+    _, capabilities, _ = _load_registry()
+    moomoo = require_registered_source("moomoo", capabilities)
+
+    assert moomoo.role == "primary-live"
+    assert moomoo.chain_list is False
+    assert moomoo.snapshot_ladder is True
+    assert moomoo.builds_own_contract_codes is True
+    assert moomoo.option_ladder_call == "snapshot"
+    assert moomoo.vendor_greeks == "informational-only"
+    assert moomoo.authoritative_greeks == "repository-quant-only"
+    feeds = {feed.instrument: feed for feed in moomoo.feeds}
+    assert feeds["spx"].freshness == "live"
+    assert feeds["spxw"].freshness == "live"
+    assert feeds["vix"].freshness == "live"
+    assert "quote call" in feeds["spxw"].notes
+
+
+@P1_CAPABILITIES
+def test_registry_rejects_unknown_source() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    payload["rows"][0]["source"] = "polygon"
+    mutated = SourceCapabilityMatrix.model_validate(payload)
+
+    with pytest.raises(ValueError, match="unknown source"):
+        validate_data_source_registry(entitlements, mutated, timestamps)
+    with pytest.raises(ValueError, match="unknown source"):
+        require_registered_source("polygon", capabilities)
+
+
+@P1_CAPABILITIES
+def test_registry_rejects_missing_field() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    moomoo = next(row for row in payload["rows"] if row["source"] == "moomoo")
+    del moomoo["enabled"]
+
+    with pytest.raises(ValidationError, match="missing field"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_registry_rejects_wrong_delay_type() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    es = next(feed for feed in ibkr["feeds"] if feed["instrument"] == "es")
+    es["delay_seconds"] = "600"
+
+    with pytest.raises(ValidationError, match="delay_seconds"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_registry_rejects_live_claim_on_delayed_or_eod_source() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    thetadata = next(row for row in payload["rows"] if row["source"] == "thetadata")
+    live_index = next(
+        assessment
+        for assessment in thetadata["assessments"]
+        if assessment["dimension"] == "live-index-nbbo"
+    )
+    live_index["result"] = "supported"
+    live_index["observed_value"] = "live"
+
+    with pytest.raises(ValidationError, match="live claim on a delayed/EOD source"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+    entitlements, _, timestamps = _load_registry()
+    entitlement_payload = entitlements.model_dump(mode="json")
+    fred = next(
+        record
+        for record in entitlement_payload["records"]
+        if record["source"] == "fred"
+    )
+    fred["delivery_mode"] = "live"
+    fred["delay_seconds"] = 0
+    mutated = EntitlementRegistry.model_validate(entitlement_payload)
+    with pytest.raises(ValueError, match="live claim on a delayed/EOD source"):
+        validate_data_source_registry(mutated, capabilities, timestamps)
+
+
+@P1_CAPABILITIES
+def test_inactive_sources_stay_in_the_registry_and_cannot_be_used() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    validate_data_source_registry(entitlements, capabilities, timestamps)
+    inactive = {
+        "databento": "disabled",
+        "unusual-whales": "planned",
+        "benzinga": "human-use-only",
+    }
+
+    for source, role in inactive.items():
+        row = next(item for item in capabilities.rows if item.source == source)
+        assert row.role == role
+        assert row.enabled is False
+        with pytest.raises(ValueError, match="not enabled"):
+            require_registered_source(source, capabilities)
+
+    benzinga = next(row for row in capabilities.rows if row.source == "benzinga")
+    assert benzinga.ingestion == "human-only"
+    thetadata = next(row for row in capabilities.rows if row.source == "thetadata")
+    assert thetadata.history_start == "2023-06-01"
+    assert thetadata.intraday is False
+    assert thetadata.paid_endpoints == "refused"
+    fred = next(row for row in capabilities.rows if row.source == "fred")
+    assert fred.intraday is False
+    assert fred.feeds[0].instrument == "risk-free-rate"
+    assert fred.feeds[0].freshness == "end-of-day"
+    ibkr_delays = {
+        contract.record_type: contract.availability_delay_seconds
+        for contract in timestamps.contracts
+        if contract.source == "ibkr"
+    }
+    assert ibkr_delays == {"es": 600, "spx-index": 900, "spxw-option": 900, "spy": 0}
+    assert all(
+        record.redistribution_right == "denied" for record in entitlements.records
+    )
+
+
+@P1_CAPABILITIES
+def test_registry_rejects_authoritative_vendor_greeks() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = deepcopy(capabilities.model_dump(mode="json"))
+    payload["rows"][0]["vendor_greeks"] = "authoritative"
+
+    with pytest.raises(ValidationError):
+        SourceCapabilityMatrix.model_validate(payload)

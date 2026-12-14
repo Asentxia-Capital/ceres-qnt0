@@ -48,8 +48,10 @@ from .provider_boundary import (
 )
 from .provider_governance import (
     CAPABILITY_DIMENSIONS,
+    REGISTERED_SOURCES,
     CapabilityAssessment,
     EntitlementRegistry,
+    InstrumentDelay,
     ProviderEntitlement,
     ProviderTimestampContract,
     SourceCapabilityMatrix,
@@ -57,6 +59,8 @@ from .provider_governance import (
     TimestampContractRegistry,
     TimestampMapping,
     load_yaml_model,
+    require_registered_source,
+    validate_data_source_registry,
     validate_governance_bundle,
 )
 from .sqlite_guard import SQLiteGuardError, require_safe_sqlite
@@ -84,6 +88,7 @@ __all__ = [
     "AUDIT_RECORD",
     "BAR",
     "CAPABILITY_DIMENSIONS",
+    "REGISTERED_SOURCES",
     "CHART_DELTA",
     "EVIDENCE_CLAIM",
     "FEATURE_SET",
@@ -109,6 +114,7 @@ __all__ = [
     "FeatureSet",
     "FlowState",
     "InstrumentDefinition",
+    "InstrumentDelay",
     "IbkrSyntheticReadOnlyAdapter",
     "DuckDBHistoryReader",
     "LedgerCommit",
@@ -146,6 +152,8 @@ __all__ = [
     "assert_authority_boundary",
     "assert_no_order_capable_credential",
     "load_yaml_model",
+    "require_registered_source",
     "require_safe_sqlite",
+    "validate_data_source_registry",
     "validate_governance_bundle",
 ]

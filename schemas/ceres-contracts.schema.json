@@ -2023,6 +2023,51 @@
       "title": "InstrumentDefinition",
       "type": "object"
     },
+    "InstrumentDelay": {
+      "additionalProperties": false,
+      "properties": {
+        "delay_seconds": {
+          "minimum": 0,
+          "title": "Delay Seconds",
+          "type": "integer"
+        },
+        "freshness": {
+          "enum": [
+            "live",
+            "delayed",
+            "end-of-day",
+            "unavailable"
+          ],
+          "title": "Freshness",
+          "type": "string"
+        },
+        "instrument": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+          "title": "Instrument",
+          "type": "string"
+        },
+        "notes": {
+          "minLength": 1,
+          "title": "Notes",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "instrument",
+        "freshness",
+        "delay_seconds",
+        "notes"
+      ],
+      "title": "InstrumentDelay",
+      "type": "object"
+    },
     "InvalidationRule": {
       "additionalProperties": false,
       "properties": {
@@ -2856,7 +2901,8 @@
             "delayed",
             "historical",
             "offline",
-            "unknown"
+            "unknown",
+            "mixed"
           ],
           "title": "Delivery Mode",
           "type": "string"
@@ -2985,6 +3031,12 @@
           "default": null,
           "title": "Tier"
         },
+        "trading": {
+          "const": "forbidden",
+          "default": "forbidden",
+          "title": "Trading",
+          "type": "string"
+        },
         "verification_status": {
           "enum": [
             "verified",
@@ -3021,6 +3073,12 @@
     "ProviderTimestampContract": {
       "additionalProperties": false,
       "properties": {
+        "availability_delay_seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Availability Delay Seconds",
+          "type": "integer"
+        },
         "contract_id": {
           "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",
           "title": "Contract Id",
@@ -4846,6 +4904,48 @@
           "title": "Assessments",
           "type": "array"
         },
+        "authoritative_greeks": {
+          "const": "repository-quant-only",
+          "default": "repository-quant-only",
+          "title": "Authoritative Greeks",
+          "type": "string"
+        },
+        "builds_own_contract_codes": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Builds Own Contract Codes"
+        },
+        "chain_list": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chain List"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
         "entitlement_policy": {
           "pattern": "^(?:entitlement:[a-z0-9._-]+)(?![\\s\\S])",
           "title": "Entitlement Policy",
@@ -4863,16 +4963,148 @@
           "title": "Expires At Utc",
           "type": "integer"
         },
+        "feeds": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InstrumentDelay"
+          },
+          "title": "Feeds",
+          "type": "array"
+        },
+        "history_start": {
+          "anyOf": [
+            {
+              "pattern": "^(?:\\d{4}-\\d{2}-\\d{2})(?![\\s\\S])",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "History Start"
+        },
+        "ingestion": {
+          "anyOf": [
+            {
+              "enum": [
+                "owner-api",
+                "human-only",
+                "not-wired"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ingestion"
+        },
+        "intraday": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intraday"
+        },
+        "option_ladder_call": {
+          "anyOf": [
+            {
+              "enum": [
+                "snapshot",
+                "quote",
+                "not-applicable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Option Ladder Call"
+        },
+        "paid_endpoints": {
+          "anyOf": [
+            {
+              "enum": [
+                "refused",
+                "not-applicable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paid Endpoints"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "primary-live",
+                "read-only-backup",
+                "historical-eod",
+                "reference-eod",
+                "disabled",
+                "planned",
+                "human-use-only"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        },
         "schema_version": {
           "const": "1.0.0",
           "title": "Schema Version",
           "type": "string"
+        },
+        "snapshot_ladder": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Ladder"
         },
         "source": {
           "minLength": 1,
           "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
           "title": "Source",
           "type": "string"
+        },
+        "vendor_greeks": {
+          "anyOf": [
+            {
+              "enum": [
+                "informational-only",
+                "not-stated"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vendor Greeks"
         }
       },
       "required": [
@@ -5500,6 +5732,9 @@
             "system-receipt",
             "release-calendar",
             "next-business-day-0800-et",
+            "receipt-minus-declared-delay",
+            "session-date",
+            "session-date-plus-declared-delay",
             "unavailable"
           ],
           "title": "Mapping Kind",
