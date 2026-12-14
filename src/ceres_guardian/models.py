@@ -25,7 +25,7 @@ from ceres_contracts.contracts import (
     VersionedIdentifier,
 )
 from ceres_quant.models import OptionRight, OptionStyle
-from ceres_registry.errors import CalendarCoverageError
+from ceres_registry.errors import CalendarCoverageError, DefinitionNotEffective
 from ceres_registry.registry import load_registry
 from ceres_registry.resolve import exchange_open
 from ceres_registry.timeutil import local_day_bounds
@@ -442,7 +442,7 @@ class InjectedSessionSchedule(GuardianModel):
                 expected = settlement - timedelta(days=1)
                 while not exchange_open(resolved.document, expected):
                     expected -= timedelta(days=1)
-            except CalendarCoverageError:
+            except (CalendarCoverageError, DefinitionNotEffective):
                 object.__setattr__(self, "calendar_coverage_missing", True)
                 return self
             if session != expected:

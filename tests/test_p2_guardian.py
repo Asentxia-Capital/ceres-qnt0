@@ -1328,6 +1328,34 @@ def test_missing_and_crossed_underlying_note_text() -> None:
     assert "underlying quote crossed" in " ".join(crossed.detail_notes)
 
 
+@P2_GUARDIAN_05
+@pytest.mark.parametrize(
+    "profile",
+    ["PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE", "CASH_INDEX_PM"],
+)
+def test_pre_coverage_physical_and_pm_profiles_still_resolve(profile: str) -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        profile,  # type: ignore[arg-type]
+        date(2025, 12, 30),
+        is_expiration_session=True,
+    )
+    assert schedule.calendar_coverage_missing is False
+    assert schedule.session_date == "2025-12-30"
+
+
+def test_pre_coverage_am_profile_is_confirmation() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "CASH_INDEX_AM",
+        date(2025, 12, 30),
+        settlement_date=date(2026, 1, 2),
+    )
+    assert schedule.calendar_coverage_missing is True
+
+
 def test_am_calendar_coverage_missing_is_confirmation() -> None:
     config = default_schedule_config()
     schedule = resolve_session_schedule(
@@ -1351,6 +1379,7 @@ def test_am_calendar_coverage_missing_is_confirmation() -> None:
     assert "calendar-coverage-missing" in result.limitations
 
 
+@P2_GUARDIAN_05
 def test_half_day_flag_mismatch_uses_calendar_value() -> None:
     config = default_schedule_config()
     schedule = resolve_session_schedule(
@@ -1377,6 +1406,7 @@ def test_half_day_flag_mismatch_uses_calendar_value() -> None:
     assert result.primary_state == "CONFIRMATION_REQUIRED"
 
 
+@P2_GUARDIAN_06
 def test_watchdog_staleness_death_and_unavailable() -> None:
     config = WatchdogConfig(
         heartbeat_stale_after_ns=30_000_000_000,

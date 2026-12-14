@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ceres_registry.errors import CalendarCoverageError, RegistryError
+from ceres_registry.errors import (
+    CalendarCoverageError,
+    DefinitionNotEffective,
+    RegistryError,
+)
 from ceres_registry.registry import load_registry
 from ceres_registry.resolve import exchange_open, is_early_close
 from ceres_registry.timeutil import local_day_bounds, local_to_utc_ns, parse_hhmm
@@ -217,20 +221,25 @@ def resolve_session_schedule(
     half_day_warnings: list[str] = []
     calendar_coverage_missing = False
     half_day_flag_mismatch = False
-    try:
-        calendar_half_day = _calendar_half_day_status(session_date)
-    except CalendarCoverageError:
-        calendar_coverage_missing = True
-        calendar_half_day = is_half_day
-    if calendar_half_day != is_half_day:
-        half_day_flag_mismatch = True
-        is_half_day = calendar_half_day
+    needs_calendar = profile == "CASH_INDEX_AM" or (
+        profile in {"PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"}
+        and (is_half_day or session_date >= date(2026, 1, 1))
+    )
+    if needs_calendar:
+        try:
+            calendar_half_day = _calendar_half_day_status(session_date)
+        except (CalendarCoverageError, DefinitionNotEffective):
+            calendar_coverage_missing = True
+            calendar_half_day = is_half_day
+        if calendar_half_day != is_half_day:
+            half_day_flag_mismatch = True
+            is_half_day = calendar_half_day
     if profile == "CASH_INDEX_AM":
         if settlement_date is None:
             raise ValueError("AM settlement requires an explicit settlement date")
         try:
             expected = _previous_trading_day(settlement_date)
-        except CalendarCoverageError:
+        except (CalendarCoverageError, DefinitionNotEffective):
             calendar_coverage_missing = True
             expected = None
         if expected is not None and session_date != expected:

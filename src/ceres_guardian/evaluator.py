@@ -365,7 +365,9 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     if schedule.calendar_coverage_missing:
         confirmation.append("calendar-coverage-missing")
         limitations.append("calendar-coverage-missing")
-        notes.append("The AM calendar does not cover the requested settlement date.")
+        notes.append(
+            "The trading calendar does not cover the requested settlement date."
+        )
     if schedule.half_day_flag_mismatch:
         confirmation.append("half-day-flag-mismatch")
         limitations.append("half-day-flag-mismatch")
