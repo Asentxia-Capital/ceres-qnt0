@@ -411,3 +411,117 @@ def test_fred_cannot_use_the_next_session_rule() -> None:
 
     with pytest.raises(ValidationError, match="cannot use next-session"):
         TimestampContractRegistry.model_validate(payload)
+
+
+def _set_delay_shift(mapping: dict[str, Any], kind: str) -> None:
+    mapping["mapping_kind"] = kind
+    mapping["precision"] = "second"
+    mapping["timezone"] = "UTC"
+    mapping["source_field"] = None
+    mapping["meaning"] = "Delay-shifted clock."
+
+
+@P1_CAPABILITIES
+def test_available_time_cannot_subtract_the_declared_delay() -> None:
+    _, _, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    es = next(
+        contract for contract in payload["contracts"] if contract["record_type"] == "es"
+    )
+    assert es["strict_replay_eligible"] is True
+    assert es["availability_delay_seconds"] == 600
+    available = next(
+        mapping
+        for mapping in es["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    _set_delay_shift(available, "receipt-minus-declared-delay")
+
+    with pytest.raises(ValidationError, match="must add the declared delay"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_received_time_cannot_take_a_delay_shift() -> None:
+    _, _, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    spxw = next(
+        contract
+        for contract in payload["contracts"]
+        if contract["record_type"] == "spxw-option"
+    )
+    assert spxw["strict_replay_eligible"] is True
+    assert spxw["availability_delay_seconds"] == 900
+    received = next(
+        mapping
+        for mapping in spxw["mappings"]
+        if mapping["canonical_field"] == "received_time_utc"
+    )
+    _set_delay_shift(received, "session-date-plus-declared-delay")
+
+    with pytest.raises(ValidationError, match="cannot move received_time"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_thetadata_without_an_availability_rule_rejects_midnight_utc() -> None:
+    _, _, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    row = next(
+        contract
+        for contract in payload["contracts"]
+        if contract["source"] == "thetadata"
+    )
+    row["availability_rule"] = None
+    available = next(
+        mapping
+        for mapping in row["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    _set_delay_shift(available, "session-date-plus-declared-delay")
+    available["meaning"] = "Available at midnight UTC plus one day."
+
+    with pytest.raises(ValidationError, match="require an availability rule"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_fred_without_an_availability_rule_fails_closed() -> None:
+    _, _, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    fred = next(
+        contract for contract in payload["contracts"] if contract["source"] == "fred"
+    )
+    assert fred["verification_status"] == "owner-confirmed"
+    fred["availability_rule"] = None
+
+    with pytest.raises(ValidationError, match="require an availability rule"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_instrument_names_are_unique_and_live_only() -> None:
+    _, capabilities, _ = _load_registry()
+    duplicate = capabilities.model_dump(mode="json")
+    moomoo = next(row for row in duplicate["rows"] if row["source"] == "moomoo")
+    live_index = next(
+        assessment
+        for assessment in moomoo["assessments"]
+        if assessment["dimension"] == "live-index-nbbo"
+    )
+    live_index["instruments"] = ["spx", "spx"]
+
+    with pytest.raises(ValidationError, match="instrument names must be unique"):
+        SourceCapabilityMatrix.model_validate(duplicate)
+
+    misplaced = capabilities.model_dump(mode="json")
+    moomoo = next(row for row in misplaced["rows"] if row["source"] == "moomoo")
+    coverage = next(
+        assessment
+        for assessment in moomoo["assessments"]
+        if assessment["dimension"] == "rth-coverage"
+    )
+    coverage["instruments"] = ["spx"]
+
+    with pytest.raises(ValidationError, match="only on live dimensions"):
+        SourceCapabilityMatrix.model_validate(misplaced)

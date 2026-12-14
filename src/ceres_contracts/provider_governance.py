@@ -255,6 +255,10 @@ class CapabilityAssessment(CeresBaseModel):
             raise ValueError("supported capabilities require an observed value")
         if self.verification_status == "verified" and not self.evidence_refs:
             raise ValueError("verified capabilities require evidence references")
+        if len(self.instruments) != len(set(self.instruments)):
+            raise ValueError("instrument names must be unique")
+        if self.instruments and self.dimension not in LIVE_CAPABILITY_DIMENSIONS:
+            raise ValueError("instrument names belong only on live dimensions")
         return self
 
 
@@ -474,6 +478,22 @@ class TimestampMapping(CeresBaseModel):
             raise ValueError(
                 "session-date-plus-declared-delay requires UTC second precision"
             )
+        if self.mapping_kind in {
+            "receipt-minus-declared-delay",
+            "session-date-plus-declared-delay",
+        }:
+            if self.canonical_field == "received_time_utc":
+                raise ValueError("a delay shift cannot move received_time")
+            if self.mapping_kind == "receipt-minus-declared-delay":
+                if self.canonical_field == "available_time_utc":
+                    raise ValueError(
+                        "an availability delay shift must add the declared delay"
+                    )
+            elif self.canonical_field != "available_time_utc":
+                raise ValueError(
+                    "a delay shift belongs on available_time and must add "
+                    "the declared delay"
+                )
         if self.mapping_kind == "next-session" and (
             self.precision != "second" or self.timezone != "America/New_York"
         ):
@@ -601,6 +621,8 @@ class ProviderTimestampContract(CeresBaseModel):
         )
         if declared_delay and self.availability_delay_seconds <= 0:
             raise ValueError("declared delay mappings require a positive delay")
+        if self.availability_rule is None and self.availability_delay_seconds >= 86400:
+            raise ValueError("EOD and next-day sources require an availability rule")
         if (
             self.availability_rule == "next-business-day-0800-et"
             and available_mapping.mapping_kind != "next-business-day-0800-et"
@@ -814,6 +836,10 @@ def validate_data_source_registry(
         ):
             raise ValueError("delayed feeds require delayed or mixed delivery")
         source_contracts = contracts_by_source.get(row.source, [])
+        if row.role in EOD_SOURCE_ROLES and any(
+            contract.availability_rule is None for contract in source_contracts
+        ):
+            raise ValueError("EOD and next-day sources require an availability rule")
         if row.enabled and not source_contracts:
             raise ValueError(f"enabled source {row.source!r} has no timestamp contract")
         if not row.enabled and any(
