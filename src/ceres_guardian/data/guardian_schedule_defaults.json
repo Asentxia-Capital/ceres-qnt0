@@ -5,6 +5,7 @@
   "warning_lead_ns": 900000000000,
   "pin_window_lead_ns": 3600000000000,
   "quote_staleness_limit_ns": 60000000000,
+  "max_underlying_age_seconds": 300,
   "pin_distance": "1",
   "review_prompt_ttl_ns": 300000000000,
   "citations": [

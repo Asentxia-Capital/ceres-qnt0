@@ -8,6 +8,7 @@ timestamps or as a schedule config loaded from data.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -173,6 +174,7 @@ class GuardianScheduleConfig(GuardianModel):
     warning_lead_ns: int = Field(strict=True, gt=0)
     pin_window_lead_ns: int = Field(strict=True, gt=0)
     quote_staleness_limit_ns: int = Field(strict=True, gt=0)
+    max_underlying_age_seconds: int = Field(strict=True, gt=0)
     pin_distance: ExactDecimal
     review_prompt_ttl_ns: int = Field(strict=True, gt=0)
     citations: tuple[NonEmpty, ...] = ()
@@ -407,15 +409,30 @@ class InjectedSessionSchedule(GuardianModel):
     expiration_afternoon_start_ts: NanosecondTimestamp | None = None
     prior_day_rth_close_ts: NanosecondTimestamp | None = None
     prior_day_curb_hard_cutoff_ts: NanosecondTimestamp | None = None
+    half_day_clock_warnings: tuple[NonEmpty, ...] = ()
     evidence_refs: tuple[NonEmpty, ...] = ()
 
     @model_validator(mode="after")
     def validate_am_settlement_date(self) -> InjectedSessionSchedule:
-        if (
-            self.am_settlement_date is not None
-            and self.session_date >= self.am_settlement_date
-        ):
-            raise ValueError("AM cutoff session must precede the settlement date")
+        if self.am_settlement_date is not None:
+            settlement = date.fromisoformat(self.am_settlement_date)
+            session = date.fromisoformat(self.session_date)
+            if self.is_half_day:
+                gap = (settlement - session).days
+                if gap < 1 or gap > 4 or session.weekday() >= 5:
+                    raise ValueError(
+                        "AM cutoff session must equal the injected holiday-shifted "
+                        "prior trading session"
+                    )
+            else:
+                expected = settlement - timedelta(days=1)
+                while expected.weekday() >= 5:
+                    expected -= timedelta(days=1)
+                if session != expected:
+                    raise ValueError(
+                        "AM cutoff session must equal the last trading day "
+                        "before the settlement date"
+                    )
         return self
 
 

@@ -425,9 +425,11 @@ def test_red_and_unknown_suppress_numbers_not_structure() -> None:
 @P2_GUARDIAN_03
 def test_reference_mismatch_blocks_scale_comparison_and_suggestions() -> None:
     as_of = at(DAY, "12:00")
+    spx_position = position((leg(symbol="SPX"),))
     mismatched = evaluate_position(
         request(
             as_of,
+            held=spx_position,
             idea=thesis(reference="SPX", invalidation="5000", stop=None),
             quote=underlying(as_of, "1", symbol="ES"),
         )
@@ -435,6 +437,7 @@ def test_reference_mismatch_blocks_scale_comparison_and_suggestions() -> None:
     verified = evaluate_position(
         request(
             as_of,
+            held=spx_position,
             idea=thesis(reference="SPX", invalidation="5000", warning="50"),
             quote=underlying(
                 as_of,
@@ -626,7 +629,7 @@ def test_cash_index_profiles_ignore_injected_broker_closeout() -> None:
             schedule_for(
                 profile,
                 config=config,
-                settlement_day="2026-12-18",
+                settlement_day="2026-12-16",
             )
             if profile == "CASH_INDEX_AM"
             else schedule_for(profile, config=config)
@@ -799,8 +802,6 @@ def test_half_day_pin_says_dne_is_not_guaranteed() -> None:
     assert PIN_RISK_FLAG in flags(result)
     assert result.dne_guaranteed_on_half_day is False
     assert "DNE is not guaranteed on half-days." in " ".join(result.detail_notes)
-    assert any(item.kind == "pin_risk_review" for item in result.suggestions)
-    assert all(item.executable is False for item in result.suggestions)
 
 
 @P2_GUARDIAN_05
@@ -1065,6 +1066,152 @@ def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
         GuardianScheduleConfig.model_validate(rejected)
 
 
+@P2_GUARDIAN_02
+def test_one_hour_old_underlying_is_not_normal_pullback() -> None:
+    as_of = at(DAY, "12:00")
+    age = 3_600_000_000_000
+    quote = UnderlyingQuote(
+        symbol="SPY",
+        bid=Decimal("110"),
+        ask=Decimal("110"),
+        event_time_utc=as_of - age,
+        available_time_utc=as_of - age,
+        quality="ok",
+    )
+    result = evaluate_position(request(as_of, quote=quote))
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert result.structure_observation is None
+    assert "underlying-price-stale" in result.limitations
+    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
+
+
+@P2_GUARDIAN_02
+@pytest.mark.parametrize(
+    ("price", "quality"),
+    [
+        ("99", "ok"),
+        ("99", "missing"),
+    ],
+)
+def test_24_hour_or_missing_flagged_price_is_unconfirmed(
+    price: str,
+    quality: str,
+) -> None:
+    as_of = at(DAY, "12:00")
+    age = 86_400_000_000_000
+    quote = UnderlyingQuote(
+        symbol="SPY",
+        bid=Decimal(price),
+        ask=Decimal(price),
+        event_time_utc=as_of - age,
+        available_time_utc=as_of - age,
+        quality=quality,  # type: ignore[arg-type]
+    )
+    result = evaluate_position(request(as_of, idea=thesis(stop="100"), quote=quote))
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert result.structure_observation is None
+    assert "underlying-price-stale" in result.limitations
+    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
+
+
+@P2_GUARDIAN_03
+def test_thesis_leg_symbol_mismatch_is_confirmable_at_noon() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="SPY", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", stop=None),
+            quote=underlying(as_of, "5000", symbol="SPX"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.suggestions == ()
+
+
+@P2_GUARDIAN_05
+def test_calendar_spread_has_no_expiration_pin_flag() -> None:
+    as_of = at(DAY, "15:50")
+    held = position(
+        (
+            leg(strike="100", expiry_day=DAY),
+            leg("leg:later", quantity=-1, strike="101", expiry_day="2027-01-15"),
+        )
+    )
+    schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        is_expiration_session=True,
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            schedule=schedule,
+            quote=underlying(as_of, "100"),
+        )
+    )
+    assert PIN_RISK_FLAG not in flags(result)
+
+
+@P2_GUARDIAN_05
+def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
+    config = default_schedule_config()
+    am_schedule = schedule_for(
+        "CASH_INDEX_AM",
+        "2026-12-24",
+        config=config,
+        is_half_day=True,
+        settlement_day="2026-12-28",
+    )
+    am_as_of = am_schedule.prior_day_rth_close_ts
+    assert am_as_of is not None
+    am_result = evaluate_position(
+        request(
+            am_as_of,
+            profile="CASH_INDEX_AM",
+            schedule=am_schedule,
+            config=config,
+            quote=underlying(am_as_of, "5000"),
+        )
+    )
+    assert "AM_SETTLEMENT_RTH_AND_CURB_CUTOFF" in flags(am_result)
+    assert "half-day-clock-undefined" in am_result.limitations
+
+    pm_schedule = schedule_for(
+        "CASH_INDEX_PM",
+        DAY,
+        config=config,
+        is_half_day=True,
+        is_expiration_session=True,
+    )
+    assert pm_schedule.expiration_day_trading_close_ts is not None
+    pm_result = evaluate_position(
+        request(
+            at(DAY, "15:50"),
+            profile="CASH_INDEX_PM",
+            schedule=pm_schedule,
+            config=config,
+            quote=underlying(at(DAY, "15:50"), "5000"),
+        )
+    )
+    assert "half-day-clock-undefined" in pm_result.limitations
+
+
+@P2_GUARDIAN_05
+def test_am_session_must_be_last_trading_day_before_settlement() -> None:
+    config = default_schedule_config()
+    with pytest.raises(ValueError, match="last trading day"):
+        resolve_session_schedule(
+            config,
+            "CASH_INDEX_AM",
+            date(2026, 12, 23),
+            settlement_date=date(2026, 12, 28),
+        )
+
+
 @P2_GUARDIAN_06
 def test_watchdog_staleness_death_and_unavailable() -> None:
     config = WatchdogConfig(
@@ -1185,9 +1332,9 @@ def test_missing_underlying_quote_marks_structure_unavailable() -> None:
     base = request(as_of, idea=thesis(stop="100"))
     missing = base.model_copy(update={"underlying_quote": None})
     result = evaluate_position(missing)
-    assert result.primary_state == "STALE_QUOTES_ONLY"
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
     assert result.structure_observation is None
-    assert "underlying-quote-unusable" in result.limitations
+    assert "underlying-price-stale" in result.limitations
     assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
 
 
@@ -1230,10 +1377,10 @@ def test_inverted_or_stale_event_time_cannot_drive_price() -> None:
             ),
         )
     )
-    assert result.structure_observation == "INVALIDATION"
-    assert result.primary_state == "INVALIDATION"
-    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" in flags(result)
-    assert "underlying-quote-stale" in result.limitations
+    assert result.structure_observation is None
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
+    assert "underlying-price-stale" in result.limitations
 
 
 @P2_GUARDIAN_06

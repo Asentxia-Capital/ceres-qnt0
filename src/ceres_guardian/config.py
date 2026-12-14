@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import tomllib
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -111,6 +111,7 @@ def schedule_config_from_mapping(payload: Mapping[str, Any]) -> GuardianSchedule
         warning_lead_ns=data["warning_lead_ns"],
         pin_window_lead_ns=data["pin_window_lead_ns"],
         quote_staleness_limit_ns=data["quote_staleness_limit_ns"],
+        max_underlying_age_seconds=data.get("max_underlying_age_seconds", 300),
         pin_distance=data["pin_distance"],
         review_prompt_ttl_ns=data["review_prompt_ttl_ns"],
         citations=tuple(citations),
@@ -180,17 +181,36 @@ def resolve_session_schedule(
     """
     zone = exchange_zone()
     rule = config.rule_for(profile)
+    half_day_warnings: list[str] = []
     if profile == "CASH_INDEX_AM":
         if settlement_date is None:
             raise ValueError("AM settlement requires an explicit settlement date")
-        if session_date >= settlement_date:
-            raise ValueError("AM cutoff session must precede the settlement date")
+        if is_half_day:
+            gap = (settlement_date - session_date).days
+            if gap < 1 or gap > 4 or session_date.weekday() >= 5:
+                raise ValueError(
+                    "AM cutoff session must equal the injected holiday-shifted "
+                    "prior trading session"
+                )
+        else:
+            expected = settlement_date - timedelta(days=1)
+            while expected.weekday() >= 5:
+                expected -= timedelta(days=1)
+            if session_date != expected:
+                raise ValueError(
+                    "AM cutoff session must equal the last trading day "
+                    "before the settlement date"
+                )
     clocks: dict[str, LocalClock | None] = {
         field: getattr(rule, field) for field in _SESSION_CLOCK_FIELDS
     }
     if is_half_day:
         for field in _SESSION_CLOCK_FIELDS:
-            clocks[field] = getattr(rule, f"half_day_{field}")
+            half_day_clock = getattr(rule, f"half_day_{field}")
+            if half_day_clock is None:
+                half_day_warnings.append(f"half-day-clock-fallback:{field}")
+            else:
+                clocks[field] = half_day_clock
     if clock_overrides:
         unknown = set(clock_overrides) - set(_SESSION_CLOCK_FIELDS)
         if unknown:
@@ -226,5 +246,6 @@ def resolve_session_schedule(
         expiration_afternoon_start_ts=afternoon,
         prior_day_rth_close_ts=at(clocks["prior_day_rth_close"]),
         prior_day_curb_hard_cutoff_ts=at(clocks["prior_day_curb_hard_cutoff"]),
+        half_day_clock_warnings=tuple(half_day_warnings),
         evidence_refs=evidence_refs,
     )

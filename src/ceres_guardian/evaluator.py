@@ -38,6 +38,7 @@ _FLAG_DIVIDEND = "EARLY_ASSIGNMENT_DIVIDEND_RISK"
 _FLAG_STOP = "OPTION_DECAY_OR_DECLARED_STOP_BREACHED"
 _FLAG_TIME = "TIME_STOP_EXPIRED"
 _HALF_DAY_DNE = "DNE is not guaranteed on half-days."
+_NS_PER_SECOND = 1_000_000_000
 
 
 def _wire_decimal(value: Decimal) -> Decimal | None:
@@ -331,6 +332,30 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
 
     confirmation = _confirmation_reasons(request)
     limitations.extend(confirmation)
+    for leg in request.position.legs:
+        if leg.underlying_symbol != thesis.invalidation_reference_symbol:
+            translated_for_leg = bool(
+                underlying is not None
+                and underlying.basis_translation_verified
+                and underlying.translated_reference_symbol == leg.underlying_symbol
+                and underlying.translated_price is not None
+            )
+            if not translated_for_leg:
+                confirmation.append("leg-underlying-symbol-mismatch")
+                limitations.append("leg-underlying-symbol-mismatch")
+                notes.append(
+                    f"{leg.leg_id} underlying {leg.underlying_symbol} does not "
+                    "match the thesis reference; verified translated price "
+                    "is not available."
+                )
+    if schedule.half_day_clock_warnings:
+        confirmation.append("half-day-clock-undefined")
+        limitations.append("half-day-clock-undefined")
+        for warning in schedule.half_day_clock_warnings:
+            notes.append(
+                f"{warning}; regular profile clock is retained, and half-day "
+                "cutoff resolution is unconfirmed."
+            )
     reference_mismatch = False
     underlying_bad = _underlying_unusable(underlying, as_of, staleness)
     structure_price, alignment_error = _aligned_price(
@@ -347,6 +372,34 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     if reference_mismatch:
         structure_price = None
 
+    underlying_price_stale = underlying is None
+    underlying_age_seconds: int | None = None
+    if underlying is not None:
+        underlying_age_seconds = max(
+            0,
+            (as_of - underlying.available_time_utc) // _NS_PER_SECOND,
+        )
+        underlying_price_stale = (
+            underlying_bad or underlying_age_seconds > config.max_underlying_age_seconds
+        )
+    if underlying_price_stale:
+        if underlying is None:
+            limitations.append("underlying-price-stale")
+            confirmation.append("underlying-price-stale")
+            notes.append(
+                "Underlying quote is missing; structural and stop conclusions "
+                "are unconfirmed."
+            )
+        else:
+            limitations.append("underlying-price-stale")
+            confirmation.append("underlying-price-stale")
+            notes.append(
+                "Underlying quote age "
+                f"{underlying_age_seconds} seconds exceeds the configured "
+                "maximum; structural and stop conclusions are unconfirmed."
+            )
+        structure_price = None
+
     effective, analysis_permitted, advice_suppressed, certainty = _sentinel(request)
     if request.sentinel_gate.status == "UNKNOWN":
         limitations.append("sentinel-unknown-treated-as-red")
@@ -360,6 +413,11 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
         notes.append(
             "The underlying price is not aligned to the invalidation symbol, "
             "so prices were not compared."
+        )
+    elif underlying_price_stale:
+        notes.append(
+            "The underlying price is stale or missing. No confirmed "
+            "structure or stop conclusion is emitted."
         )
     elif structure_price is None:
         limitations.append("underlying-quote-unusable")
@@ -494,7 +552,16 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     )
     pin_risk = False
     if pin_window_open:
-        for leg in request.position.legs:
+        legs_expiring_in_session = [
+            leg
+            for leg in request.position.legs
+            if leg.expiry_time_utc is not None
+            and utc_ns_to_local(leg.expiry_time_utc, exchange_zone()).date().isoformat()
+            == schedule.session_date
+        ]
+        if len(legs_expiring_in_session) != len(request.position.legs):
+            legs_expiring_in_session = []
+        for leg in legs_expiring_in_session:
             if leg.strike is None:
                 continue
             leg_price, reason = _leg_strike_price(
