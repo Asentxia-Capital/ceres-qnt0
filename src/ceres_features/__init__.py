@@ -1,0 +1,106 @@
+"""Deterministic, offline feature engine contracts and admission.
+
+Read-only; no provider or order surfaces.
+"""
+
+from __future__ import annotations
+
+from ceres_features.canonical import (
+    body_sha256,
+    inputs_sha256,
+    market_state_sha256,
+    model_sha256,
+    to_exact_decimal,
+)
+from ceres_features.catalog import (
+    FEATURE_CATALOG,
+    FeatureSpec,
+    validate_catalog,
+)
+from ceres_features.config import (
+    FeatureEngineConfig,
+    StreamCapability,
+    config_sha256,
+    fresh_until,
+)
+from ceres_features.models import (
+    STREAM_REASON_CODES,
+    AdmittedObservation,
+    BodyKey,
+    FeatureIntegrityError,
+    FeatureStatus,
+    FeatureValue,
+    FeatureWatermark,
+    IndexLevelObservation,
+    MarketState,
+    MarketStateBody,
+    ObservationBody,
+    OpenInterestObservation,
+    OptionQuoteObservation,
+    QuoteObservation,
+    RateObservation,
+    StabilizationReport,
+    StreamKey,
+    StreamRecordType,
+    StreamWatermark,
+    build_market_state,
+)
+from ceres_features.watermark import (
+    BODY_TYPE_BY_RECORD_TYPE,
+    EVENT_TYPE_BY_RECORD_TYPE,
+    AdmissionBatch,
+    FeatureCheckpoint,
+    StreamLog,
+    admit,
+    admit_next,
+    disposition_merge_key,
+    feature_fresh_until,
+    open_checkpoint,
+    seal_checkpoint,
+)
+
+__all__ = [
+    "AdmissionBatch",
+    "AdmittedObservation",
+    "BODY_TYPE_BY_RECORD_TYPE",
+    "BodyKey",
+    "EVENT_TYPE_BY_RECORD_TYPE",
+    "FEATURE_CATALOG",
+    "FeatureCheckpoint",
+    "FeatureEngineConfig",
+    "FeatureIntegrityError",
+    "FeatureSpec",
+    "FeatureStatus",
+    "FeatureValue",
+    "FeatureWatermark",
+    "IndexLevelObservation",
+    "MarketState",
+    "MarketStateBody",
+    "ObservationBody",
+    "OpenInterestObservation",
+    "OptionQuoteObservation",
+    "QuoteObservation",
+    "RateObservation",
+    "STREAM_REASON_CODES",
+    "StabilizationReport",
+    "StreamCapability",
+    "StreamKey",
+    "StreamLog",
+    "StreamRecordType",
+    "StreamWatermark",
+    "admit",
+    "admit_next",
+    "body_sha256",
+    "build_market_state",
+    "config_sha256",
+    "disposition_merge_key",
+    "feature_fresh_until",
+    "fresh_until",
+    "inputs_sha256",
+    "market_state_sha256",
+    "model_sha256",
+    "open_checkpoint",
+    "seal_checkpoint",
+    "to_exact_decimal",
+    "validate_catalog",
+]
