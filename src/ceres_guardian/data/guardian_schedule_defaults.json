@@ -5,7 +5,7 @@
   "warning_lead_ns": 900000000000,
   "pin_window_lead_ns": 3600000000000,
   "quote_staleness_limit_ns": 60000000000,
-  "max_underlying_age_seconds": 300,
+  "max_underlying_age_seconds": 60,
   "pin_distance": "1",
   "review_prompt_ttl_ns": 300000000000,
   "citations": [
@@ -22,7 +22,8 @@
       "broker_closeout_start": "15:30",
       "dne_deadline": "17:00",
       "half_day_rth_close": "13:00",
-      "half_day_broker_closeout_start": "12:30"
+      "half_day_broker_closeout_start": "12:30",
+      "half_day_dne_deadline": "13:00"
     },
     {
       "profile": "PHYSICAL_LATE_CLOSE",
@@ -34,7 +35,8 @@
       "dne_deadline": "17:00",
       "half_day_rth_close": "13:15",
       "half_day_broker_closeout_start": "12:45",
-      "half_day_underlying_reference_close": "13:00"
+      "half_day_underlying_reference_close": "13:00",
+      "half_day_dne_deadline": "13:15"
     },
     {
       "profile": "CASH_INDEX_PM",

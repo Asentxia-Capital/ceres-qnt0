@@ -17,7 +17,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ceres_registry.errors import RegistryError
-from ceres_registry.timeutil import local_to_utc_ns, parse_hhmm
+from ceres_registry.registry import load_registry
+from ceres_registry.resolve import exchange_open
+from ceres_registry.timeutil import local_day_bounds, local_to_utc_ns, parse_hhmm
 
 from .models import (
     GuardianScheduleConfig,
@@ -111,7 +113,7 @@ def schedule_config_from_mapping(payload: Mapping[str, Any]) -> GuardianSchedule
         warning_lead_ns=data["warning_lead_ns"],
         pin_window_lead_ns=data["pin_window_lead_ns"],
         quote_staleness_limit_ns=data["quote_staleness_limit_ns"],
-        max_underlying_age_seconds=data.get("max_underlying_age_seconds", 300),
+        max_underlying_age_seconds=data["max_underlying_age_seconds"],
         pin_distance=data["pin_distance"],
         review_prompt_ttl_ns=data["review_prompt_ttl_ns"],
         citations=tuple(citations),
@@ -163,6 +165,23 @@ def default_watchdog_config() -> WatchdogConfig:
     return load_watchdog_config(_DEFAULTS_PATH)
 
 
+def _previous_trading_day(settlement_date: date) -> date:
+    """Return the prior Cboe RTH trading day from the repository calendar."""
+    registry = load_registry()
+    settlement_start_ns = local_day_bounds(
+        settlement_date,
+        exchange_zone(),
+    )[0]
+    resolved = registry.select_calendar(
+        "cboe-us-options",
+        settlement_start_ns,
+    )
+    candidate = settlement_date - timedelta(days=1)
+    while not exchange_open(resolved.document, candidate):
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 def resolve_session_schedule(
     config: GuardianScheduleConfig,
     profile: SettlementProfile,
@@ -185,31 +204,22 @@ def resolve_session_schedule(
     if profile == "CASH_INDEX_AM":
         if settlement_date is None:
             raise ValueError("AM settlement requires an explicit settlement date")
-        if is_half_day:
-            gap = (settlement_date - session_date).days
-            if gap < 1 or gap > 4 or session_date.weekday() >= 5:
-                raise ValueError(
-                    "AM cutoff session must equal the injected holiday-shifted "
-                    "prior trading session"
-                )
-        else:
-            expected = settlement_date - timedelta(days=1)
-            while expected.weekday() >= 5:
-                expected -= timedelta(days=1)
-            if session_date != expected:
-                raise ValueError(
-                    "AM cutoff session must equal the last trading day "
-                    "before the settlement date"
-                )
+        expected = _previous_trading_day(settlement_date)
+        if session_date != expected:
+            raise ValueError(
+                "AM cutoff session must equal the last Cboe trading day "
+                "before the settlement date"
+            )
     clocks: dict[str, LocalClock | None] = {
         field: getattr(rule, field) for field in _SESSION_CLOCK_FIELDS
     }
     if is_half_day:
         for field in _SESSION_CLOCK_FIELDS:
+            regular_clock = getattr(rule, field)
             half_day_clock = getattr(rule, f"half_day_{field}")
-            if half_day_clock is None:
+            if regular_clock is not None and half_day_clock is None:
                 half_day_warnings.append(f"half-day-clock-fallback:{field}")
-            else:
+            elif half_day_clock is not None:
                 clocks[field] = half_day_clock
     if clock_overrides:
         unknown = set(clock_overrides) - set(_SESSION_CLOCK_FIELDS)

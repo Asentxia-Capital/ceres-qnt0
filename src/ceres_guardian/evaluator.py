@@ -383,6 +383,7 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             underlying_bad or underlying_age_seconds > config.max_underlying_age_seconds
         )
     if underlying_price_stale:
+        unconfirmed_stale_price = structure_price
         if underlying is None:
             limitations.append("underlying-price-stale")
             confirmation.append("underlying-price-stale")
@@ -398,6 +399,25 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                 f"{underlying_age_seconds} seconds exceeds the configured "
                 "maximum; structural and stop conclusions are unconfirmed."
             )
+        if unconfirmed_stale_price is not None:
+            unconfirmed_structure = _structure(
+                thesis.direction,
+                unconfirmed_stale_price,
+                thesis.structural_invalidation_price,
+                thesis.structural_warning_distance,
+            )
+            notes.append(
+                f"Unconfirmed stale-price structure reading: {unconfirmed_structure}."
+            )
+            if thesis.owner_declared_stop is not None and _stop_breached(
+                thesis.direction,
+                unconfirmed_stale_price,
+                thesis.owner_declared_stop,
+            ):
+                notes.append(
+                    "Unconfirmed stale-price reading: owner-declared stop level "
+                    "appears breached."
+                )
         structure_price = None
 
     effective, analysis_permitted, advice_suppressed, certainty = _sentinel(request)
@@ -559,8 +579,6 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             and utc_ns_to_local(leg.expiry_time_utc, exchange_zone()).date().isoformat()
             == schedule.session_date
         ]
-        if len(legs_expiring_in_session) != len(request.position.legs):
-            legs_expiring_in_session = []
         for leg in legs_expiring_in_session:
             if leg.strike is None:
                 continue

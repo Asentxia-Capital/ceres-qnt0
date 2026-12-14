@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from types import MappingProxyType
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, StringConstraints, field_serializer, model_validator
 
@@ -24,6 +25,9 @@ from ceres_contracts.contracts import (
     VersionedIdentifier,
 )
 from ceres_quant.models import OptionRight, OptionStyle
+from ceres_registry.registry import load_registry
+from ceres_registry.resolve import exchange_open
+from ceres_registry.timeutil import local_day_bounds
 from ceres_sentinel.models import SentinelGate, SentinelStatus
 
 GUARDIAN_RECORD_VERSION = "guardian:1"
@@ -184,6 +188,13 @@ class GuardianScheduleConfig(GuardianModel):
     def validate_config(self) -> GuardianScheduleConfig:
         if self.pin_distance < 0:
             raise ValueError("pin_distance cannot be negative")
+        if (
+            self.max_underlying_age_seconds * 1_000_000_000
+            != self.quote_staleness_limit_ns
+        ):
+            raise ValueError(
+                "max_underlying_age_seconds must match quote_staleness_limit_ns"
+            )
         names = [rule.profile for rule in self.profiles]
         if len(names) != len(set(names)):
             raise ValueError("settlement profiles must be unique")
@@ -417,22 +428,19 @@ class InjectedSessionSchedule(GuardianModel):
         if self.am_settlement_date is not None:
             settlement = date.fromisoformat(self.am_settlement_date)
             session = date.fromisoformat(self.session_date)
-            if self.is_half_day:
-                gap = (settlement - session).days
-                if gap < 1 or gap > 4 or session.weekday() >= 5:
-                    raise ValueError(
-                        "AM cutoff session must equal the injected holiday-shifted "
-                        "prior trading session"
-                    )
-            else:
-                expected = settlement - timedelta(days=1)
-                while expected.weekday() >= 5:
-                    expected -= timedelta(days=1)
-                if session != expected:
-                    raise ValueError(
-                        "AM cutoff session must equal the last trading day "
-                        "before the settlement date"
-                    )
+            registry = load_registry()
+            resolved = registry.select_calendar(
+                "cboe-us-options",
+                local_day_bounds(settlement, ZoneInfo("America/New_York"))[0],
+            )
+            expected = settlement - timedelta(days=1)
+            while not exchange_open(resolved.document, expected):
+                expected -= timedelta(days=1)
+            if session != expected:
+                raise ValueError(
+                    "AM cutoff session must equal the last Cboe trading day "
+                    "before the settlement date"
+                )
         return self
 
 

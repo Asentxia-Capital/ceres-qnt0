@@ -802,6 +802,9 @@ def test_half_day_pin_says_dne_is_not_guaranteed() -> None:
     assert PIN_RISK_FLAG in flags(result)
     assert result.dne_guaranteed_on_half_day is False
     assert "DNE is not guaranteed on half-days." in " ".join(result.detail_notes)
+    assert any(item.kind == "pin_risk_review" for item in result.suggestions)
+    assert all(item.executable is False for item in result.suggestions)
+    assert "half-day-clock-undefined" not in result.limitations
 
 
 @P2_GUARDIAN_05
@@ -935,6 +938,29 @@ def test_spx_quote_does_not_create_spy_dividend_assignment_risk() -> None:
     assert result.primary_state == "CONFIRMATION_REQUIRED"
 
 
+@P2_GUARDIAN_03
+def test_spy_quote_verified_spx_translation_for_spx_leg() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="SPX", strike="5000", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", warning="50"),
+            quote=underlying(
+                as_of,
+                "510",
+                symbol="SPY",
+                translated="SPX",
+                translated_price="5100",
+                verified=True,
+            ),
+        )
+    )
+    assert result.primary_state == "NORMAL_PULLBACK"
+    assert "leg-underlying-symbol-mismatch" not in result.limitations
+
+
 @P2_GUARDIAN_05
 def test_late_close_pin_window_runs_until_option_close() -> None:
     config = default_schedule_config()
@@ -979,6 +1005,21 @@ def test_missing_am_settlement_date_is_rejected() -> None:
 
 
 @P2_GUARDIAN_05
+def test_max_underlying_age_is_explicit_and_consistent(tmp_path: Path) -> None:
+    payload = json.loads(DEFAULTS.read_text(encoding="utf-8"))
+    payload.pop("max_underlying_age_seconds")
+    missing = tmp_path / "missing-max-age.json"
+    missing.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(KeyError):
+        load_schedule_config(missing)
+
+    payload["max_underlying_age_seconds"] = 301
+    inconsistent = tmp_path / "inconsistent-max-age.json"
+    inconsistent.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValidationError, match="must match"):
+        load_schedule_config(inconsistent)
+
+
 def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
     payload = json.loads(DEFAULTS.read_text(encoding="utf-8"))
     for rule in payload["profiles"]:
@@ -999,6 +1040,7 @@ def test_schedule_override_needs_no_code_edit(tmp_path: Path) -> None:
                 "warning_lead_ns = 900000000000",
                 "pin_window_lead_ns = 3600000000000",
                 "quote_staleness_limit_ns = 60000000000",
+                "max_underlying_age_seconds = 60",
                 'pin_distance = "2"',
                 "review_prompt_ttl_ns = 300000000000",
                 "",
@@ -1082,6 +1124,10 @@ def test_one_hour_old_underlying_is_not_normal_pullback() -> None:
     assert result.primary_state == "CONFIRMATION_REQUIRED"
     assert result.structure_observation is None
     assert "underlying-price-stale" in result.limitations
+    assert any(
+        "Unconfirmed stale-price structure reading" in note
+        for note in result.detail_notes
+    )
     assert "OPTION_DECAY_OR_DECLARED_STOP_BREACHED" not in flags(result)
 
 
@@ -1132,14 +1178,60 @@ def test_thesis_leg_symbol_mismatch_is_confirmable_at_noon() -> None:
 
 
 @P2_GUARDIAN_05
-def test_calendar_spread_has_no_expiration_pin_flag() -> None:
+def test_calendar_spread_checks_expiring_leg_for_pin() -> None:
     as_of = at(DAY, "15:50")
     held = position(
         (
-            leg(strike="100", expiry_day=DAY),
-            leg("leg:later", quantity=-1, strike="101", expiry_day="2027-01-15"),
+            leg("leg:short", quantity=-1, strike="100", expiry_day=DAY),
+            leg("leg:long", quantity=1, strike="100", expiry_day="2027-01-15"),
         )
     )
+    schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        is_expiration_session=True,
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            schedule=schedule,
+            quote=underlying(as_of, "100.2"),
+        )
+    )
+    assert PIN_RISK_FLAG in flags(result)
+    assert any(item.kind == "pin_risk_review" for item in result.suggestions)
+
+
+@P2_GUARDIAN_05
+def test_diagonal_expiring_leg_checks_pin_only() -> None:
+    as_of = at(DAY, "15:50")
+    held = position(
+        (
+            leg("leg:short", quantity=-1, strike="100", expiry_day=DAY),
+            leg("leg:later", quantity=1, strike="105", expiry_day="2027-01-15"),
+        )
+    )
+    schedule = schedule_for(
+        "PHYSICAL_STANDARD",
+        DAY,
+        is_expiration_session=True,
+    )
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            schedule=schedule,
+            quote=underlying(as_of, "100.2"),
+        )
+    )
+    assert PIN_RISK_FLAG in flags(result)
+
+
+@P2_GUARDIAN_05
+def test_non_expiring_leg_alone_never_triggers_pin() -> None:
+    as_of = at(DAY, "15:50")
+    held = position((leg(strike="100", expiry_day="2027-01-15"),))
     schedule = schedule_for(
         "PHYSICAL_STANDARD",
         DAY,
@@ -1203,7 +1295,7 @@ def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
 @P2_GUARDIAN_05
 def test_am_session_must_be_last_trading_day_before_settlement() -> None:
     config = default_schedule_config()
-    with pytest.raises(ValueError, match="last trading day"):
+    with pytest.raises(ValueError, match="last Cboe trading day"):
         resolve_session_schedule(
             config,
             "CASH_INDEX_AM",
