@@ -5735,6 +5735,7 @@
             "receipt-minus-declared-delay",
             "session-date",
             "session-date-plus-declared-delay",
+            "next-session",
             "unavailable"
           ],
           "title": "Mapping Kind",

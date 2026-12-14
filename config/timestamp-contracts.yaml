@@ -235,11 +235,11 @@ contracts:
         timezone: "UTC"
       - schema_version: "1.0.0"
         canonical_field: "available_time_utc"
-        mapping_kind: "session-date-plus-declared-delay"
+        mapping_kind: "next-session"
         source_field: null
-        meaning: "Available one day after the session date. Paid-only intraday endpoints are refused."
+        meaning: "Available at the next America/New_York session after the session date, a one-day delay. This is not 00:00 UTC. Paid-only intraday endpoints are refused."
         precision: "second"
-        timezone: "UTC"
+        timezone: "America/New_York"
     strict_replay_eligible: true
     availability_delay_seconds: 86400
     unknown_intraday_availability: "exclude-from-strict-replay"

@@ -213,3 +213,95 @@ def test_registry_rejects_authoritative_vendor_greeks() -> None:
 
     with pytest.raises(ValidationError):
         SourceCapabilityMatrix.model_validate(payload)
+
+
+def _mark_supported(row: dict[str, Any], dimension: str) -> None:
+    assessment = next(
+        item for item in row["assessments"] if item["dimension"] == dimension
+    )
+    assessment["result"] = "supported"
+    assessment["observed_value"] = "claimed live"
+    assessment["verification_status"] = "owner-confirmed"
+
+
+@P1_CAPABILITIES
+def test_ibkr_spy_only_feeds_cannot_claim_live_index_or_option_nbbo() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    ibkr["feeds"] = [feed for feed in ibkr["feeds"] if feed["instrument"] == "spy"]
+    _mark_supported(ibkr, "live-index-nbbo")
+    _mark_supported(ibkr, "live-option-nbbo")
+
+    with pytest.raises(
+        ValidationError, match="supported live capability requires a real-time feed"
+    ):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_ibkr_without_spx_feed_cannot_claim_live_index() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    ibkr["feeds"] = [feed for feed in ibkr["feeds"] if feed["instrument"] != "spx"]
+    _mark_supported(ibkr, "live-index-nbbo")
+
+    with pytest.raises(
+        ValidationError, match="supported live capability requires a real-time feed"
+    ):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_delayed_timestamp_contract_requires_a_matching_feed() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    ibkr["feeds"] = [feed for feed in ibkr["feeds"] if feed["instrument"] != "es"]
+    mutated = SourceCapabilityMatrix.model_validate(payload)
+
+    with pytest.raises(ValueError, match="has no matching feed"):
+        validate_data_source_registry(entitlements, mutated, timestamps)
+
+
+@P1_CAPABILITIES
+def test_mixed_or_delayed_feeds_cannot_use_live_delivery() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    payload = entitlements.model_dump(mode="json")
+    ibkr = next(record for record in payload["records"] if record["source"] == "ibkr")
+    ibkr["delivery_mode"] = "live"
+    ibkr["delay_seconds"] = 0
+    mutated = EntitlementRegistry.model_validate(payload)
+
+    with pytest.raises(ValueError, match="delayed or mixed delivery"):
+        validate_data_source_registry(mutated, capabilities, timestamps)
+
+
+@P1_CAPABILITIES
+def test_thetadata_eod_is_available_at_the_next_session_not_midnight_utc() -> None:
+    _, _, timestamps = _load_registry()
+    contract = next(item for item in timestamps.contracts if item.source == "thetadata")
+    available = next(
+        mapping
+        for mapping in contract.mappings
+        if mapping.canonical_field == "available_time_utc"
+    )
+    assert available.mapping_kind == "next-session"
+    assert available.timezone == "America/New_York"
+    assert available.precision == "second"
+    assert contract.availability_delay_seconds == 86400
+
+    payload = timestamps.model_dump(mode="json")
+    row = next(item for item in payload["contracts"] if item["source"] == "thetadata")
+    available_payload = next(
+        mapping
+        for mapping in row["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    available_payload["mapping_kind"] = "session-date-plus-declared-delay"
+    available_payload["timezone"] = "UTC"
+    available_payload["meaning"] = "Available at midnight UTC plus one day."
+
+    with pytest.raises(ValidationError, match="next session, not midnight UTC"):
+        TimestampContractRegistry.model_validate(payload)

@@ -24,6 +24,7 @@
 - **VERIFIED** — Unusual Whales lists API Basic at $150/month, two years of history, and no daily request cap; WebSocket streaming is listed for Advanced. Source: [Unusual Whales API/pricing](https://unusualwhales.com/public-api), accessed Dec 10, 2026.
 - **TODO: verify** — An undated Unusual Whales changelog is reported to say Basic has 40,000 requests/day; the changelog is undated and the source URL is not yet linked.
 - **TODO: verify** — Reported by owner research (unverified): three concurrent REST requests for Basic; current SPX endpoint coverage (Greek/exposure versus raw quote/OHLC) and SPXW contract-quote coverage remain unconfirmed. [API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 10, 2026.
+- **Superseded (Dec 14, 2026)** — moomoo OpenAPI is reported to have option subscription quotas 20/60/200/400 by tier; US options LV1 is free only above an undocumented threshold, otherwise an OPRA quote purchase. US index quotes are reported unavailable through API, while US index options including SPXW are listed. [moomoo OpenAPI quote docs](https://openapi.moomoo.com/moomoo-api-doc/en/qa/quote.html), accessed Dec 10, 2026. Superseded because the owner confirmed moomoo as the primary live intraday source: SPX index price and VIX are live, and SPXW quotes come from the snapshot ladder. That confirmation replaces this unverified quota and index-unavailable note.
 - **Owner-confirmed (Dec 14, 2026)** — moomoo is the primary live intraday source. SPX index price is live. VIX is live. SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call. There is no chain-list endpoint: CERES builds the SPXW contract codes for strikes around the money and requests that ladder in one snapshot call (`chain_list: false`, `snapshot_ladder: true`). Vendor Greeks and IV are informational only. Authoritative numbers come only from this repository's tested quant code.
 - **VERIFIED** — SnapTrade's portal defaults `connectionType` to `read` (“Data access only”); its docs say read-only OAuth cannot create a trading-enabled connection. Source: [connection portal](https://docs.snaptrade.com/docs/implement-connection-portal), accessed Dec 10, 2026.
 - **VERIFIED** — SnapTrade currently lists Build at $0 for up to five connections and Launch at $100/month plus $2 per connected user/month. Source: [pricing](https://snaptrade.com/pricing), accessed Dec 10, 2026.
@@ -42,7 +43,8 @@ not connect to IBKR.
 
 **Owner-confirmed (Dec 14, 2026)** — ThetaData's enabled plan is the FREE
 plan: end of day only, history from 2023-06-01, a one-day delay, and no
-intraday. Paid-only endpoints are refused.
+intraday. End-of-day data counts as available at the next America/New_York
+session, not at midnight UTC. Paid-only endpoints are refused.
 
 **Owner-confirmed (Dec 14, 2026)** — FRED supplies daily risk-free rates, end
 of day, with no intraday. Availability stays 08:00 America/New_York on the
@@ -50,9 +52,13 @@ next business day.
 
 **Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales is
 a planned flow source and is not yet wired. Benzinga is human-use only and is
-never scraped. A source may be used only when `config/source-capabilities.yaml`
-lists it and marks it enabled. Storage and display rights that were not stated
-stay `unknown` and fail closed. Raw redistribution is denied.
+never scraped. The registry is not enforced at runtime yet. Fetch code will
+call `require_registered_source` later, before a source can be used. Until
+that call exists, a row in these files does not by itself admit or block a
+fetch. The intended rule, once that call exists, is that a source is usable
+only when `config/source-capabilities.yaml` lists it and marks it enabled.
+Storage and display rights that were not stated stay `unknown` and fail
+closed. Raw redistribution is denied.
 
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, and any coverage, pacing, license, or cost fact that the registry still marks unknown.
 

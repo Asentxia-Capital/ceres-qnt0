@@ -220,11 +220,16 @@ INACTIVE_SOURCE_ROLES = frozenset({"disabled", "planned", "human-use-only"})
 EOD_SOURCE_ROLES = frozenset({"historical-eod", "reference-eod"})
 DELAYED_FEED_ROLES = frozenset({"read-only-backup", "historical-eod", "reference-eod"})
 LIVE_CAPABILITY_DIMENSIONS = frozenset({"live-index-nbbo", "live-option-nbbo"})
+INDEX_FEED_INSTRUMENTS = frozenset({"spx", "vix"})
+OPTION_FEED_INSTRUMENTS = frozenset({"spxw"})
+DELAYED_FEED_FRESHNESS = frozenset({"delayed", "end-of-day"})
+DELAY_WARNING_DELIVERY_MODES = frozenset({"delayed", "mixed"})
 DECLARED_DELAY_MAPPINGS = frozenset(
     {
         "receipt-minus-declared-delay",
         "session-date-plus-declared-delay",
         "next-business-day-0800-et",
+        "next-session",
     }
 )
 HistoryStart = Annotated[
@@ -362,28 +367,25 @@ class SourceCapabilityRow(CeresBaseModel):
             for assessment in self.assessments
         )
         live_feed = any(feed.freshness == "live" for feed in self.feeds)
-        index_feeds = [feed for feed in self.feeds if feed.instrument in {"spx", "vix"}]
-        option_feeds = [feed for feed in self.feeds if feed.instrument == "spxw"]
-        delayed_index_claim = bool(index_feeds) and all(
-            feed.freshness != "live" for feed in index_feeds
-        )
-        delayed_option_claim = bool(option_feeds) and all(
-            feed.freshness != "live" for feed in option_feeds
-        )
         if live_claim and (supported_live or live_feed):
             raise ValueError("live claim on a delayed/EOD source")
-        if delayed_index_claim and any(
-            assessment.dimension == "live-index-nbbo"
-            and assessment.result == "supported"
-            for assessment in self.assessments
-        ):
-            raise ValueError("live claim on a delayed/EOD source")
-        if delayed_option_claim and any(
-            assessment.dimension == "live-option-nbbo"
-            and assessment.result == "supported"
-            for assessment in self.assessments
-        ):
-            raise ValueError("live claim on a delayed/EOD source")
+
+        def supported(dimension: str) -> bool:
+            return any(
+                assessment.dimension == dimension and assessment.result == "supported"
+                for assessment in self.assessments
+            )
+
+        def has_live_feed(instruments: frozenset[str]) -> bool:
+            return any(
+                feed.instrument in instruments and feed.freshness == "live"
+                for feed in self.feeds
+            )
+
+        if supported("live-index-nbbo") and not has_live_feed(INDEX_FEED_INSTRUMENTS):
+            raise ValueError("supported live capability requires a real-time feed")
+        if supported("live-option-nbbo") and not has_live_feed(OPTION_FEED_INSTRUMENTS):
+            raise ValueError("supported live capability requires a real-time feed")
         if self.snapshot_ladder and self.option_ladder_call != "snapshot":
             raise ValueError("snapshot ladder requires the snapshot call")
         if (
@@ -429,6 +431,7 @@ TimestampMappingKind = Literal[
     "receipt-minus-declared-delay",
     "session-date",
     "session-date-plus-declared-delay",
+    "next-session",
     "unavailable",
 ]
 
@@ -460,6 +463,13 @@ class TimestampMapping(CeresBaseModel):
         ):
             raise ValueError(
                 "session-date-plus-declared-delay requires UTC second precision"
+            )
+        if self.mapping_kind == "next-session" and (
+            self.precision != "second" or self.timezone != "America/New_York"
+        ):
+            raise ValueError(
+                "next-session availability is the America/New_York session, "
+                "not midnight UTC"
             )
         if self.mapping_kind == "next-business-day-0800-et":
             if self.timezone != "America/New_York":
@@ -572,11 +582,24 @@ class ProviderTimestampContract(CeresBaseModel):
             in {
                 "receipt-minus-declared-delay",
                 "session-date-plus-declared-delay",
+                "next-session",
             }
             for mapping in self.mappings
         )
         if declared_delay and self.availability_delay_seconds <= 0:
             raise ValueError("declared delay mappings require a positive delay")
+        if (
+            available_mapping.mapping_kind == "next-session"
+            and self.availability_delay_seconds < 86400
+        ):
+            raise ValueError("next-session availability requires a one-day delay")
+        if (self.source == "thetadata" or self.source.startswith("thetadata-")) and (
+            available_mapping.mapping_kind != "next-session"
+            or self.availability_delay_seconds < 86400
+        ):
+            raise ValueError(
+                "ThetaData EOD availability is the next session, not midnight UTC"
+            )
         if (
             self.strict_replay_eligible
             and self.availability_delay_seconds > 0
@@ -678,6 +701,10 @@ def validate_governance_bundle(
             raise ValueError(f"timestamp source {contract.source!r} has no entitlement")
 
 
+def _record_matches_instrument(record_type: str, instrument: str) -> bool:
+    return record_type == instrument or record_type.startswith(f"{instrument}-")
+
+
 def _contracts_for_feed(
     feed: InstrumentDelay,
     contracts: tuple[ProviderTimestampContract, ...] | list[ProviderTimestampContract],
@@ -685,8 +712,18 @@ def _contracts_for_feed(
     return [
         contract
         for contract in contracts
-        if contract.record_type == feed.instrument
-        or contract.record_type.startswith(f"{feed.instrument}-")
+        if _record_matches_instrument(contract.record_type, feed.instrument)
+    ]
+
+
+def _feeds_for_contract(
+    contract: ProviderTimestampContract,
+    feeds: tuple[InstrumentDelay, ...],
+) -> list[InstrumentDelay]:
+    return [
+        feed
+        for feed in feeds
+        if _record_matches_instrument(contract.record_type, feed.instrument)
     ]
 
 
@@ -741,6 +778,10 @@ def validate_data_source_registry(
             entitlement.delivery_mode == "live"
         ):
             raise ValueError("live claim on a delayed/EOD source")
+        if any(feed.freshness in DELAYED_FEED_FRESHNESS for feed in row.feeds) and (
+            entitlement.delivery_mode not in DELAY_WARNING_DELIVERY_MODES
+        ):
+            raise ValueError("delayed feeds require delayed or mixed delivery")
         source_contracts = contracts_by_source.get(row.source, [])
         if row.enabled and not source_contracts:
             raise ValueError(f"enabled source {row.source!r} has no timestamp contract")
@@ -775,6 +816,19 @@ def validate_data_source_registry(
                     for mapping in contract.mappings
                 ):
                     raise ValueError("strict replay must apply the declared delay")
+        for contract in source_contracts:
+            if contract.availability_delay_seconds <= 0:
+                continue
+            feed_matches = _feeds_for_contract(contract, row.feeds)
+            if len(feed_matches) != 1:
+                raise ValueError(
+                    "delayed timestamp contract "
+                    f"{contract.record_type!r} has no matching feed"
+                )
+            if feed_matches[0].delay_seconds != contract.availability_delay_seconds:
+                raise ValueError(
+                    f"timestamp delay does not match {contract.record_type}"
+                )
 
 
 PROVIDER_GOVERNANCE_MODELS = (
