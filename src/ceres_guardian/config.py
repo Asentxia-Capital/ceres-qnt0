@@ -273,8 +273,9 @@ def resolve_session_schedule(
     half_day_warnings: list[str] = []
     calendar_coverage_missing = False
     half_day_flag_mismatch = False
-    registry = load_registry()
+    registry = None
     try:
+        registry = load_registry()
         resolved = _select_cboe_calendar(registry, session_date)
         coverage_start, coverage_end = _coverage_bounds(resolved.document)  # type: ignore[attr-defined]
         # Dates on or after coverage_start require the calendar, including
@@ -299,19 +300,22 @@ def resolve_session_schedule(
                 half_day_flag_mismatch = True
                 is_half_day = calendar_half_day
     except DefinitionNotEffective:
-        # No revision is effective at this session. A date before every
-        # loaded coverage start is a pre-coverage replay and keeps regular
-        # clocks unless the caller required a calendar (AM, or a half-day
-        # flag). Any other miss, including a registry that raises for a
-        # date inside coverage, fails closed.
-        starts = _loaded_cboe_coverage_starts(registry)
-        before_coverage = bool(starts) and session_date < min(starts)
-        if _needs_session_calendar(
-            profile,
-            is_half_day=is_half_day,
-            before_coverage=before_coverage,
-        ):
+        # No revision is effective, or the registry itself could not be
+        # loaded. A date before every loaded coverage start is a
+        # pre-coverage replay and keeps regular clocks unless the caller
+        # required a calendar (AM, or a half-day flag). A load failure, or
+        # any other miss, fails closed.
+        if registry is None:
             calendar_coverage_missing = True
+        else:
+            starts = _loaded_cboe_coverage_starts(registry)
+            before_coverage = bool(starts) and session_date < min(starts)
+            if _needs_session_calendar(
+                profile,
+                is_half_day=is_half_day,
+                before_coverage=before_coverage,
+            ):
+                calendar_coverage_missing = True
     except CalendarCoverageError:
         calendar_coverage_missing = True
     if profile == "CASH_INDEX_AM":

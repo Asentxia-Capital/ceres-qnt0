@@ -8,12 +8,18 @@ timestamps or as a schedule config loaded from data.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, StringConstraints, field_serializer, model_validator
+from pydantic import (
+    Field,
+    PlainValidator,
+    StringConstraints,
+    field_serializer,
+    model_validator,
+)
 
 from ceres_contracts.contracts import (
     CeresBaseModel,
@@ -373,6 +379,7 @@ class UnderlyingQuote(GuardianModel):
     translated_reference_symbol: NonEmpty | None = None
     translated_price: ExactDecimal | None = None
     basis_translation_verified: bool = Field(default=False, strict=True)
+    # Evaluation stores this value at underlying:<symbol>.
     source_watermark: NonNegativeInteger | None = None
     evidence_refs: tuple[NonEmpty, ...] = ()
 
@@ -398,6 +405,7 @@ class OptionLegQuote(GuardianModel):
     available_time_utc: NanosecondTimestamp
     quality: QuoteQuality
     greek_quality: GreekQuality = "not_provided"
+    # Evaluation stores this value at leg:<leg_id>.
     source_watermark: NonNegativeInteger | None = None
     evidence_refs: tuple[NonEmpty, ...] = ()
 
@@ -477,29 +485,56 @@ class ReadOnlySuggestion(GuardianModel):
     detail: NonEmpty
 
 
-class SourceWatermarkPairs(tuple[tuple[str, int], ...]):
-    """Immutable watermark pairs. Deepcopy and pickle safe."""
+class FrozenSourceWatermarks(Mapping[str, int]):
+    """Immutable source watermarks. Deepcopy and pickle safe.
 
-    def __new__(
-        cls,
+    Keys are ``underlying:<symbol>`` for the underlying quote and
+    ``leg:<leg_id>`` for each option quote. Membership, indexing, ``get``,
+    ``len``, and iteration follow a read-only mapping. ``model_dump``
+    returns a dict. Item assignment raises ``TypeError``.
+    """
+
+    def __init__(
+        self,
         value: Mapping[str, int] | tuple[tuple[str, int], ...],
-    ) -> SourceWatermarkPairs:
+    ) -> None:
         if isinstance(value, Mapping):
             pairs = tuple(value.items())
         else:
             pairs = tuple(value)
-        return super().__new__(cls, pairs)
+        self._pairs = pairs
+        self._values = dict(pairs)
 
-    def get(self, key: str) -> int | None:
-        """Return one watermark without exposing a writable mapping."""
-        for name, amount in self:
-            if name == key:
-                return amount
-        return None
+    def __getitem__(self, key: str) -> int:
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __setitem__(self, key: str, value: int) -> None:
+        raise TypeError("source watermarks are immutable")
+
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        return (self.__class__, (self._pairs,))
+
+
+def _freeze_source_watermarks(value: object) -> FrozenSourceWatermarks:
+    if isinstance(value, FrozenSourceWatermarks):
+        return value
+    if isinstance(value, Mapping):
+        return FrozenSourceWatermarks(value)
+    raise ValueError("source watermarks must be a mapping")
 
 
 class GuardianEvaluation(GuardianModel):
-    """Causal evaluation at an injected as-of time."""
+    """Causal evaluation at an injected as-of time.
+
+    ``source_watermarks`` is an immutable mapping, not a writable dict.
+    Its keys are ``underlying:<symbol>`` and ``leg:<leg_id>``.
+    """
 
     evaluation_id: VersionedIdentifier
     correlation_id: NonEmpty
@@ -532,7 +567,10 @@ class GuardianEvaluation(GuardianModel):
     limitations: tuple[NonEmpty, ...]
     detail_notes: tuple[NonEmpty, ...]
     evidence_refs: tuple[NonEmpty, ...]
-    source_watermarks: dict[str, NonNegativeInteger]
+    source_watermarks: Annotated[
+        FrozenSourceWatermarks,
+        PlainValidator(_freeze_source_watermarks),
+    ]
 
     @model_validator(mode="after")
     def validate_evaluation(self) -> GuardianEvaluation:
@@ -553,23 +591,18 @@ class GuardianEvaluation(GuardianModel):
             raise ValueError("confirmation required blocks dependent suggestions")
         if self.exit_claimed or self.stop_modified or self.order_placed:
             raise ValueError("guardian cannot claim an exit, stop change, or order")
-        object.__setattr__(
-            self,
-            "source_watermarks",
-            SourceWatermarkPairs(dict(self.source_watermarks)),
-        )
         return self
 
     def source_watermark(self, key: str) -> int | None:
-        """Read one source watermark. The stored pairs are not writable."""
-        watermarks = self.source_watermarks
-        if isinstance(watermarks, SourceWatermarkPairs):
-            return watermarks.get(key)
-        return dict(watermarks).get(key)
+        """Read one namespaced watermark. Keys are not writable."""
+        return self.source_watermarks.get(key)
 
     @field_serializer("source_watermarks")
-    def serialize_source_watermarks(self, value: object) -> dict[str, int]:
-        return dict(value)  # type: ignore[arg-type]
+    def serialize_source_watermarks(
+        self,
+        value: Mapping[str, int],
+    ) -> dict[str, int]:
+        return dict(value)
 
 
 class GuardianEvaluationRequest(GuardianModel):

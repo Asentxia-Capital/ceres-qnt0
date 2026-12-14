@@ -902,6 +902,7 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                 )
             )
 
+    # Keys are namespaced: underlying:<symbol> and leg:<leg_id>.
     watermarks: dict[str, int] = {}
     if underlying is not None and underlying.source_watermark is not None:
         watermarks[f"underlying:{underlying.symbol}"] = underlying.source_watermark

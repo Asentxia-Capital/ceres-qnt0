@@ -1527,9 +1527,12 @@ def test_watchdog_staleness_death_and_unavailable() -> None:
     assert stale.state == "STALE"
     assert dead.state == "DEAD"
     assert missing.state == "DEAD"
+    assert "Guardian heartbeat is dead" in missing.detail
     assert missing_feed.state == "DEAD"
     assert missing_feed.feed_state == "dead"
     assert missing_feed.process_state == "live"
+    assert "feed heartbeat was never seen" in missing_feed.detail
+    assert "Guardian heartbeat is dead" not in missing_feed.detail
     assert unavailable.state == "MONITORING_UNAVAILABLE"
     assert future.state == "MONITORING_UNAVAILABLE"
     for alert in (stale, dead, missing, missing_feed, unavailable, future):
@@ -1675,6 +1678,13 @@ def test_source_watermarks_are_frozen() -> None:
     }
     assert result.source_watermark("underlying:SPY") == 11
     assert result.source_watermark("leg:leg:call") == 12
+    assert "underlying:SPY" in result.source_watermarks
+    assert "absent" not in result.source_watermarks
+    assert result.source_watermarks["underlying:SPY"] == 11
+    assert result.source_watermarks.get("leg:leg:call") == 12
+    assert result.source_watermarks.get("absent") is None
+    assert len(result.source_watermarks) == 2
+    assert set(result.source_watermarks) == {"underlying:SPY", "leg:leg:call"}
 
 
 @P2_GUARDIAN_03
@@ -1769,6 +1779,8 @@ def test_source_watermarks_round_trip_deepcopy_and_pickle() -> None:
         restored.source_watermarks["underlying:SPY"] = 1
     assert cloned.source_watermark("leg:leg:call") == 12
     assert restored.source_watermark("underlying:SPY") == 11
+    assert "underlying:SPY" in restored.source_watermarks
+    assert restored.source_watermarks["leg:leg:call"] == 12
 
 
 @P2_GUARDIAN_06
@@ -1874,3 +1886,119 @@ def test_dst_gap_clock_override_raises_value_error() -> None:
             date(2026, 3, 8),
             clock_overrides={"rth_close": "02:30"},
         )
+
+
+@P2_GUARDIAN_03
+def test_qqq_leg_is_still_rejected_when_spy_translates_to_spx() -> None:
+    as_of = at(DAY, "12:00")
+    held = position((leg(symbol="QQQ", strike="500", expiry_day=DAY),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            idea=thesis(reference="SPX", invalidation="5000", warning="50", stop=None),
+            quote=underlying(
+                as_of,
+                "510",
+                symbol="SPY",
+                translated="SPX",
+                translated_price="5100",
+                verified=True,
+            ),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "leg-underlying-symbol-mismatch" in result.limitations
+    assert result.suggestions == ()
+
+
+@P2_GUARDIAN_05
+def test_session_after_coverage_end_fails_closed() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2028, 1, 3),
+    )
+    assert schedule.calendar_coverage_missing is True
+    as_of = at("2028-01-03", "12:00")
+    result = evaluate_position(
+        request(
+            as_of,
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "110"),
+        )
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in result.limitations
+
+
+@P2_GUARDIAN_05
+def test_ambiguous_clock_override_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="session zone"):
+        resolve_session_schedule(
+            default_schedule_config(),
+            "PHYSICAL_STANDARD",
+            date(2026, 11, 1),
+            clock_overrides={"rth_close": "01:30"},
+        )
+
+
+@P2_GUARDIAN_06
+def test_loaded_revisions_classify_a_select_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_calendars`` is the only way to tell a pre-coverage date from a miss.
+
+    The public calendar API selects one effective revision. It does not list
+    coverage when ``select_calendar`` raises, so the loaded revisions are
+    read only on that miss.
+    """
+    _raise_from_select(monkeypatch, DefinitionNotEffective("patched"))
+    config = default_schedule_config()
+    before = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2025, 12, 24),
+    )
+    assert before.calendar_coverage_missing is False
+    assert before.is_half_day is False
+
+    class RegistryWithoutRevisions:
+        def select_calendar(self, series_id: str, as_of_utc_ns: int) -> object:
+            raise DefinitionNotEffective("patched")
+
+    monkeypatch.setattr(
+        "ceres_guardian.config.load_registry",
+        lambda root=None: RegistryWithoutRevisions(),
+    )
+    unseen = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2025, 12, 24),
+    )
+    assert unseen.calendar_coverage_missing is True
+
+
+@P2_GUARDIAN_06
+def test_load_registry_definition_not_effective_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_load(root: object = None) -> object:
+        raise DefinitionNotEffective("registry load")
+
+    monkeypatch.setattr("ceres_guardian.config.load_registry", fail_load)
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2026, 12, 15),
+    )
+    assert schedule.calendar_coverage_missing is True
+    as_of = at("2026-12-15", "12:00")
+    result = evaluate_position(
+        request(as_of, schedule=schedule, config=config, quote=underlying(as_of, "110"))
+    )
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in result.limitations
