@@ -621,6 +621,21 @@ class ProviderTimestampContract(CeresBaseModel):
         )
         if declared_delay and self.availability_delay_seconds <= 0:
             raise ValueError("declared delay mappings require a positive delay")
+        if (
+            available_mapping.mapping_kind == "session-date-plus-declared-delay"
+            and not (
+                event_mapping.mapping_kind == "session-date"
+                and (
+                    self.availability_rule is not None
+                    or self.availability_delay_seconds >= 86400
+                )
+            )
+        ):
+            raise ValueError(
+                "session-date-plus-declared-delay on available_time requires "
+                "a session-dated event and a declared availability rule or "
+                "a one-day delay"
+            )
         if self.availability_rule is None and self.availability_delay_seconds >= 86400:
             raise ValueError("EOD and next-day sources require an availability rule")
         if (

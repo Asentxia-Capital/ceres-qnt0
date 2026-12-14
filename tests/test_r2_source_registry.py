@@ -525,3 +525,54 @@ def test_instrument_names_are_unique_and_live_only() -> None:
 
     with pytest.raises(ValidationError, match="only on live dimensions"):
         SourceCapabilityMatrix.model_validate(misplaced)
+
+
+@pytest.mark.parametrize("record_type", ["es", "spxw-option"])
+@P1_CAPABILITIES
+def test_ibkr_intraday_cannot_use_session_date_plus_delay(record_type: str) -> None:
+    _, _, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    contract = next(
+        item for item in payload["contracts"] if item["record_type"] == record_type
+    )
+    assert contract["strict_replay_eligible"] is True
+    available = next(
+        mapping
+        for mapping in contract["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    _set_delay_shift(available, "session-date-plus-declared-delay")
+
+    with pytest.raises(ValidationError, match="session-dated event"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@pytest.mark.parametrize("source", ["thetadata", "fred"])
+@P1_CAPABILITIES
+def test_reclassified_backup_cannot_use_midnight_utc(source: str) -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    cap_payload = capabilities.model_dump(mode="json")
+    row = next(item for item in cap_payload["rows"] if item["source"] == source)
+    row["role"] = "read-only-backup"
+    for feed in row["feeds"]:
+        feed["delay_seconds"] = 3600
+    ts_payload = timestamps.model_dump(mode="json")
+    contract = next(
+        item for item in ts_payload["contracts"] if item["source"] == source
+    )
+    contract["availability_delay_seconds"] = 3600
+    contract["availability_rule"] = None
+    available = next(
+        mapping
+        for mapping in contract["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    _set_delay_shift(available, "session-date-plus-declared-delay")
+    available["meaning"] = "Available at midnight UTC plus one hour."
+
+    with pytest.raises(ValidationError, match="session-dated event"):
+        mutated_timestamps = TimestampContractRegistry.model_validate(ts_payload)
+        mutated_capabilities = SourceCapabilityMatrix.model_validate(cap_payload)
+        validate_data_source_registry(
+            entitlements, mutated_capabilities, mutated_timestamps
+        )
