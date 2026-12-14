@@ -330,6 +330,16 @@
           "title": "Evidence Refs",
           "type": "array"
         },
+        "instruments": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+            "type": "string"
+          },
+          "title": "Instruments",
+          "type": "array"
+        },
         "notes": {
           "minLength": 1,
           "title": "Notes",
@@ -3078,6 +3088,22 @@
           "minimum": 0,
           "title": "Availability Delay Seconds",
           "type": "integer"
+        },
+        "availability_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "next-session",
+                "next-business-day-0800-et"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Availability Rule"
         },
         "contract_id": {
           "pattern": "^(?:[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+)(?![\\s\\S])",

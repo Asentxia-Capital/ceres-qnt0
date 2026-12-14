@@ -46,6 +46,8 @@ plan: end of day only, history from 2023-06-01, a one-day delay, and no
 intraday. End-of-day data counts as available at the next America/New_York
 session, not at midnight UTC. Paid-only endpoints are refused.
 
+**TODO** — ThetaData availability will be max(next RTH open, close + 86400s).
+
 **Owner-confirmed (Dec 14, 2026)** — FRED supplies daily risk-free rates, end
 of day, with no intraday. Availability stays 08:00 America/New_York on the
 next business day.

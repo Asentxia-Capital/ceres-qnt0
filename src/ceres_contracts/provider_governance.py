@@ -247,6 +247,7 @@ class CapabilityAssessment(CeresBaseModel):
     notes: StrippedNonEmpty
     verification_status: VerificationStatus
     evidence_refs: tuple[StrippedNonEmpty, ...]
+    instruments: tuple[SourceSlug, ...] = ()
 
     @model_validator(mode="after")
     def validate_assessment(self) -> CapabilityAssessment:
@@ -370,22 +371,31 @@ class SourceCapabilityRow(CeresBaseModel):
         if live_claim and (supported_live or live_feed):
             raise ValueError("live claim on a delayed/EOD source")
 
-        def supported(dimension: str) -> bool:
-            return any(
-                assessment.dimension == dimension and assessment.result == "supported"
-                for assessment in self.assessments
+        def require_named_live_feeds(dimension: str, allowed: frozenset[str]) -> None:
+            assessment = next(
+                item for item in self.assessments if item.dimension == dimension
             )
+            if assessment.result != "supported":
+                return
+            if not assessment.instruments:
+                raise ValueError("supported live capability must name its instrument")
+            for instrument in assessment.instruments:
+                own_feed = next(
+                    (feed for feed in self.feeds if feed.instrument == instrument),
+                    None,
+                )
+                if (
+                    instrument not in allowed
+                    or own_feed is None
+                    or own_feed.freshness != "live"
+                ):
+                    raise ValueError(
+                        "supported live capability requires that "
+                        "instrument's real-time feed"
+                    )
 
-        def has_live_feed(instruments: frozenset[str]) -> bool:
-            return any(
-                feed.instrument in instruments and feed.freshness == "live"
-                for feed in self.feeds
-            )
-
-        if supported("live-index-nbbo") and not has_live_feed(INDEX_FEED_INSTRUMENTS):
-            raise ValueError("supported live capability requires a real-time feed")
-        if supported("live-option-nbbo") and not has_live_feed(OPTION_FEED_INSTRUMENTS):
-            raise ValueError("supported live capability requires a real-time feed")
+        require_named_live_feeds("live-index-nbbo", INDEX_FEED_INSTRUMENTS)
+        require_named_live_feeds("live-option-nbbo", OPTION_FEED_INSTRUMENTS)
         if self.snapshot_ladder and self.option_ladder_call != "snapshot":
             raise ValueError("snapshot ladder requires the snapshot call")
         if (
@@ -501,6 +511,9 @@ class ProviderTimestampContract(CeresBaseModel):
     contract_id: VersionedIdentifier
     source: SourceSlug
     record_type: StrippedNonEmpty
+    availability_rule: Literal["next-session", "next-business-day-0800-et"] | None = (
+        None
+    )
     mappings: tuple[TimestampMapping, ...]
     strict_replay_eligible: bool = Field(strict=True)
     availability_delay_seconds: int = Field(default=0, strict=True, ge=0)
@@ -589,16 +602,34 @@ class ProviderTimestampContract(CeresBaseModel):
         if declared_delay and self.availability_delay_seconds <= 0:
             raise ValueError("declared delay mappings require a positive delay")
         if (
-            available_mapping.mapping_kind == "next-session"
-            and self.availability_delay_seconds < 86400
-        ):
-            raise ValueError("next-session availability requires a one-day delay")
-        if (self.source == "thetadata" or self.source.startswith("thetadata-")) and (
-            available_mapping.mapping_kind != "next-session"
-            or self.availability_delay_seconds < 86400
+            self.availability_rule == "next-business-day-0800-et"
+            and available_mapping.mapping_kind != "next-business-day-0800-et"
         ):
             raise ValueError(
-                "ThetaData EOD availability is the next session, not midnight UTC"
+                "declared next-business-day rule cannot use next-session availability"
+            )
+        if self.availability_rule == "next-session":
+            if (
+                available_mapping.mapping_kind != "next-session"
+                or self.availability_delay_seconds < 86400
+            ):
+                raise ValueError(
+                    "declared next-session rule requires next-session "
+                    "availability, not midnight UTC"
+                )
+        elif available_mapping.mapping_kind == "next-session":
+            raise ValueError(
+                "next-session availability requires the declared next-session rule"
+            )
+        if (
+            self.source in {"fred", "alfred"}
+            or self.source.startswith(("fred-", "alfred-"))
+        ) and (
+            available_mapping.mapping_kind == "next-session"
+            or self.availability_rule == "next-session"
+        ):
+            raise ValueError(
+                "FRED/ALFRED availability requires next-business-day-0800-et"
             )
         if (
             self.strict_replay_eligible
@@ -795,35 +826,29 @@ def validate_data_source_registry(
             raise ValueError(
                 "read-only backup timestamp contracts must be strict-replay eligible"
             )
-        if row.role in DELAYED_FEED_ROLES:
-            for feed in row.feeds:
-                matches = _contracts_for_feed(feed, source_contracts)
-                if len(matches) != 1:
-                    raise ValueError(
-                        f"timestamp contract for {feed.instrument!r} is missing"
-                    )
-                contract = matches[0]
-                if contract.availability_delay_seconds != feed.delay_seconds:
-                    raise ValueError(
-                        f"timestamp delay does not match {feed.instrument}"
-                    )
-                if feed.freshness == "live":
-                    continue
-                if not contract.strict_replay_eligible:
-                    raise ValueError("delayed feed must be strict-replay eligible")
-                if not any(
-                    mapping.mapping_kind in DECLARED_DELAY_MAPPINGS
-                    for mapping in contract.mappings
-                ):
-                    raise ValueError("strict replay must apply the declared delay")
-        for contract in source_contracts:
-            if contract.availability_delay_seconds <= 0:
+        for feed in row.feeds:
+            matches = _contracts_for_feed(feed, source_contracts)
+            if len(matches) != 1:
+                raise ValueError(
+                    f"timestamp contract for {feed.instrument!r} is missing"
+                )
+            contract = matches[0]
+            if contract.availability_delay_seconds != feed.delay_seconds:
+                raise ValueError(f"timestamp delay does not match {feed.instrument}")
+            if feed.freshness == "live" or row.role not in DELAYED_FEED_ROLES:
                 continue
+            if not contract.strict_replay_eligible:
+                raise ValueError("delayed feed must be strict-replay eligible")
+            if not any(
+                mapping.mapping_kind in DECLARED_DELAY_MAPPINGS
+                for mapping in contract.mappings
+            ):
+                raise ValueError("strict replay must apply the declared delay")
+        for contract in source_contracts:
             feed_matches = _feeds_for_contract(contract, row.feeds)
             if len(feed_matches) != 1:
                 raise ValueError(
-                    "delayed timestamp contract "
-                    f"{contract.record_type!r} has no matching feed"
+                    f"timestamp contract {contract.record_type!r} has no matching feed"
                 )
             if feed_matches[0].delay_seconds != contract.availability_delay_seconds:
                 raise ValueError(

@@ -215,13 +215,18 @@ def test_registry_rejects_authoritative_vendor_greeks() -> None:
         SourceCapabilityMatrix.model_validate(payload)
 
 
-def _mark_supported(row: dict[str, Any], dimension: str) -> None:
+def _mark_supported(
+    row: dict[str, Any],
+    dimension: str,
+    instruments: list[str],
+) -> None:
     assessment = next(
         item for item in row["assessments"] if item["dimension"] == dimension
     )
     assessment["result"] = "supported"
     assessment["observed_value"] = "claimed live"
     assessment["verification_status"] = "owner-confirmed"
+    assessment["instruments"] = instruments
 
 
 @P1_CAPABILITIES
@@ -230,12 +235,10 @@ def test_ibkr_spy_only_feeds_cannot_claim_live_index_or_option_nbbo() -> None:
     payload = capabilities.model_dump(mode="json")
     ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
     ibkr["feeds"] = [feed for feed in ibkr["feeds"] if feed["instrument"] == "spy"]
-    _mark_supported(ibkr, "live-index-nbbo")
-    _mark_supported(ibkr, "live-option-nbbo")
+    _mark_supported(ibkr, "live-index-nbbo", ["spx"])
+    _mark_supported(ibkr, "live-option-nbbo", ["spxw"])
 
-    with pytest.raises(
-        ValidationError, match="supported live capability requires a real-time feed"
-    ):
+    with pytest.raises(ValidationError, match="instrument's real-time feed"):
         SourceCapabilityMatrix.model_validate(payload)
 
 
@@ -245,11 +248,9 @@ def test_ibkr_without_spx_feed_cannot_claim_live_index() -> None:
     payload = capabilities.model_dump(mode="json")
     ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
     ibkr["feeds"] = [feed for feed in ibkr["feeds"] if feed["instrument"] != "spx"]
-    _mark_supported(ibkr, "live-index-nbbo")
+    _mark_supported(ibkr, "live-index-nbbo", ["spx"])
 
-    with pytest.raises(
-        ValidationError, match="supported live capability requires a real-time feed"
-    ):
+    with pytest.raises(ValidationError, match="instrument's real-time feed"):
         SourceCapabilityMatrix.model_validate(payload)
 
 
@@ -303,5 +304,110 @@ def test_thetadata_eod_is_available_at_the_next_session_not_midnight_utc() -> No
     available_payload["timezone"] = "UTC"
     available_payload["meaning"] = "Available at midnight UTC plus one day."
 
-    with pytest.raises(ValidationError, match="next session, not midnight UTC"):
+    with pytest.raises(ValidationError, match="not midnight UTC"):
+        TimestampContractRegistry.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_live_spx_claim_is_not_satisfied_by_a_live_vix_feed() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    moomoo = next(row for row in payload["rows"] if row["source"] == "moomoo")
+    spx = next(feed for feed in moomoo["feeds"] if feed["instrument"] == "spx")
+    spx["freshness"] = "delayed"
+    spx["delay_seconds"] = 900
+    spx["notes"] = "SPX is delayed."
+    live_index = next(
+        assessment
+        for assessment in moomoo["assessments"]
+        if assessment["dimension"] == "live-index-nbbo"
+    )
+    live_index["instruments"] = ["spx"]
+    live_index["observed_value"] = "SPX is live"
+
+    with pytest.raises(ValidationError, match="instrument's real-time feed"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_ibkr_live_vix_feed_does_not_cover_delayed_spx() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    spy = next(feed for feed in ibkr["feeds"] if feed["instrument"] == "spy")
+    vix = deepcopy(spy)
+    vix["instrument"] = "vix"
+    vix["freshness"] = "live"
+    vix["delay_seconds"] = 0
+    vix["notes"] = "VIX is live."
+    ibkr["feeds"].append(vix)
+    _mark_supported(ibkr, "live-index-nbbo", ["spx"])
+
+    with pytest.raises(ValidationError, match="instrument's real-time feed"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
+def test_primary_live_feed_requires_a_timestamp_contract() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    payload["contracts"] = [
+        contract
+        for contract in payload["contracts"]
+        if not (contract["source"] == "moomoo" and contract["record_type"] == "vix")
+    ]
+    mutated = TimestampContractRegistry.model_validate(payload)
+
+    with pytest.raises(ValueError, match="timestamp contract for 'vix' is missing"):
+        validate_data_source_registry(entitlements, capabilities, mutated)
+
+
+@P1_CAPABILITIES
+def test_zero_delay_contract_requires_a_matching_feed() -> None:
+    entitlements, capabilities, timestamps = _load_registry()
+    payload = timestamps.model_dump(mode="json")
+    spy = deepcopy(
+        next(
+            contract
+            for contract in payload["contracts"]
+            if contract["record_type"] == "spy"
+        )
+    )
+    spy["contract_id"] = "timestamp:ibkr-orphan"
+    spy["record_type"] = "orphan"
+    spy["availability_delay_seconds"] = 0
+    payload["contracts"].append(spy)
+    mutated = TimestampContractRegistry.model_validate(payload)
+
+    with pytest.raises(ValueError, match="has no matching feed"):
+        validate_data_source_registry(entitlements, capabilities, mutated)
+
+
+@P1_CAPABILITIES
+def test_fred_cannot_use_the_next_session_rule() -> None:
+    _, _, timestamps = _load_registry()
+    fred = next(
+        contract for contract in timestamps.contracts if contract.source == "fred"
+    )
+    assert fred.availability_rule == "next-business-day-0800-et"
+    thetadata = next(
+        contract for contract in timestamps.contracts if contract.source == "thetadata"
+    )
+    assert thetadata.availability_rule == "next-session"
+
+    payload = timestamps.model_dump(mode="json")
+    row = next(
+        contract for contract in payload["contracts"] if contract["source"] == "fred"
+    )
+    available = next(
+        mapping
+        for mapping in row["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    available["mapping_kind"] = "next-session"
+    available["timezone"] = "America/New_York"
+    available["precision"] = "second"
+    available["meaning"] = "Switched onto the next-session rule."
+
+    with pytest.raises(ValidationError, match="cannot use next-session"):
         TimestampContractRegistry.model_validate(payload)

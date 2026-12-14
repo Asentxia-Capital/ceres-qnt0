@@ -177,7 +177,10 @@ ThetaData's FREE plan is end of day only, with history from 2023-06-01, a
 one-day delay, no intraday, and paid-only endpoints refused. FRED is daily
 risk-free rates, end of day, with no intraday. Databento is disabled, Unusual
 Whales is a planned flow source and is not yet wired, and Benzinga is
-human-use only and is never scraped. No source may be used unless the
+human-use only and is never scraped. The registry is not enforced at
+runtime yet. Fetch code will call `require_registered_source` later, before
+a source can be used. Until that call exists, a row here does not admit or
+block a fetch. The intended rule is that a source is usable only when the
 registry lists it and marks it enabled. WP-4 still selects only the synthetic
 adapter boundary; it does not connect to a provider or place an order.
 

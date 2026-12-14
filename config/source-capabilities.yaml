@@ -41,6 +41,9 @@ rows:
       - schema_version: "1.0.0"
         dimension: "live-index-nbbo"
         result: "supported"
+        instruments:
+          - "spx"
+          - "vix"
         observed_value: "SPX and VIX index prices are live"
         notes: "Owner-confirmed (Dec 14, 2026): SPX index price is live and VIX is live. This row does not add an index NBBO size claim beyond that live price."
         verification_status: "owner-confirmed"
@@ -49,6 +52,8 @@ rows:
       - schema_version: "1.0.0"
         dimension: "live-option-nbbo"
         result: "supported"
+        instruments:
+          - "spxw"
         observed_value: "SPXW live bid/ask from the snapshot call"
         notes: "Owner-confirmed (Dec 14, 2026): SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call."
         verification_status: "owner-confirmed"

@@ -74,8 +74,11 @@ cost. Missing dimensions or duplicate dimensions are schema-invalid.
 
 **PROPOSAL** — Operational documents are
 `config/entitlements.yaml`, `config/source-capabilities.yaml`, and
-`config/timestamp-contracts.yaml`. A source may be used only when the
-capability registry lists it and marks it enabled. Owner-confirmed IBKR
+`config/timestamp-contracts.yaml`. The registry is not enforced at runtime
+yet. Fetch code will call `require_registered_source` later, before a source
+can be used. Until that call exists, these documents do not admit or block a
+fetch. The intended rule is that a source is usable only when the capability
+registry lists it and marks it enabled. Owner-confirmed IBKR
 timestamp contracts are strict-replay eligible with the declared delays
 applied. Unstated storage and display rights stay fail-closed. PyYAML is
 required to parse and validate these owner-controlled YAML documents with

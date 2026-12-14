@@ -4,9 +4,89 @@ schema_version: "1.0.0"
 # excluded. This file grants no fetch or network path.
 contracts:
   - schema_version: "1.0.0"
-    contract_id: "timestamp:moomoo-live-quote"
+    contract_id: "timestamp:moomoo-spx"
     source: "moomoo"
-    record_type: "live-quote"
+    record_type: "spx"
+    mappings:
+      - schema_version: "1.0.0"
+        canonical_field: "event_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Moomoo event-timestamp semantics were not stated."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "provider_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Moomoo provider-timestamp semantics were not stated."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "received_time_utc"
+        mapping_kind: "system-receipt"
+        source_field: null
+        meaning: "Local system receipt boundary normalized to UTC nanoseconds."
+        precision: "nanosecond"
+        timezone: "UTC"
+      - schema_version: "1.0.0"
+        canonical_field: "available_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Unknown moomoo intraday availability; excluded from strict replay."
+        precision: "unknown"
+        timezone: "unknown"
+    strict_replay_eligible: false
+    availability_delay_seconds: 0
+    unknown_intraday_availability: "exclude-from-strict-replay"
+    verification_status: "todo-verify"
+    evidence_refs: []
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    contract_id: "timestamp:moomoo-spxw"
+    source: "moomoo"
+    record_type: "spxw"
+    mappings:
+      - schema_version: "1.0.0"
+        canonical_field: "event_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Moomoo event-timestamp semantics were not stated."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "provider_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Moomoo provider-timestamp semantics were not stated."
+        precision: "unknown"
+        timezone: "unknown"
+      - schema_version: "1.0.0"
+        canonical_field: "received_time_utc"
+        mapping_kind: "system-receipt"
+        source_field: null
+        meaning: "Local system receipt boundary normalized to UTC nanoseconds."
+        precision: "nanosecond"
+        timezone: "UTC"
+      - schema_version: "1.0.0"
+        canonical_field: "available_time_utc"
+        mapping_kind: "unavailable"
+        source_field: null
+        meaning: "Unknown moomoo intraday availability; excluded from strict replay."
+        precision: "unknown"
+        timezone: "unknown"
+    strict_replay_eligible: false
+    availability_delay_seconds: 0
+    unknown_intraday_availability: "exclude-from-strict-replay"
+    verification_status: "todo-verify"
+    evidence_refs: []
+    reviewed_at_utc: 1797206400000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "1.0.0"
+    contract_id: "timestamp:moomoo-vix"
+    source: "moomoo"
+    record_type: "vix"
     mappings:
       - schema_version: "1.0.0"
         canonical_field: "event_time_utc"
@@ -211,6 +291,7 @@ contracts:
     contract_id: "timestamp:thetadata-free-plan"
     source: "thetadata"
     record_type: "free-plan"
+    availability_rule: "next-session"
     mappings:
       - schema_version: "1.0.0"
         canonical_field: "event_time_utc"
@@ -252,6 +333,7 @@ contracts:
     contract_id: "timestamp:fred-risk-free-rate"
     source: "fred"
     record_type: "risk-free-rate"
+    availability_rule: "next-business-day-0800-et"
     mappings:
       - schema_version: "1.0.0"
         canonical_field: "event_time_utc"
