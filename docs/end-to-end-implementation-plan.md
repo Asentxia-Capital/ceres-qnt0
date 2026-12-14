@@ -604,7 +604,7 @@ Uncertain exposure or fill mismatch requires manual confirmation and blocks depe
 
 **VERIFIED (with source link)** — Default clocks live in configuration, not evaluator literals. Robinhood best-effort closeout starts at 15:30 ET for standard physical options and 15:45 ET for late-close names; index options are exempt. Cboe RTH for SPY/QQQ/IWM options runs to 16:15 ET, and the Curb hard cutoff is 17:00 ET. SPX AM-settled contracts cease trading on the prior business day. Sources, accessed 2026-12-12: [Robinhood options trading hours](https://robinhood.com/us/en/support/articles/options-trading-hours/), [Cboe US options hours](https://www.cboe.com/about/hours/us-options/), [SPX specifications](https://www.cboe.com/en/tradable-products/sp-500/spx-options/spx-specifications/).
 
-**TODO: verify** — The regular-day customer DNE deadline of 17:00 ET is a supplied default, not a confirmed broker guarantee. `dne_guaranteed_on_half_day` is false. Whether the broker accepts Curb orders after 16:15 ET is unresolved.
+**TODO: verify** — The regular-day customer DNE deadline of 17:00 ET is a supplied default, not a confirmed broker guarantee. `dne_guaranteed_on_half_day` is false. The proposed half-day DNE clocks (13:00 ET STANDARD, 13:15 ET LATE_CLOSE) are UNVERIFIED and emit `half-day-dne-unverified`. Whether the broker accepts Curb orders after 16:15 ET is unresolved.
 
 ## 6. Transparent models and evaluation
 

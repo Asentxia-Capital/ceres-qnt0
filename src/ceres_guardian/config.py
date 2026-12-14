@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ceres_registry.errors import RegistryError
+from ceres_registry.errors import CalendarCoverageError, RegistryError
 from ceres_registry.registry import load_registry
-from ceres_registry.resolve import exchange_open
+from ceres_registry.resolve import exchange_open, is_early_close
 from ceres_registry.timeutil import local_day_bounds, local_to_utc_ns, parse_hhmm
 
 from .models import (
@@ -80,6 +80,8 @@ def _profile_from_mapping(raw: Mapping[str, Any]) -> ProfileScheduleRule:
     for field in _CLOCK_FIELDS:
         if field in raw:
             payload[field] = _clock_from_value(raw[field])
+    if "half_day_dne_status" in raw:
+        payload["half_day_dne_status"] = raw["half_day_dne_status"]
     return ProfileScheduleRule.model_validate(payload)
 
 
@@ -106,6 +108,8 @@ def schedule_config_from_mapping(payload: Mapping[str, Any]) -> GuardianSchedule
     citations = data.get("citations", ())
     if isinstance(citations, str) or not isinstance(citations, (list, tuple)):
         raise ValueError("citations must be a list of strings")
+    if "max_underlying_age_seconds" not in data:
+        raise ValueError("Guardian schedule config requires max_underlying_age_seconds")
     return GuardianScheduleConfig(
         config_id=data["config_id"],
         effective_from_local=data["effective_from_local"],
@@ -182,6 +186,16 @@ def _previous_trading_day(settlement_date: date) -> date:
     return candidate
 
 
+def _calendar_half_day_status(session_date: date) -> bool:
+    registry = load_registry()
+    session_start_ns = local_day_bounds(session_date, exchange_zone())[0]
+    resolved = registry.select_calendar(
+        "cboe-us-options",
+        session_start_ns,
+    )
+    return is_early_close(resolved.document, session_date)
+
+
 def resolve_session_schedule(
     config: GuardianScheduleConfig,
     profile: SettlementProfile,
@@ -201,11 +215,25 @@ def resolve_session_schedule(
     zone = exchange_zone()
     rule = config.rule_for(profile)
     half_day_warnings: list[str] = []
+    calendar_coverage_missing = False
+    half_day_flag_mismatch = False
+    try:
+        calendar_half_day = _calendar_half_day_status(session_date)
+    except CalendarCoverageError:
+        calendar_coverage_missing = True
+        calendar_half_day = is_half_day
+    if calendar_half_day != is_half_day:
+        half_day_flag_mismatch = True
+        is_half_day = calendar_half_day
     if profile == "CASH_INDEX_AM":
         if settlement_date is None:
             raise ValueError("AM settlement requires an explicit settlement date")
-        expected = _previous_trading_day(settlement_date)
-        if session_date != expected:
+        try:
+            expected = _previous_trading_day(settlement_date)
+        except CalendarCoverageError:
+            calendar_coverage_missing = True
+            expected = None
+        if expected is not None and session_date != expected:
             raise ValueError(
                 "AM cutoff session must equal the last Cboe trading day "
                 "before the settlement date"
@@ -257,5 +285,10 @@ def resolve_session_schedule(
         prior_day_rth_close_ts=at(clocks["prior_day_rth_close"]),
         prior_day_curb_hard_cutoff_ts=at(clocks["prior_day_curb_hard_cutoff"]),
         half_day_clock_warnings=tuple(half_day_warnings),
+        half_day_dne_unverified=bool(
+            is_half_day and rule.half_day_dne_status == "unverified"
+        ),
+        calendar_coverage_missing=calendar_coverage_missing,
+        half_day_flag_mismatch=half_day_flag_mismatch,
         evidence_refs=evidence_refs,
     )

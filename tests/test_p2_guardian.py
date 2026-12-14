@@ -364,6 +364,11 @@ def test_structure_and_closeout_survive_bad_option_quotes(mode: str) -> None:
     assert result.greek_quality == "suppressed"
     assert all(item.executable is False for item in result.suggestions)
     assert result.exit_claimed is False
+    joined_notes = " ".join(result.detail_notes)
+    if mode == "absent":
+        assert "underlying quote missing" not in joined_notes
+    elif mode == "crossed":
+        assert "underlying quote crossed" not in joined_notes
 
 
 @P2_GUARDIAN_02
@@ -805,6 +810,8 @@ def test_half_day_pin_says_dne_is_not_guaranteed() -> None:
     assert any(item.kind == "pin_risk_review" for item in result.suggestions)
     assert all(item.executable is False for item in result.suggestions)
     assert "half-day-clock-undefined" not in result.limitations
+    assert "half-day-dne-unverified" in result.limitations
+    assert "DNE clock" in " ".join(result.detail_notes)
 
 
 @P2_GUARDIAN_05
@@ -1010,7 +1017,7 @@ def test_max_underlying_age_is_explicit_and_consistent(tmp_path: Path) -> None:
     payload.pop("max_underlying_age_seconds")
     missing = tmp_path / "missing-max-age.json"
     missing.write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError, match="max_underlying_age_seconds"):
         load_schedule_config(missing)
 
     payload["max_underlying_age_seconds"] = 301
@@ -1274,7 +1281,7 @@ def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
 
     pm_schedule = schedule_for(
         "CASH_INDEX_PM",
-        DAY,
+        "2026-12-24",
         config=config,
         is_half_day=True,
         is_expiration_session=True,
@@ -1282,11 +1289,11 @@ def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
     assert pm_schedule.expiration_day_trading_close_ts is not None
     pm_result = evaluate_position(
         request(
-            at(DAY, "15:50"),
+            at("2026-12-24", "15:50"),
             profile="CASH_INDEX_PM",
             schedule=pm_schedule,
             config=config,
-            quote=underlying(at(DAY, "15:50"), "5000"),
+            quote=underlying(at("2026-12-24", "15:50"), "5000"),
         )
     )
     assert "half-day-clock-undefined" in pm_result.limitations
@@ -1304,7 +1311,72 @@ def test_am_session_must_be_last_trading_day_before_settlement() -> None:
         )
 
 
-@P2_GUARDIAN_06
+@P2_GUARDIAN_02
+def test_missing_and_crossed_underlying_note_text() -> None:
+    as_of = at(DAY, "12:00")
+    missing_request = request(as_of).model_copy(update={"underlying_quote": None})
+    missing = evaluate_position(missing_request)
+    crossed = evaluate_position(
+        request(
+            as_of,
+            quote=underlying(as_of, "99", quality="crossed"),
+        )
+    )
+    assert missing.primary_state == "CONFIRMATION_REQUIRED"
+    assert "underlying quote missing" in " ".join(missing.detail_notes)
+    assert crossed.primary_state == "CONFIRMATION_REQUIRED"
+    assert "underlying quote crossed" in " ".join(crossed.detail_notes)
+
+
+def test_am_calendar_coverage_missing_is_confirmation() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "CASH_INDEX_AM",
+        date(2027, 12, 30),
+        settlement_date=date(2028, 1, 3),
+    )
+    as_of = at("2027-12-30", "16:00")
+    result = evaluate_position(
+        request(
+            as_of,
+            profile="CASH_INDEX_AM",
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "5000"),
+        )
+    )
+    assert schedule.calendar_coverage_missing is True
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    assert "calendar-coverage-missing" in result.limitations
+
+
+def test_half_day_flag_mismatch_uses_calendar_value() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "PHYSICAL_STANDARD",
+        date(2026, 12, 24),
+        is_half_day=False,
+        is_expiration_session=True,
+    )
+    as_of = at("2026-12-24", "12:00")
+    held = position((leg(expiry_day="2026-12-24"),))
+    result = evaluate_position(
+        request(
+            as_of,
+            held=held,
+            schedule=schedule,
+            config=config,
+            quote=underlying(as_of, "500"),
+        )
+    )
+    assert schedule.is_half_day is True
+    assert schedule.half_day_flag_mismatch is True
+    assert "half-day-flag-mismatch" in result.limitations
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+
+
 def test_watchdog_staleness_death_and_unavailable() -> None:
     config = WatchdogConfig(
         heartbeat_stale_after_ns=30_000_000_000,

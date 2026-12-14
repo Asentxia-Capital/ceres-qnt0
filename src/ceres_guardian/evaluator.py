@@ -356,6 +356,23 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                 f"{warning}; regular profile clock is retained, and half-day "
                 "cutoff resolution is unconfirmed."
             )
+    if schedule.half_day_dne_unverified:
+        limitations.append("half-day-dne-unverified")
+        notes.append(
+            "The configured half-day DNE clock is UNVERIFIED; no DNE "
+            "guarantee is claimed."
+        )
+    if schedule.calendar_coverage_missing:
+        confirmation.append("calendar-coverage-missing")
+        limitations.append("calendar-coverage-missing")
+        notes.append("The AM calendar does not cover the requested settlement date.")
+    if schedule.half_day_flag_mismatch:
+        confirmation.append("half-day-flag-mismatch")
+        limitations.append("half-day-flag-mismatch")
+        notes.append(
+            "The caller half-day flag disagreed with the repository calendar; "
+            "the calendar's value was used."
+        )
     reference_mismatch = False
     underlying_bad = _underlying_unusable(underlying, as_of, staleness)
     structure_price, alignment_error = _aligned_price(
@@ -388,17 +405,28 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             limitations.append("underlying-price-stale")
             confirmation.append("underlying-price-stale")
             notes.append(
-                "Underlying quote is missing; structural and stop conclusions "
+                "underlying quote missing; structural and stop conclusions "
                 "are unconfirmed."
             )
         else:
             limitations.append("underlying-price-stale")
             confirmation.append("underlying-price-stale")
-            notes.append(
-                "Underlying quote age "
-                f"{underlying_age_seconds} seconds exceeds the configured "
-                "maximum; structural and stop conclusions are unconfirmed."
-            )
+            if underlying.quality == "missing":
+                notes.append(
+                    "underlying quote missing; structural and stop conclusions "
+                    "are unconfirmed."
+                )
+            elif underlying.quality == "crossed":
+                notes.append(
+                    "underlying quote crossed; structural and stop conclusions "
+                    "are unconfirmed."
+                )
+            else:
+                notes.append(
+                    "Underlying quote age "
+                    f"{underlying_age_seconds} seconds exceeds the configured "
+                    "maximum; structural and stop conclusions are unconfirmed."
+                )
         if unconfirmed_stale_price is not None:
             unconfirmed_structure = _structure(
                 thesis.direction,
@@ -535,8 +563,10 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
         limitations.append("broker-closeout-not-applicable")
 
     if request.settlement.profile == "CASH_INDEX_AM":
-        am_date_valid = schedule.am_settlement_date is not None and (
-            schedule.session_date < schedule.am_settlement_date
+        am_date_valid = (
+            not schedule.calendar_coverage_missing
+            and schedule.am_settlement_date is not None
+            and schedule.session_date < schedule.am_settlement_date
         )
         if not am_date_valid:
             confirmation.append("am-settlement-session-unconfirmed")

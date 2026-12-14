@@ -25,6 +25,7 @@ from ceres_contracts.contracts import (
     VersionedIdentifier,
 )
 from ceres_quant.models import OptionRight, OptionStyle
+from ceres_registry.errors import CalendarCoverageError
 from ceres_registry.registry import load_registry
 from ceres_registry.resolve import exchange_open
 from ceres_registry.timeutil import local_day_bounds
@@ -142,6 +143,7 @@ class ProfileScheduleRule(GuardianModel):
     half_day_expiration_day_trading_close: LocalClock | None = None
     half_day_prior_day_rth_close: LocalClock | None = None
     half_day_prior_day_curb_hard_cutoff: LocalClock | None = None
+    half_day_dne_status: Literal["unverified", "verified"] | None = None
 
     @model_validator(mode="after")
     def validate_profile_policy(self) -> ProfileScheduleRule:
@@ -421,6 +423,9 @@ class InjectedSessionSchedule(GuardianModel):
     prior_day_rth_close_ts: NanosecondTimestamp | None = None
     prior_day_curb_hard_cutoff_ts: NanosecondTimestamp | None = None
     half_day_clock_warnings: tuple[NonEmpty, ...] = ()
+    half_day_dne_unverified: bool = Field(default=False, strict=True)
+    calendar_coverage_missing: bool = Field(default=False, strict=True)
+    half_day_flag_mismatch: bool = Field(default=False, strict=True)
     evidence_refs: tuple[NonEmpty, ...] = ()
 
     @model_validator(mode="after")
@@ -428,14 +433,18 @@ class InjectedSessionSchedule(GuardianModel):
         if self.am_settlement_date is not None:
             settlement = date.fromisoformat(self.am_settlement_date)
             session = date.fromisoformat(self.session_date)
-            registry = load_registry()
-            resolved = registry.select_calendar(
-                "cboe-us-options",
-                local_day_bounds(settlement, ZoneInfo("America/New_York"))[0],
-            )
-            expected = settlement - timedelta(days=1)
-            while not exchange_open(resolved.document, expected):
-                expected -= timedelta(days=1)
+            try:
+                registry = load_registry()
+                resolved = registry.select_calendar(
+                    "cboe-us-options",
+                    local_day_bounds(settlement, ZoneInfo("America/New_York"))[0],
+                )
+                expected = settlement - timedelta(days=1)
+                while not exchange_open(resolved.document, expected):
+                    expected -= timedelta(days=1)
+            except CalendarCoverageError:
+                object.__setattr__(self, "calendar_coverage_missing", True)
+                return self
             if session != expected:
                 raise ValueError(
                     "AM cutoff session must equal the last Cboe trading day "
