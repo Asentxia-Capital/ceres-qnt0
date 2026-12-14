@@ -35,6 +35,7 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_registry",
         "ceres_replay",
         "ceres_sentinel",
+        "ceres_guardian",
     )
 )
 FORBIDDEN_CAPABILITY_TOKENS = (
@@ -77,6 +78,7 @@ FORBIDDEN_DIRECTORY_NAMES = ("adapter", "adapters", "broker", "simulator")
 SOURCE_TOKEN_ALLOWLIST = {
     "ceres_registry/models.py": ("    exercise_style: TextFact | None = None",),
     "ceres_quant/models.py": ("    exercise_style: OptionStyle",),
+    "ceres_guardian/models.py": ('PIN_RISK_FLAG = "PIN_OR_AFTER_HOURS_EXERCISE_RISK"',),
 }
 
 
