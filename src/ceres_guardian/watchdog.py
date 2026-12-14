@@ -82,6 +82,11 @@ def evaluate_watchdog(
             else _UNAVAILABLE,
         )
 
+    # A heartbeat that was never seen cannot be aged forward. Missing
+    # process and feed heartbeats both fail closed as dead. STALE is only
+    # a heartbeat that was observed and is older than the stale window.
+    # MONITORING_UNAVAILABLE stays reserved for a caller that turned
+    # monitoring off, or for a heartbeat later than the injected as-of.
     process_state = _age_state(
         as_of,
         observation.process_heartbeat_ts,
@@ -94,7 +99,7 @@ def evaluate_watchdog(
         observation.feed_heartbeat_ts,
         stale_after_ns=config.feed_stale_after_ns,
         dead_after_ns=config.heartbeat_dead_after_ns,
-        missing="stale",
+        missing="dead",
     )
     if process_state == "dead" or feed_state == "dead":
         state = "DEAD"

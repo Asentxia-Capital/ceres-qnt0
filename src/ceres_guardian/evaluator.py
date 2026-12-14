@@ -152,6 +152,27 @@ def _aligned_price(
     return quote.translated_price, None
 
 
+def _leg_underlying_verified(
+    quote: UnderlyingQuote | None,
+    leg: PositionLeg,
+    thesis_symbol: str,
+) -> bool:
+    """Whether a verified translation joins this leg to the thesis symbol.
+
+    A quote in the leg's own symbol is accepted when that translation
+    targets the thesis symbol. A quote translated onto the leg symbol is
+    accepted the same way. An unverified translation is not.
+    """
+    if quote is None or not quote.basis_translation_verified:
+        return False
+    if quote.translated_price is None or quote.translated_reference_symbol is None:
+        return False
+    translated = quote.translated_reference_symbol
+    own_symbol = quote.symbol == leg.underlying_symbol and translated == thesis_symbol
+    translated_onto_leg = translated == leg.underlying_symbol
+    return own_symbol or translated_onto_leg
+
+
 def _leg_strike_price(
     quote: UnderlyingQuote | None,
     leg: PositionLeg,
@@ -334,11 +355,10 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
     limitations.extend(confirmation)
     for leg in request.position.legs:
         if leg.underlying_symbol != thesis.invalidation_reference_symbol:
-            translated_for_leg = bool(
-                underlying is not None
-                and underlying.basis_translation_verified
-                and underlying.translated_reference_symbol == leg.underlying_symbol
-                and underlying.translated_price is not None
+            translated_for_leg = _leg_underlying_verified(
+                underlying,
+                leg,
+                thesis.invalidation_reference_symbol,
             )
             if not translated_for_leg:
                 confirmation.append("leg-underlying-symbol-mismatch")
@@ -366,7 +386,8 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
         confirmation.append("calendar-coverage-missing")
         limitations.append("calendar-coverage-missing")
         notes.append(
-            "The trading calendar does not cover the requested settlement date."
+            "The trading calendar does not cover the requested session or "
+            "settlement date."
         )
     if schedule.half_day_flag_mismatch:
         confirmation.append("half-day-flag-mismatch")
@@ -502,8 +523,22 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             "leg-count-unconfirmed",
         )
     )
+    entry = request.position.net_entry
+    # signed_quantity is a per-package ratio. package_quantity scales the
+    # package once. A leg multiplier that differs from the entry multiplier
+    # would mis-price a mini or adjusted contract, so that case fails closed.
+    multiplier_mismatch = any(
+        leg.multiplier != entry.multiplier for leg in request.position.legs
+    )
+    if multiplier_mismatch:
+        confirmation.append("leg-multiplier-mismatch")
+        limitations.append("leg-multiplier-mismatch")
     numerics_blocked = (
-        not analysis_permitted or option_bad or quantity_uncertain or reference_mismatch
+        not analysis_permitted
+        or option_bad
+        or quantity_uncertain
+        or reference_mismatch
+        or multiplier_mismatch
     )
     premium: Decimal | None = None
     pnl: Decimal | None = None
@@ -517,7 +552,6 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
             mark = quote.bid if leg.signed_quantity > 0 else quote.ask
             liquidation += Decimal(leg.signed_quantity) * mark
             net_mid += Decimal(leg.signed_quantity) * _mid(quote.bid, quote.ask)
-        entry = request.position.net_entry
         entry_cashflow = entry.premium if entry.kind == "credit" else -entry.premium
         pnl_per_share = entry_cashflow + liquidation
         cash = pnl_per_share * entry.multiplier * Decimal(entry.package_quantity)
@@ -870,10 +904,10 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
 
     watermarks: dict[str, int] = {}
     if underlying is not None and underlying.source_watermark is not None:
-        watermarks[underlying.symbol] = underlying.source_watermark
+        watermarks[f"underlying:{underlying.symbol}"] = underlying.source_watermark
     for quote in request.option_quotes:
         if quote.source_watermark is not None:
-            watermarks[quote.leg_id] = quote.source_watermark
+            watermarks[f"leg:{quote.leg_id}"] = quote.source_watermark
 
     return GuardianEvaluation(
         evaluation_id=request.evaluation_id,

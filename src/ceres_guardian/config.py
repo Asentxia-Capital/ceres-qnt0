@@ -190,23 +190,61 @@ def _previous_trading_day(settlement_date: date) -> date:
     return candidate
 
 
-def _calendar_half_day_status(session_date: date) -> bool:
-    registry = load_registry()
-    session_start_ns = local_day_bounds(session_date, exchange_zone())[0]
-    resolved = registry.select_calendar(
-        "cboe-us-options",
-        session_start_ns,
-    )
-    return is_early_close(resolved.document, session_date)
+_CBOE_SERIES = "cboe-us-options"
+_CALENDAR_SESSION_PROFILES = frozenset(
+    {
+        "PHYSICAL_STANDARD",
+        "PHYSICAL_LATE_CLOSE",
+        "CASH_INDEX_PM",
+    }
+)
 
 
-def _calendar_coverage_start() -> date:
-    registry = load_registry()
-    resolved = registry.select_calendar(
-        "cboe-us-options",
-        local_day_bounds(date(2026, 1, 1), exchange_zone())[0],
-    )
-    return date.fromisoformat(resolved.document.coverage_start)
+def _select_cboe_calendar(registry: object, session_date: date) -> object:
+    """Select the Cboe revision effective at the session date."""
+    start_ns = local_day_bounds(session_date, exchange_zone())[0]
+    return registry.select_calendar(_CBOE_SERIES, start_ns)  # type: ignore[attr-defined]
+
+
+def _coverage_bounds(document: object) -> tuple[date, date]:
+    start = date.fromisoformat(document.coverage_start)  # type: ignore[attr-defined]
+    end = date.fromisoformat(document.coverage_end)  # type: ignore[attr-defined]
+    return start, end
+
+
+def _loaded_cboe_coverage_starts(registry: object) -> tuple[date, ...]:
+    """Coverage starts of loaded Cboe revisions, used only after a miss.
+
+    ``select_calendar`` raises ``DefinitionNotEffective`` both before the
+    transcribed window and when a patched registry refuses every date. The
+    loaded documents distinguish those cases without a fixed anchor date.
+    A registry that does not expose revisions fails closed.
+    """
+    grouped = getattr(registry, "_calendars", None)
+    if not isinstance(grouped, dict):
+        return ()
+    revisions = grouped.get(_CBOE_SERIES)
+    if not isinstance(revisions, tuple):
+        return ()
+    starts: list[date] = []
+    for revision in revisions:
+        raw_start = getattr(getattr(revision, "document", None), "coverage_start", None)
+        if isinstance(raw_start, str):
+            starts.append(date.fromisoformat(raw_start))
+    return tuple(starts)
+
+
+def _needs_session_calendar(
+    profile: SettlementProfile,
+    *,
+    is_half_day: bool,
+    before_coverage: bool,
+) -> bool:
+    if profile == "CASH_INDEX_AM":
+        return True
+    if profile not in _CALENDAR_SESSION_PROFILES:
+        return False
+    return is_half_day or not before_coverage
 
 
 def resolve_session_schedule(
@@ -224,31 +262,58 @@ def resolve_session_schedule(
 
     Half-day and holiday clocks are not invented here. Pass ``clock_overrides``
     or build ``InjectedSessionSchedule`` directly from the registry.
+
+    The packaged Cboe calendar covers 2026 through 2027 only. A session
+    before that coverage, including a 2025 replay of a real early close
+    such as 2025-12-24, keeps the regular profile clocks. The calendar
+    cannot confirm that early close, and the session still resolves.
     """
     zone = exchange_zone()
     rule = config.rule_for(profile)
     half_day_warnings: list[str] = []
     calendar_coverage_missing = False
     half_day_flag_mismatch = False
-    calendar_coverage_start = _calendar_coverage_start()
-    needs_calendar = profile == "CASH_INDEX_AM" or (
-        profile
-        in {
-            "PHYSICAL_STANDARD",
-            "PHYSICAL_LATE_CLOSE",
-            "CASH_INDEX_PM",
-        }
-        and (is_half_day or session_date >= calendar_coverage_start)
-    )
-    if needs_calendar:
-        try:
-            calendar_half_day = _calendar_half_day_status(session_date)
-        except (CalendarCoverageError, DefinitionNotEffective):
+    registry = load_registry()
+    try:
+        resolved = _select_cboe_calendar(registry, session_date)
+        coverage_start, coverage_end = _coverage_bounds(resolved.document)  # type: ignore[attr-defined]
+        # Dates on or after coverage_start require the calendar, including
+        # dates past coverage_end. Those fail closed below.
+        before_coverage = session_date < coverage_start
+        needs_calendar = _needs_session_calendar(
+            profile,
+            is_half_day=is_half_day,
+            before_coverage=before_coverage,
+        )
+        outside_coverage = session_date < coverage_start or session_date >= coverage_end
+        if needs_calendar and outside_coverage:
+            raise CalendarCoverageError(
+                "session date is outside the selected calendar coverage"
+            )
+        if needs_calendar:
+            calendar_half_day = is_early_close(
+                resolved.document,  # type: ignore[attr-defined]
+                session_date,
+            )
+            if calendar_half_day != is_half_day:
+                half_day_flag_mismatch = True
+                is_half_day = calendar_half_day
+    except DefinitionNotEffective:
+        # No revision is effective at this session. A date before every
+        # loaded coverage start is a pre-coverage replay and keeps regular
+        # clocks unless the caller required a calendar (AM, or a half-day
+        # flag). Any other miss, including a registry that raises for a
+        # date inside coverage, fails closed.
+        starts = _loaded_cboe_coverage_starts(registry)
+        before_coverage = bool(starts) and session_date < min(starts)
+        if _needs_session_calendar(
+            profile,
+            is_half_day=is_half_day,
+            before_coverage=before_coverage,
+        ):
             calendar_coverage_missing = True
-            calendar_half_day = is_half_day
-        if calendar_half_day != is_half_day:
-            half_day_flag_mismatch = True
-            is_half_day = calendar_half_day
+    except CalendarCoverageError:
+        calendar_coverage_missing = True
     if profile == "CASH_INDEX_AM":
         if settlement_date is None:
             raise ValueError("AM settlement requires an explicit settlement date")
@@ -283,7 +348,12 @@ def resolve_session_schedule(
     def at(clock: LocalClock | None) -> int | None:
         if clock is None:
             return None
-        return local_to_utc_ns(session_date, clock.as_hhmm(), zone)
+        try:
+            return local_to_utc_ns(session_date, clock.as_hhmm(), zone)
+        except RegistryError as error:
+            raise ValueError(
+                "schedule clock is not a valid local time in the session zone"
+            ) from error
 
     rth_close = at(clocks["rth_close"])
     afternoon = None

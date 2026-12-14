@@ -8,8 +8,8 @@ timestamps or as a schedule config loaded from data.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, timedelta
-from types import MappingProxyType
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -232,7 +232,12 @@ class WatchdogConfig(GuardianModel):
 
 
 class PositionLeg(GuardianModel):
-    """One manually confirmed or reconciled contract leg."""
+    """One manually confirmed or reconciled contract leg.
+
+    ``signed_quantity`` is a per-package ratio. ``NetEntry.package_quantity``
+    scales the package. ``multiplier`` must equal ``NetEntry.multiplier``;
+    a different contract multiplier fails closed instead of being ignored.
+    """
 
     leg_id: VersionedIdentifier
     instrument_id: VersionedIdentifier
@@ -472,6 +477,27 @@ class ReadOnlySuggestion(GuardianModel):
     detail: NonEmpty
 
 
+class SourceWatermarkPairs(tuple[tuple[str, int], ...]):
+    """Immutable watermark pairs. Deepcopy and pickle safe."""
+
+    def __new__(
+        cls,
+        value: Mapping[str, int] | tuple[tuple[str, int], ...],
+    ) -> SourceWatermarkPairs:
+        if isinstance(value, Mapping):
+            pairs = tuple(value.items())
+        else:
+            pairs = tuple(value)
+        return super().__new__(cls, pairs)
+
+    def get(self, key: str) -> int | None:
+        """Return one watermark without exposing a writable mapping."""
+        for name, amount in self:
+            if name == key:
+                return amount
+        return None
+
+
 class GuardianEvaluation(GuardianModel):
     """Causal evaluation at an injected as-of time."""
 
@@ -530,13 +556,20 @@ class GuardianEvaluation(GuardianModel):
         object.__setattr__(
             self,
             "source_watermarks",
-            MappingProxyType(dict(self.source_watermarks)),
+            SourceWatermarkPairs(dict(self.source_watermarks)),
         )
         return self
 
+    def source_watermark(self, key: str) -> int | None:
+        """Read one source watermark. The stored pairs are not writable."""
+        watermarks = self.source_watermarks
+        if isinstance(watermarks, SourceWatermarkPairs):
+            return watermarks.get(key)
+        return dict(watermarks).get(key)
+
     @field_serializer("source_watermarks")
-    def serialize_source_watermarks(self, value: MappingProxyType) -> dict[str, int]:
-        return dict(value)
+    def serialize_source_watermarks(self, value: object) -> dict[str, int]:
+        return dict(value)  # type: ignore[arg-type]
 
 
 class GuardianEvaluationRequest(GuardianModel):
