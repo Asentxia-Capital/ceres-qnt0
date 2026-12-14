@@ -1300,6 +1300,35 @@ def test_am_half_day_preserves_cutoff_and_pm_close() -> None:
 
 
 @P2_GUARDIAN_05
+def test_pm_half_day_flag_mismatch_uses_calendar_close() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "CASH_INDEX_PM",
+        date(2026, 12, 24),
+        is_half_day=False,
+        is_expiration_session=True,
+    )
+    assert schedule.is_half_day is True
+    assert schedule.half_day_flag_mismatch is True
+    assert schedule.expiration_day_trading_close_ts is not None
+
+
+@P2_GUARDIAN_05
+def test_pm_regular_day_is_not_half_day() -> None:
+    config = default_schedule_config()
+    schedule = resolve_session_schedule(
+        config,
+        "CASH_INDEX_PM",
+        date(2026, 12, 15),
+        is_half_day=True,
+        is_expiration_session=True,
+    )
+    assert schedule.is_half_day is False
+    assert schedule.half_day_flag_mismatch is True
+
+
+@P2_GUARDIAN_05
 def test_am_session_must_be_last_trading_day_before_settlement() -> None:
     config = default_schedule_config()
     with pytest.raises(ValueError, match="last Cboe trading day"):
@@ -1345,6 +1374,21 @@ def test_pre_coverage_physical_and_pm_profiles_still_resolve(profile: str) -> No
     assert schedule.session_date == "2025-12-30"
 
 
+@P2_GUARDIAN_05
+def test_2025_physical_replay_date_still_resolves() -> None:
+    config = default_schedule_config()
+    for profile in ("PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"):
+        schedule = resolve_session_schedule(
+            config,
+            profile,  # type: ignore[arg-type]
+            date(2025, 12, 24),
+            is_expiration_session=True,
+        )
+        assert schedule.calendar_coverage_missing is False
+        assert schedule.session_date == "2025-12-24"
+
+
+@P2_GUARDIAN_06
 def test_pre_coverage_am_profile_is_confirmation() -> None:
     config = default_schedule_config()
     schedule = resolve_session_schedule(
@@ -1356,6 +1400,7 @@ def test_pre_coverage_am_profile_is_confirmation() -> None:
     assert schedule.calendar_coverage_missing is True
 
 
+@P2_GUARDIAN_06
 def test_am_calendar_coverage_missing_is_confirmation() -> None:
     config = default_schedule_config()
     schedule = resolve_session_schedule(

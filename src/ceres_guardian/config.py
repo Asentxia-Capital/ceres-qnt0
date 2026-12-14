@@ -200,6 +200,15 @@ def _calendar_half_day_status(session_date: date) -> bool:
     return is_early_close(resolved.document, session_date)
 
 
+def _calendar_coverage_start() -> date:
+    registry = load_registry()
+    resolved = registry.select_calendar(
+        "cboe-us-options",
+        local_day_bounds(date(2026, 1, 1), exchange_zone())[0],
+    )
+    return date.fromisoformat(resolved.document.coverage_start)
+
+
 def resolve_session_schedule(
     config: GuardianScheduleConfig,
     profile: SettlementProfile,
@@ -221,9 +230,15 @@ def resolve_session_schedule(
     half_day_warnings: list[str] = []
     calendar_coverage_missing = False
     half_day_flag_mismatch = False
+    calendar_coverage_start = _calendar_coverage_start()
     needs_calendar = profile == "CASH_INDEX_AM" or (
-        profile in {"PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"}
-        and (is_half_day or session_date >= date(2026, 1, 1))
+        profile
+        in {
+            "PHYSICAL_STANDARD",
+            "PHYSICAL_LATE_CLOSE",
+            "CASH_INDEX_PM",
+        }
+        and (is_half_day or session_date >= calendar_coverage_start)
     )
     if needs_calendar:
         try:
