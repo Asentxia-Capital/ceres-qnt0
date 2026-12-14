@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from ceres_contracts.contracts import Bar, MarketEvent
 from ceres_contracts.storage_contracts import StorageRecord
 from ceres_features import (
+    FeatureCheckpoint,
     FeatureEngineConfig,
     FeatureIntegrityError,
     FeatureSpec,
@@ -57,7 +58,6 @@ from ceres_features import (
 from ceres_features.watermark import disposition_merge_key
 from ceres_replay import (
     ReplayCheckpointAuthenticator,
-    ReplayEngine,
     ReplayEventDisposition,
     canonical_model_bytes,
 )
@@ -1158,9 +1158,31 @@ def test_missing_mismatched_and_conflicting_bodies() -> None:
 
 
 @P2_FEATURES_02
-def test_merge_key_matches_replay_private_key() -> None:
-    for record in (*correction_records(), storage_record(9)):
-        assert disposition_merge_key(record) == ReplayEngine._record_sort_key(record)
+def test_merge_key_matches_public_replay_order() -> None:
+    records = (
+        storage_record(1, sequence=5, available_time_utc=BASE + 400),
+        storage_record(2, sequence=1, available_time_utc=BASE + 100),
+        storage_record(3, sequence=3, available_time_utc=BASE + 250),
+    )
+    result = run_records(records, as_of_utc=END)
+    replay_ids = [row.storage_record.record_id for row in result.state.dispositions]
+    by_public_key = [
+        record.record_id for record in sorted(records, key=disposition_merge_key)
+    ]
+    assert replay_ids == by_public_key
+    accepted_ids = [
+        row.storage_record.record_id
+        for row in result.state.dispositions
+        if "accepted" in row.classifications
+    ]
+    batch = admit(
+        (result.state.dispositions,),
+        bodies_for(records),
+        as_of_utc=END,
+        config=config(),
+    )
+    admitted = [obs.record_id for obs in batch.logs[0].observations]
+    assert admitted == accepted_ids
 
 
 @P2_FEATURES_02
@@ -1484,6 +1506,44 @@ def test_trade_with_body_counts_as_missing() -> None:
 
 
 @P2_FEATURES_02
+def test_trade_with_body_resumes_like_cold_admit() -> None:
+    records = tuple(
+        stream_record(i, record_type="trade", event_type="trade", symbol="SPX")
+        for i in range(1, 4)
+    )
+    runs = (run_stream(records, record_type="trade").state.dispositions,)
+    bodies = {
+        body_key(record): QuoteObservation(
+            schema_version="1.0.0",
+            record_id=record.record_id,
+            revision=record.revision,
+            canonical_symbol=record.canonical_symbol or "SPX",
+            bid="1",
+            ask="2",
+            bid_size="1",
+            ask_size="1",
+        )
+        for record in records
+    }
+    cfg = config()
+    cold = admit(runs, bodies, as_of_utc=END, config=cfg)
+    assert cold.logs[0].observations == ()
+    assert len(cold.logs[0].missing_body_keys) == len(records)
+    whole = batch_bytes(cold)
+    revs = ("calendar:cboe-us-options:r1",)
+    for split in splits_for(records):
+        first = admit(runs, bodies, as_of_utc=split, config=cfg)
+        assert batch_bytes(
+            admit_next(first, runs, bodies, as_of_utc=END, config=cfg)
+        ) == (whole)
+        opened = open_checkpoint(seal_checkpoint(first, cfg, revs, KEY), cfg, revs, KEY)
+        assert (
+            batch_bytes(admit_next(opened, runs, bodies, as_of_utc=END, config=cfg))
+            == whole
+        )
+
+
+@P2_FEATURES_02
 def test_superseded_stays_bounded_for_many_corrections() -> None:
     original = storage_record(1, sequence=1, record_id="event:corrected")
     revisions = tuple(
@@ -1514,6 +1574,54 @@ def test_superseded_stays_bounded_for_many_corrections() -> None:
 
 
 @P2_FEATURES_02
+def test_capped_superseded_key_with_different_body_fails_closed() -> None:
+    original = storage_record(1, sequence=1, record_id="event:corrected")
+    revisions = tuple(
+        storage_record(
+            index,
+            sequence=index,
+            revision=index - 1,
+            record_id="event:corrected",
+            event_time_utc=original.event_time_utc,
+            available_time_utc=original.available_time_utc + index,
+        )
+        for index in range(2, 4)
+    )
+    records = (original, *revisions)
+    result = run_records(records, as_of_utc=END)
+    runs = (result.state.dispositions,)
+    bodies = bodies_for(records)
+    small = config(limit=1)
+    covered = revisions[-1].available_time_utc
+    batch = admit(runs, bodies, as_of_utc=covered, config=small)
+    assert body_key(original) not in batch.logs[0].superseded
+    assert batch.logs[0].observations[0].revision == revisions[-1].revision
+    original_row = next(
+        row
+        for row in result.state.dispositions
+        if row.storage_record.revision == 0
+        and row.storage_record.record_id == original.record_id
+    )
+    late = original_row.model_copy(
+        update={
+            "storage_record": original_row.storage_record.model_copy(
+                update={"available_time_utc": covered + 10}
+            )
+        }
+    )
+    conflict = dict(bodies)
+    conflict[body_key(original)] = body_for(original, bid="1.00")
+    with pytest.raises(FeatureIntegrityError):
+        admit_next(
+            batch,
+            ((late,),),
+            conflict,
+            as_of_utc=covered + 20,
+            config=small,
+        )
+
+
+@P2_FEATURES_02
 def test_checkpoint_rejects_wrong_key_config_and_flipped_byte() -> None:
     records = (storage_record(1),)
     runs = (run_records(records).state.dispositions,)
@@ -1530,12 +1638,18 @@ def test_checkpoint_rejects_wrong_key_config_and_flipped_byte() -> None:
         open_checkpoint(sealed, other, revs, KEY)
     with pytest.raises(FeatureIntegrityError):
         open_checkpoint(sealed, cfg, ("calendar:other:r1",), KEY)
-    last = sealed.authentication[-1]
-    flipped_char = "A" if last != "A" else "B"
-    flipped = sealed.model_copy(
-        update={"authentication": sealed.authentication[:-1] + flipped_char}
+    tampered_batch = sealed.batch.model_copy(
+        update={"as_of_utc": sealed.batch.as_of_utc + 1}
     )
-    with pytest.raises(FeatureIntegrityError):
+    flipped = FeatureCheckpoint.model_construct(
+        schema_version=sealed.schema_version,
+        batch=tampered_batch,
+        config_sha256=sealed.config_sha256,
+        registry_revisions=sealed.registry_revisions,
+        checkpoint_sha256=sealed.checkpoint_sha256,
+        authentication=sealed.authentication,
+    )
+    with pytest.raises(FeatureIntegrityError, match="sha256"):
         open_checkpoint(flipped, cfg, revs, KEY)
 
 

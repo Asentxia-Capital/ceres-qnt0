@@ -321,7 +321,9 @@ def admit_next(
                                     "body mismatch for skipped record in live slot"
                                 )
                     for mbk, _ in existing_log.missing_body_keys:
-                        if mbk == key and body is not None:
+                        # A trade has no body type, so a mapping entry is not a
+                        # late body. Resuming must ignore it the same way admit does.
+                        if mbk == key and body is not None and r.record_type != "trade":
                             raise FeatureIntegrityError(
                                 "body provided for skipped record in missing_body_keys"
                             )
@@ -444,6 +446,23 @@ def admit_next(
             if known_h is not None and known_h != b_hash:
                 raise FeatureIntegrityError(
                     "superseded key with differing body sha256 detected"
+                )
+            continue
+
+        # The retention cap drops older superseded keys. A later record for one
+        # of those keys is not a new observation: the live slot already holds a
+        # higher revision. A different body, or a body we can no longer hash,
+        # fails closed instead of being admitted. A key removed because its
+        # slot left the window is not stored. Replay skips that record at the
+        # prior cutoff, and the body for a stored key does not change.
+        if any(
+            obs.record_id == r.record_id and obs.revision > r.revision
+            for obs in log.observations
+        ):
+            known_h = seen_body_hashes.get(key)
+            if known_h != b_hash:
+                raise FeatureIntegrityError(
+                    "capped superseded key reappeared with a different body"
                 )
             continue
 
