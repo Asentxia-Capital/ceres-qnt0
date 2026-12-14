@@ -23,6 +23,14 @@ _DEAD = (
     "Guardian heartbeat is dead. Automated monitoring is not reliable. "
     f"{CHECK_BROKER_DIRECTLY}"
 )
+_FEED_NEVER_SEEN = (
+    "The feed heartbeat was never seen. Automated monitoring is not "
+    f"reliable. {CHECK_BROKER_DIRECTLY}"
+)
+_FEED_DEAD = (
+    "The feed heartbeat is dead. Automated monitoring is not reliable. "
+    f"{CHECK_BROKER_DIRECTLY}"
+)
 _STALE = (
     "Guardian heartbeat or feed is stale. Treat monitoring as degraded. "
     f"{CHECK_BROKER_DIRECTLY}"
@@ -82,6 +90,11 @@ def evaluate_watchdog(
             else _UNAVAILABLE,
         )
 
+    # A heartbeat that was never seen cannot be aged forward. Missing
+    # process and feed heartbeats both fail closed as dead. STALE is only
+    # a heartbeat that was observed and is older than the stale window.
+    # MONITORING_UNAVAILABLE stays reserved for a caller that turned
+    # monitoring off, or for a heartbeat later than the injected as-of.
     process_state = _age_state(
         as_of,
         observation.process_heartbeat_ts,
@@ -94,11 +107,16 @@ def evaluate_watchdog(
         observation.feed_heartbeat_ts,
         stale_after_ns=config.feed_stale_after_ns,
         dead_after_ns=config.heartbeat_dead_after_ns,
-        missing="stale",
+        missing="dead",
     )
     if process_state == "dead" or feed_state == "dead":
         state = "DEAD"
-        detail = _DEAD
+        if process_state == "dead":
+            detail = _DEAD
+        elif observation.feed_heartbeat_ts is None:
+            detail = _FEED_NEVER_SEEN
+        else:
+            detail = _FEED_DEAD
         available = False
         check_broker = True
     elif process_state == "stale" or feed_state == "stale":
