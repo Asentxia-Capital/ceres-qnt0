@@ -32,6 +32,7 @@ packages = [
   "src/ceres_replay",
   "src/ceres_sentinel",
   "src/ceres_guardian",
+  "src/ceres_features",
 ]
 
 [tool.pytest.ini_options]
@@ -89,6 +90,18 @@ markers = [
   "P2-GUARDIAN-04: owner-declared stop is separate from broker stop status",
   "P2-GUARDIAN-05: settlement profiles, pin, dividend, and config override",
   "P2-GUARDIAN-06: watchdog liveness and read-only side-effect guarantees",
+  "P2-FEATURES-01: stream keys, observation bodies, and contract validation",
+  "P2-FEATURES-02: canonical hashing, payload serialization, and state identity",
+  "P2-FEATURES-03: stream capability, configuration, and validity budgeting",
+  "P2-FEATURES-04: feature catalog specification and naming validation",
+  "P2-FEATURES-05: disposition merge ordering and event-type mapping",
+  "P2-FEATURES-06: observation admission and missing body tracking",
+  "P2-FEATURES-07: in-slot correction and superseded revision tracking",
+  "P2-FEATURES-08: dropped correction handling and reseed counters",
+  "P2-FEATURES-09: retention window enforcement and log trimming",
+  "P2-FEATURES-10: stream and feature watermark propagation",
+  "P2-FEATURES-11: incremental admission and multi-batch parity",
+  "P2-FEATURES-12: feature checkpoint sealing and authentication",
 ]
 
 [tool.ruff]

@@ -36,6 +36,7 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_replay",
         "ceres_sentinel",
         "ceres_guardian",
+        "ceres_features",
     )
 )
 FORBIDDEN_CAPABILITY_TOKENS = (
