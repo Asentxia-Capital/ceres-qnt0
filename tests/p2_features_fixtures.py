@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import json
 from collections.abc import Sequence
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from ceres_contracts.contracts import (
     Bar,
@@ -13,6 +17,11 @@ from ceres_contracts.contracts import (
     MarketEvent,
     MarketSnapshot,
     PriceValue,
+)
+from ceres_contracts.provider_governance import (
+    EntitlementRegistry,
+    ProviderEntitlement,
+    ProviderTimestampContract,
 )
 from ceres_contracts.storage_contracts import StorageRecord
 from ceres_features.config import FeatureEngineConfig, StreamCapability
@@ -25,13 +34,28 @@ from ceres_features.models import (
     StreamKey,
     StreamRecordType,
 )
-from ceres_replay.engine import ReplayCheckpointAuthenticator
-from ceres_replay.models import ReplayEventDisposition
+from ceres_registry import load_registry
+from ceres_registry.timeutil import local_to_utc_ns
+from ceres_replay.engine import (
+    ReplayCheckpointAuthenticator,
+    ReplayEngine,
+    ReplayEvaluationContext,
+)
+from ceres_replay.models import ReplayEventDisposition, SyntheticReplayAuthorization
+from ceres_sentinel.integrations import session_signal
 from ceres_sentinel.models import (
+    DependencyRequirement,
+    FeedDependencySignal,
+    FeedObservation,
+    RecoveryEvidence,
+    SentinelConfiguration,
     SentinelEvaluation,
+    SentinelEvaluationRequest,
     SentinelGate,
     SentinelStatus,
+    SentinelThresholds,
 )
+from ceres_sentinel.service import compute_recovery_fingerprint
 
 BASE_NS: int = 1_700_000_000_000_000_000
 TEST_AUTHENTICATOR_SECRET = hashlib.sha256(
@@ -418,14 +442,460 @@ def make_config(
     )
 
 
-class SyntheticRun:
-    """Synthetic container for replay dispositions."""
-
-    def __init__(self, dispositions: Sequence[ReplayEventDisposition]) -> None:
-        self.dispositions = tuple(dispositions)
-
-
 def make_replay_result(
     dispositions: Sequence[ReplayEventDisposition],
-) -> SyntheticRun:
-    return SyntheticRun(dispositions)
+) -> tuple[ReplayEventDisposition, ...]:
+    """Return one run as a sequence of dispositions."""
+    return tuple(dispositions)
+
+
+CODE_VERSION = "1" * 40
+TEST_CHECKPOINT_AUTHENTICATOR = ReplayCheckpointAuthenticator(
+    hashlib.sha256(b"ceres-synthetic-checkpoint-test-vector").digest()
+)
+BASE = local_to_utc_ns(
+    dt.date(2026, 6, 16),
+    "10:00",
+    ZoneInfo("America/New_York"),
+)
+
+
+def checkpoint_test_engine() -> ReplayEngine:
+    return ReplayEngine(
+        code_version=CODE_VERSION,
+        registry=load_registry(),
+        checkpoint_authenticator=TEST_CHECKPOINT_AUTHENTICATOR,
+    )
+
+
+def entitlement_registry(**updates: object) -> EntitlementRegistry:
+    payload: dict[str, object] = {
+        "schema_version": "1.0.0",
+        "entitlement_policy": "entitlement:synthetic-options",
+        "source": "synthetic-provider",
+        "tier": "synthetic-fixture-only",
+        "data_classification": "normalized",
+        "delivery_mode": "offline",
+        "delay_seconds": 0,
+        "storage_right": "allowed",
+        "display_right": "allowed",
+        "retention_right": "allowed",
+        "redistribution_right": "denied",
+        "provider_payload_right": "denied",
+        "retention_days": 30,
+        "rate_limits": ("fixture-only",),
+        "live_history_schema_consistent": "yes",
+        "verification_status": "owner-confirmed",
+        "evidence_refs": ("owner-synthetic:replay",),
+        "reviewed_at_utc": 0,
+        "expires_at_utc": 9_223_372_036_854_775_807,
+    }
+    payload.update(updates)
+    entitlement = ProviderEntitlement.model_validate(payload)
+    return EntitlementRegistry(schema_version="1.0.0", records=(entitlement,))
+
+
+def timestamp_contract() -> ProviderTimestampContract:
+    payload = json.loads(
+        (
+            Path(__file__).parent / "fixtures" / "provider_timestamp_contract.json"
+        ).read_text(encoding="utf-8")
+    )
+    payload["record_type"] = "option-quote"
+    return ProviderTimestampContract.model_validate(payload)
+
+
+def synthetic_authorization() -> SyntheticReplayAuthorization:
+    return SyntheticReplayAuthorization(
+        schema_version="1.0.0",
+        authorization_id="authorization:synthetic-replay",
+        synthetic_only=True,
+        source="synthetic-provider",
+        record_type="option-quote",
+        entitlement_policy="entitlement:synthetic-options",
+        verification_status="owner-confirmed",
+        evidence_refs=("owner-synthetic:replay",),
+    )
+
+
+def storage_record(
+    index: int,
+    *,
+    sequence: int | None = None,
+    revision: int = 0,
+    event_time_utc: int | None = None,
+    available_time_utc: int | None = None,
+    record_id: str | None = None,
+    quality: str = "green",
+) -> StorageRecord:
+    sequence_number = index if sequence is None else sequence
+    event_time = BASE + index * 10 if event_time_utc is None else event_time_utc
+    available_time = (
+        event_time + 3 if available_time_utc is None else available_time_utc
+    )
+    event_id = record_id or f"event:{index}-{revision}"
+    event = MarketEvent(
+        schema_version="1.0.0",
+        event_id=event_id,
+        correlation_id=f"correlation-{index}-{revision}",
+        event_type="quote",
+        source="synthetic-provider",
+        source_symbol="SPXW-SYNTHETIC",
+        canonical_symbol="SPXW",
+        event_time_utc=event_time,
+        provider_time_utc=event_time + 1,
+        received_time_utc=event_time + 2,
+        available_time_utc=available_time,
+        sequence_number=sequence_number,
+        quality_state=quality,
+        entitlement_policy="entitlement:synthetic-options",
+        raw_payload_ref=None,
+    )
+    return StorageRecord(
+        schema_version="1.0.0",
+        storage_layer="silver",
+        data_classification="normalized",
+        source=event.source,
+        record_type="option-quote",
+        record_id=event.event_id,
+        correlation_id=event.correlation_id,
+        source_symbol=event.source_symbol,
+        canonical_symbol=event.canonical_symbol,
+        sequence_number=event.sequence_number,
+        revision=revision,
+        event_time_utc=event.event_time_utc,
+        provider_time_utc=event.provider_time_utc,
+        received_time_utc=event.received_time_utc,
+        available_time_utc=event.available_time_utc,
+        entitlement_policy=event.entitlement_policy,
+        payload_json=event.model_dump_json(),
+    )
+
+
+def thresholds() -> SentinelThresholds:
+    return SentinelThresholds(
+        schema_version="1.0.0",
+        heartbeat_timeout_ns=1_000,
+        quote_staleness_ns=1_000,
+        clock_drift_limit_ns=100,
+        feed_delay_limit_ns=100,
+        event_time_gap_limit_ns=100,
+        sequence_gap_limit=10,
+        cross_source_disagreement_limit="0.10",
+        queue_depth_limit=100,
+        minimum_disk_free_bytes=0,
+    )
+
+
+def recovery_evidence(
+    dependency_id: str,
+    evaluation_time_utc: int,
+    observed_watermark: int,
+    fingerprint: str,
+) -> RecoveryEvidence:
+    return RecoveryEvidence(
+        schema_version="1.0.0",
+        dependency_id=dependency_id,
+        reconnect_time_utc=evaluation_time_utc - 1,
+        reconnect_evidence_refs=("fixture:reconnect",),
+        baseline_kind="verified-backfill",
+        baseline_verified=True,
+        baseline_evidence_refs=("fixture:backfill",),
+        reconciliation_complete=True,
+        reconciliation_evidence_refs=("fixture:reconciliation",),
+        reconciliation_fingerprint=compute_recovery_fingerprint(
+            dependency_id,
+            "reconciliation",
+            observed_watermark,
+            fingerprint,
+        ),
+        observed_watermark=observed_watermark,
+        expected_watermark=observed_watermark,
+        watermark_evidence_refs=("fixture:watermark",),
+        watermark_fingerprint=compute_recovery_fingerprint(
+            dependency_id,
+            "watermark",
+            observed_watermark,
+            fingerprint,
+        ),
+    )
+
+
+def sentinel_factory(
+    context: ReplayEvaluationContext,
+) -> SentinelEvaluationRequest:
+    event = context.event
+    if event.quality_state == "unknown":
+        return unknown_factory(context)
+    available = event.available_time_utc
+    observation = FeedObservation(
+        schema_version="1.0.0",
+        event_id=event.event_id,
+        correlation_id=event.correlation_id,
+        source_symbol=event.source_symbol,
+        mapped_canonical_symbol=event.canonical_symbol,
+        event_time_utc=event.event_time_utc,
+        provider_time_utc=event.provider_time_utc,
+        received_time_utc=event.received_time_utc,
+        available_time_utc=event.available_time_utc,
+        sequence_number=event.sequence_number,
+        source_watermark=event.sequence_number,
+        revision=context.storage_record.revision,
+        correction="correction" in context.classifications,
+        supersedes_event_id=None,
+        bid="11.00" if event.quality_state == "red" else "10.00",
+        ask="10.00" if event.quality_state == "red" else "10.10",
+        bid_size="2",
+        ask_size="3",
+        evidence_refs=("fixture:quote",),
+    )
+    observations = [observation]
+    if {"sequence-gap", "time-gap"} & set(context.classifications):
+        previous_sequence = event.sequence_number - (
+            2 if "sequence-gap" in context.classifications else 1
+        )
+        previous_event_delta = (
+            thresholds().event_time_gap_limit_ns + 1
+            if "time-gap" in context.classifications
+            else 4
+        )
+        previous = observation.model_copy(
+            update={
+                "event_id": f"event:prior-{event.sequence_number}",
+                "event_time_utc": event.event_time_utc - previous_event_delta,
+                "provider_time_utc": event.provider_time_utc - previous_event_delta,
+                "received_time_utc": event.received_time_utc - previous_event_delta,
+                "available_time_utc": (event.available_time_utc - previous_event_delta),
+                "sequence_number": previous_sequence,
+                "source_watermark": previous_sequence,
+            }
+        )
+        observations.insert(0, previous.model_validate(previous.model_dump()))
+    feed = FeedDependencySignal(
+        schema_version="1.0.0",
+        dependency_id="dependency:feed",
+        source=event.source,
+        canonical_symbol=event.canonical_symbol,
+        source_time_utc=available - 1,
+        evaluation_time_utc=available,
+        connection_state="connected",
+        last_heartbeat_time_utc=available - 1,
+        source_watermark=event.sequence_number,
+        observations=tuple(observations),
+        reference_quotes=(),
+        symbol_map_failure=None,
+        evidence_refs=("fixture:feed",),
+    )
+    feed_requirement = DependencyRequirement(
+        schema_version="1.0.0",
+        dependency_id="dependency:feed",
+        kind="provider-feed",
+        source=event.source,
+        canonical_symbol=event.canonical_symbol,
+        expected_source_symbols=(event.source_symbol,),
+        expected_watermark_source="provider",
+        expected_watermark=event.sequence_number,
+        evidence_refs=("fixture:feed-requirement",),
+    )
+    required = [feed_requirement]
+    previous_ids = {
+        health.dependency_id for health in context.previous_dependency_health
+    }
+    recovery = []
+    if feed.dependency_id not in previous_ids:
+        recovery.append(
+            recovery_evidence(
+                feed.dependency_id,
+                available,
+                event.sequence_number,
+                hashlib.sha256(feed.model_dump_json().encode("utf-8")).hexdigest(),
+            )
+        )
+    sessions = ()
+    if context.registry is not None:
+        session = session_signal(
+            dependency_id="dependency:session",
+            source="registry",
+            canonical_symbol=event.canonical_symbol,
+            registry=context.registry,
+            evaluation_time_utc=available,
+        )
+        session_requirement = DependencyRequirement(
+            schema_version="1.0.0",
+            dependency_id="dependency:session",
+            kind="session",
+            source="registry",
+            canonical_symbol=event.canonical_symbol,
+            allowed_open_sessions=("rth", "gth", "curb"),
+            evidence_refs=("fixture:session-requirement",),
+        )
+        required.append(session_requirement)
+        sessions = (session,)
+        if session.source_watermark is None:
+            raise AssertionError("registry session watermark is missing")
+        if session.dependency_id not in previous_ids:
+            recovery.append(
+                recovery_evidence(
+                    session.dependency_id,
+                    available,
+                    session.source_watermark,
+                    hashlib.sha256(
+                        session.model_dump_json().encode("utf-8")
+                    ).hexdigest(),
+                )
+            )
+    return SentinelEvaluationRequest(
+        schema_version="1.0.0",
+        evaluation_id=f"evaluation:{context.order_index}",
+        correlation_id=event.correlation_id,
+        code_version=context.code_version,
+        evaluation_time_utc=available,
+        configuration=SentinelConfiguration(
+            schema_version="1.0.0",
+            configuration_id="configuration:replay",
+            required_dependencies=tuple(required),
+            thresholds=thresholds(),
+            amber_certainty_multiplier="0.5",
+        ),
+        feed_signals=(feed,),
+        session_signals=sessions,
+        previous_health=(),
+        recovery_evidence=tuple(recovery),
+    )
+
+
+def unknown_factory(context: ReplayEvaluationContext) -> SentinelEvaluationRequest:
+    requirement = DependencyRequirement(
+        schema_version="1.0.0",
+        dependency_id="dependency:missing-feed",
+        kind="provider-feed",
+        source=context.event.source,
+        canonical_symbol=context.event.canonical_symbol,
+        expected_source_symbols=(context.event.source_symbol,),
+        evidence_refs=("fixture:missing-feed",),
+    )
+    return SentinelEvaluationRequest(
+        schema_version="1.0.0",
+        evaluation_id=f"evaluation:{context.order_index}",
+        correlation_id=context.event.correlation_id,
+        code_version=context.code_version,
+        evaluation_time_utc=context.event.available_time_utc,
+        configuration=SentinelConfiguration(
+            schema_version="1.0.0",
+            configuration_id="configuration:unknown",
+            required_dependencies=(requirement,),
+            thresholds=thresholds(),
+            amber_certainty_multiplier="0.5",
+        ),
+    )
+
+
+def run_records(
+    records: tuple[StorageRecord, ...],
+    *,
+    engine: ReplayEngine | None = None,
+    factory=sentinel_factory,
+    as_of_utc: int | None = None,
+    seed: int = 0,
+    checkpoint=None,
+    stop_after: int | None = None,
+):
+    return (engine or checkpoint_test_engine()).run(
+        records,
+        replay_id="replay:synthetic",
+        source="synthetic-provider",
+        record_type="option-quote",
+        as_of_utc=as_of_utc or BASE + 1000,
+        entitlement=entitlement_registry(),
+        timestamp_contract=timestamp_contract(),
+        sentinel_request_factory=factory,
+        authorization=synthetic_authorization(),
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+        seed=seed,
+        checkpoint=checkpoint,
+        stop_after=stop_after,
+    )
+
+
+def stream_record(
+    index: int,
+    *,
+    source: str = "synthetic-provider",
+    record_type: str = "option-quote",
+    event_type: str = "quote",
+    symbol: str = "SPXW",
+    sequence: int | None = None,
+    revision: int = 0,
+    event_time_utc: int | None = None,
+    available_time_utc: int | None = None,
+    record_id: str | None = None,
+) -> StorageRecord:
+    sequence_number = index if sequence is None else sequence
+    event_time = BASE + index * 100 if event_time_utc is None else event_time_utc
+    available_time = (
+        event_time + 3 if available_time_utc is None else available_time_utc
+    )
+    event = MarketEvent(
+        schema_version="1.0.0",
+        event_id=record_id or f"event:{index}-{revision}",
+        correlation_id=f"correlation-{index}-{revision}",
+        event_type=event_type,
+        source=source,
+        source_symbol=symbol + "-SYNTHETIC",
+        canonical_symbol=symbol,
+        event_time_utc=event_time,
+        provider_time_utc=event_time + 1,
+        received_time_utc=event_time + 2,
+        available_time_utc=available_time,
+        sequence_number=sequence_number,
+        quality_state="green",
+        entitlement_policy="entitlement:synthetic-options",
+        raw_payload_ref=None,
+    )
+    return StorageRecord(
+        schema_version="1.0.0",
+        storage_layer="silver",
+        data_classification="normalized",
+        source=source,
+        record_type=record_type,
+        record_id=event.event_id,
+        correlation_id=event.correlation_id,
+        source_symbol=event.source_symbol,
+        canonical_symbol=symbol,
+        sequence_number=sequence_number,
+        revision=revision,
+        event_time_utc=event.event_time_utc,
+        provider_time_utc=event.provider_time_utc,
+        received_time_utc=event.received_time_utc,
+        available_time_utc=event.available_time_utc,
+        entitlement_policy=event.entitlement_policy,
+        payload_json=event.model_dump_json(),
+    )
+
+
+def run_stream(
+    records: tuple[StorageRecord, ...],
+    *,
+    source: str = "synthetic-provider",
+    record_type: str = "option-quote",
+    as_of_utc: int | None = None,
+    factory=sentinel_factory,
+):
+    contract = timestamp_contract().model_copy(
+        update={"source": source, "record_type": record_type}
+    )
+    authorization = synthetic_authorization().model_copy(
+        update={"source": source, "record_type": record_type}
+    )
+    return checkpoint_test_engine().run(
+        records,
+        replay_id="replay:synthetic-" + source + "-" + record_type,
+        source=source,
+        record_type=record_type,
+        as_of_utc=as_of_utc or BASE + 100_000,
+        entitlement=entitlement_registry(source=source),
+        timestamp_contract=contract,
+        sentinel_request_factory=factory,
+        authorization=authorization,
+        event_time_gap_limit_ns=thresholds().event_time_gap_limit_ns,
+    )

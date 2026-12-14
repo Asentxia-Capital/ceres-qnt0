@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Literal
 
 from pydantic import Field, field_serializer, model_validator
 
@@ -41,9 +41,6 @@ from ceres_replay.models import (
     ReplayResult,
     canonical_payload_bytes,
 )
-
-if TYPE_CHECKING:
-    pass
 
 EVENT_TYPE_BY_RECORD_TYPE: dict[StreamRecordType, set[str]] = {
     "index-level": {"quote"},
@@ -186,8 +183,44 @@ class _MutableStreamLog:
     last_sequence_number: int | None = None
 
 
+def _run_dispositions(
+    runs: Sequence[ReplayResult | Sequence[ReplayEventDisposition]],
+) -> list[ReplayEventDisposition]:
+    """Flatten runs supplied as disposition sequences or replay results."""
+    dispositions: list[ReplayEventDisposition] = []
+    for item in runs:
+        if isinstance(item, ReplayResult):
+            dispositions.extend(item.state.dispositions)
+            continue
+        if isinstance(item, (str, bytes)) or not isinstance(item, Sequence):
+            raise TypeError(f"unrecognized run element type: {type(item)}")
+        for disposition in item:
+            if not isinstance(disposition, ReplayEventDisposition):
+                raise TypeError(f"unrecognized run element type: {type(disposition)}")
+            dispositions.append(disposition)
+    return dispositions
+
+
+def _without_record_keys(
+    superseded: list[BodyKey],
+    observation: AdmittedObservation,
+) -> list[BodyKey]:
+    prefix = (
+        observation.stream.source,
+        observation.stream.record_type,
+        observation.record_id,
+    )
+    return [key for key in superseded if key[:3] != prefix]
+
+
+def _bounded_superseded(superseded: list[BodyKey], limit: int) -> list[BodyKey]:
+    if len(superseded) <= limit:
+        return superseded
+    return list(superseded[-limit:])
+
+
 def admit(
-    runs: Sequence[Any],
+    runs: Sequence[ReplayResult | Sequence[ReplayEventDisposition]],
     bodies: Mapping[BodyKey, ObservationBody],
     *,
     as_of_utc: int,
@@ -199,7 +232,7 @@ def admit(
 
 def admit_next(
     prior: AdmissionBatch | None,
-    runs: Sequence[Any],
+    runs: Sequence[ReplayResult | Sequence[ReplayEventDisposition]],
     bodies: Mapping[BodyKey, ObservationBody],
     *,
     as_of_utc: int,
@@ -212,18 +245,7 @@ def admit_next(
         )
 
     # 1. Extract and sort dispositions
-    raw_dispositions: list[ReplayEventDisposition] = []
-    for item in runs:
-        if isinstance(item, ReplayResult):
-            raw_dispositions.extend(item.state.dispositions)
-        elif hasattr(item, "dispositions"):
-            raw_dispositions.extend(item.dispositions)
-        elif isinstance(item, ReplayEventDisposition):
-            raw_dispositions.append(item)
-        elif hasattr(item, "state") and hasattr(item.state, "dispositions"):
-            raw_dispositions.extend(item.state.dispositions)
-        else:
-            raise TypeError(f"unrecognized run element type: {type(item)}")
+    raw_dispositions = _run_dispositions(runs)
 
     eligible = [
         d for d in raw_dispositions if d.storage_record.available_time_utc <= as_of_utc
@@ -235,6 +257,8 @@ def admit_next(
 
     stream_logs: dict[StreamKey, _MutableStreamLog] = {}
     seen_body_hashes: dict[BodyKey, str] = {}
+    seen_dispositions: set[tuple[object, ...]] = set()
+    dropped_body_hashes: dict[BodyKey, str] = {}
     ignored_counts: dict[str, int] = {}
 
     if prior is not None:
@@ -303,6 +327,21 @@ def admit_next(
                             )
             continue
 
+        disposition_identity = (
+            r.source,
+            r.record_type,
+            r.record_id,
+            r.revision,
+            r.sequence_number,
+            r.available_time_utc,
+            d.arrival_index,
+            d.order_index,
+            d.classifications,
+        )
+        if disposition_identity in seen_dispositions:
+            continue
+        seen_dispositions.add(disposition_identity)
+
         # 2. Not accepted check
         if "accepted" not in d.classifications:
             for classification in d.classifications:
@@ -341,7 +380,11 @@ def admit_next(
         # 4. Body lookup and validation
         key = (r.source, r.record_type, r.record_id, r.revision)
         body = bodies.get(key)
-        if body is None:
+        # A trade has no body type yet, so it counts as missing even when a
+        # mapping entry is present.
+        if body is None or r.record_type == "trade":
+            if any(tracked == key for tracked, _precedes in log.missing_body_keys):
+                continue
             log.missing_body_keys.append((key, log.next_slot))
             if len(log.missing_body_keys) > config.max_retained_observations_per_stream:
                 log.missing_body_keys.pop(0)
@@ -412,7 +455,9 @@ def admit_next(
             if d.sentinel_evaluation is not None
             else "UNKNOWN"
         )
-        snapshot_id = d.snapshot.snapshot_id if d.snapshot is not None else r.record_id
+        if d.snapshot is None:
+            raise FeatureIntegrityError("accepted disposition is missing a snapshot")
+        snapshot_id = d.snapshot.snapshot_id
 
         # 6. Correction or slot assignment
         is_correction = "correction" in d.classifications
@@ -441,6 +486,10 @@ def admit_next(
                     old_obs.revision,
                 )
                 log.superseded.append(old_key)
+                log.superseded = _bounded_superseded(
+                    log.superseded,
+                    config.max_retained_observations_per_stream,
+                )
                 log.log_revision += 1
                 corrected_obs = AdmittedObservation(
                     schema_version="1.0.0",
@@ -462,17 +511,14 @@ def admit_next(
                     body=body,
                 )
                 log.observations[live_index] = corrected_obs
-                if (
-                    log.last_available_time_utc is None
-                    or r.available_time_utc > log.last_available_time_utc
-                ):
-                    log.last_available_time_utc = r.available_time_utc
-                if (
-                    log.last_sequence_number is None
-                    or r.sequence_number > log.last_sequence_number
-                ):
-                    log.last_sequence_number = r.sequence_number
             else:
+                if key in dropped_body_hashes:
+                    if dropped_body_hashes[key] != b_hash:
+                        raise FeatureIntegrityError(
+                            "dropped correction key reused with a different body"
+                        )
+                    continue
+                dropped_body_hashes[key] = b_hash
                 target_in_missing = any(
                     mbk[2] == r.record_id for mbk, _ in log.missing_body_keys
                 )
@@ -530,8 +576,12 @@ def admit_next(
 
         # 7. Retention immediately after this observation
         while len(log.observations) > config.max_retained_observations_per_stream:
-            log.observations.pop(0)
+            evicted = log.observations.pop(0)
             log.dropped_count += 1
+            log.superseded = _bounded_superseded(
+                _without_record_keys(log.superseded, evicted),
+                config.max_retained_observations_per_stream,
+            )
         if log.observations:
             min_slot = log.observations[0].slot
             log.missing_body_keys = [
