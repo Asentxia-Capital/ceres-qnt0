@@ -333,6 +333,8 @@ class SourceCapabilityRow(CeresBaseModel):
             or self.ingestion is None
         ):
             raise ValueError("missing field")
+        if self.enabled and not self.feeds:
+            raise ValueError("missing field")
         ladder_fields = (
             self.chain_list,
             self.snapshot_ladder,
@@ -731,6 +733,8 @@ def validate_data_source_registry(
     entitlements_by_source = {record.source: record for record in entitlements.records}
     for row in capabilities.rows:
         if row.role is None or row.enabled is None:
+            raise ValueError("missing field")
+        if row.enabled and not row.feeds:
             raise ValueError("missing field")
         entitlement = entitlements_by_source[row.source]
         if (row.role in EOD_SOURCE_ROLES or row.intraday is False) and (

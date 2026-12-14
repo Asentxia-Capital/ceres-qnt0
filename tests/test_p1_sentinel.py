@@ -429,6 +429,36 @@ def test_amber_exposes_limitations_and_lowers_exact_certainty() -> None:
 
 
 @P1_SENTINEL
+def test_mixed_entitlement_limits_like_a_delayed_feed() -> None:
+    mixed = entitlement_registry(delivery_mode="mixed", delay_seconds=0)
+    result = evaluate_sentinel(
+        evaluation_request(
+            (requirement("entitlement"),),
+            entitlements=(entitlement_dependency(registry=mixed),),
+            recovery=(
+                recovery_proof(
+                    "dependency:entitlement",
+                    evaluation_time_utc=EVALUATION_TIME,
+                    watermark=EVALUATION_TIME - 100,
+                ),
+            ),
+        )
+    )
+
+    health = result.dependency_health[0]
+    delayed = next(
+        reason
+        for reason in health.reason_codes
+        if reason.reason_code == "entitlement-delayed"
+    )
+    assert health.status == result.gate.status == "AMBER"
+    assert health.action == "LIMIT"
+    assert health.certainty_multiplier == Decimal("0.5")
+    assert result.gate.limitation_codes == ("entitlement-delayed",)
+    assert delayed.detail == "mixed delivery includes delayed instruments"
+
+
+@P1_SENTINEL
 def test_unknown_missing_signal_suppresses_new_advice() -> None:
     result = evaluate_sentinel(evaluation_request((requirement(),)))
 

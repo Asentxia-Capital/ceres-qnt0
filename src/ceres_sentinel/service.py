@@ -795,6 +795,16 @@ def _evaluate_entitlement(
                 f"provider delay seconds: {entitlement.delay_seconds}",
             )
         )
+    elif entitlement.delivery_mode == "mixed":
+        reasons.append(
+            _reason(
+                "entitlement-delayed",
+                "entitlement",
+                "AMBER",
+                evidence,
+                "mixed delivery includes delayed instruments",
+            )
+        )
     return _parts(
         requirement,
         signal.source_time_utc,

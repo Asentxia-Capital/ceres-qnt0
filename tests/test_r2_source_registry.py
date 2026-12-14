@@ -115,6 +115,17 @@ def test_registry_rejects_missing_field() -> None:
 
 
 @P1_CAPABILITIES
+def test_enabled_registry_source_requires_feeds() -> None:
+    _, capabilities, _ = _load_registry()
+    payload = capabilities.model_dump(mode="json")
+    ibkr = next(row for row in payload["rows"] if row["source"] == "ibkr")
+    ibkr["feeds"] = []
+
+    with pytest.raises(ValidationError, match="missing field"):
+        SourceCapabilityMatrix.model_validate(payload)
+
+
+@P1_CAPABILITIES
 def test_registry_rejects_wrong_delay_type() -> None:
     _, capabilities, _ = _load_registry()
     payload = capabilities.model_dump(mode="json")
