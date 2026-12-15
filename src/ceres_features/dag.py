@@ -67,7 +67,12 @@ class _Definition:
 def _canonical_bytes(value: CeresBaseModel) -> bytes:
     if not isinstance(value, CeresBaseModel):
         raise FeatureIntegrityError("node output must be a CERES model")
-    return canonical_payload_bytes(value.model_dump(mode="json"))
+    try:
+        return canonical_payload_bytes(value.model_dump(mode="json"))
+    except ValueError as exc:  # e.g. NaN/Infinity are not canonical JSON
+        raise FeatureIntegrityError(
+            f"node output is not canonical JSON: {exc}"
+        ) from exc
 
 
 def _copy_value(value: CeresBaseModel) -> CeresBaseModel:
@@ -100,6 +105,10 @@ class FeatureDAG:
             if isinstance(node, RootNode):
                 definitions[node_id] = _Definition((), None)
                 continue
+            if isinstance(node.dependencies, (str, bytes)):
+                raise FeatureIntegrityError(
+                    f"dependencies must be a sequence: {node_id}"
+                )
             dependencies = tuple(node.dependencies)
             if not dependencies:
                 raise FeatureIntegrityError(

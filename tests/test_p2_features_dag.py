@@ -557,3 +557,43 @@ def test_two_pythonhashseed_processes_match_incremental_and_cold():
             )
         )
     assert outputs[0] == outputs[1] == _identity_payload() + "\n"
+
+
+@P2_FEATURES_04
+def test_bare_string_dependencies_are_rejected():
+    with pytest.raises(FeatureIntegrityError, match="sequence"):
+        FeatureDAG([RootNode("a"), RootNode("b"), Node("c", "ab", sum_inputs)])
+
+
+@P2_FEATURES_04
+def test_non_finite_float_output_is_integrity_error_and_atomic():
+    class Floaty(SyntheticModel):
+        x: float
+
+    graph = FeatureDAG([RootNode("root")])
+    first = graph.stabilize({"root": Floaty(x=1.0)}, as_of_utc=BASE_NS)
+    with pytest.raises(FeatureIntegrityError, match="canonical JSON"):
+        graph.stabilize({"root": Floaty(x=float("nan"))}, as_of_utc=BASE_NS + 1)
+    assert (
+        graph.stabilize({}, as_of_utc=BASE_NS).canonical_bytes == first.canonical_bytes
+    )
+
+
+@P2_FEATURES_04
+def test_reentrant_stabilize_and_non_bool_cutoff_are_rejected():
+    holder: dict[str, FeatureDAG] = {}
+    reenter = [True]
+
+    def compute(inputs):
+        if reenter[0]:
+            holder["graph"].stabilize({}, as_of_utc=BASE_NS + 9)
+        return sum_inputs(inputs)
+
+    graph = FeatureDAG([RootNode("root"), Node("sink", ("root",), compute)])
+    holder["graph"] = graph
+    with pytest.raises(FeatureIntegrityError, match="already active"):
+        graph.stabilize({"root": Number(value=Decimal(1))}, as_of_utc=BASE_NS)
+    reenter[0] = False  # the guard must have been released
+    graph.stabilize({"root": Number(value=Decimal(1))}, as_of_utc=BASE_NS)
+    with pytest.raises(FeatureIntegrityError, match="cutoff"):
+        graph.stabilize({}, as_of_utc=BASE_NS, cutoff=1)  # type: ignore[arg-type]
