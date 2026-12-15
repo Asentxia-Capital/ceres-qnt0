@@ -433,11 +433,9 @@ def compare_results(*results):
     values=st.lists(st.integers(1, 100), min_size=3, max_size=7),
     schedule=st.sets(st.integers(0, 10)),
     retention=st.integers(1, 9),
-    reverse=st.booleans(),
+    data=st.data(),
 )
-def test_incremental_cutoff_full_and_cold_identity(
-    values, schedule, retention, reverse
-):
+def test_incremental_cutoff_full_and_cold_identity(values, schedule, retention, data):
     dispositions, bodies = replay_fixture(values)
     config = make_config(max_retained_observations_per_stream=retention)
     incremental, full = replay_graph(config), replay_graph(config)
@@ -445,7 +443,7 @@ def test_incremental_cutoff_full_and_cold_identity(
     prior = None
     for step in steps:
         as_of = BASE_NS + step * 10
-        buffer = list(reversed(dispositions)) if reverse else dispositions
+        buffer = data.draw(st.permutations(dispositions))
         prior = admit_next(prior, [buffer], bodies, as_of_utc=as_of, config=config)
         cold_batch = admit([dispositions], bodies, as_of_utc=as_of, config=config)
         result = incremental.stabilize(root_values(prior), as_of_utc=as_of)
@@ -458,6 +456,12 @@ def test_incremental_cutoff_full_and_cold_identity(
             result,
             replay_graph(config).stabilize(root_values(no_future), as_of_utc=as_of),
         )
+        admitted_only = [d for d in dispositions if "accepted" in d.classifications]
+        without_ignored = admit([admitted_only], bodies, as_of_utc=as_of, config=config)
+        clean = replay_graph(config).stabilize(
+            root_values(without_ignored), as_of_utc=as_of
+        )
+        assert result.canonical_bytes["state"] == clean.canonical_bytes["state"]
 
 
 @P2_FEATURES_05
