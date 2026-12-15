@@ -54,13 +54,28 @@ next business day.
 
 **Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales is
 a planned flow source and is not yet wired. Benzinga is human-use only and is
-never scraped. The registry is not enforced at runtime yet. Fetch code will
-call `require_registered_source` later, before a source can be used. Until
-that call exists, a row in these files does not by itself admit or block a
-fetch. The intended rule, once that call exists, is that a source is usable
-only when `config/source-capabilities.yaml` lists it and marks it enabled.
+never scraped.
+
+**VERIFIED (implementation)** — L1's local moomoo diagnostic client now calls
+`require_registered_source` before each snapshot request, checks the row's
+effective dates and live capability declarations, and refuses disabled sources.
+Other future fetch paths must apply the same check. A registry row alone does
+not wire or authorize a new consumer.
 Storage and display rights that were not stated stay `unknown` and fail
 closed. Raw redistribution is denied.
+
+**Owner-confirmed (Dec 15, 2026)** — L1 is scoped to local quote-only
+connectivity and freshness diagnostics. [Package usage and limits](../src/ceres_feed_moomoo/README.md)
+describe the owner-run check. No provider quote values, vendor Greeks/IV, or
+raw response/error bodies are published or retained. Vendor update time has an
+unknown origin and no per-side clock. CERES assigns its own receipt and
+availability times to the diagnostic boundary; these are not fabricated event
+or provider times. The existing `MarketEvent` and `FeedObservation` require
+canonical timestamps that are unavailable here, so L1 emits neither. Existing
+Sentinel rules suppress canonical analysis even after a recent snapshot.
+Strict replay stays excluded; timestamp/rights configuration and core schemas
+are unchanged. Synthetic tests and SDK source inspection do not establish live
+acceptance.
 
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, and any coverage, pacing, license, or cost fact that the registry still marks unknown.
 
