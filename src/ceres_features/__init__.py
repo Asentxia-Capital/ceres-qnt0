@@ -23,6 +23,13 @@ from ceres_features.config import (
     config_sha256,
     fresh_until,
 )
+from ceres_features.dag import (
+    FeatureDAG,
+    FeatureGraphCycleError,
+    FeatureNode,
+    RootNode,
+    StabilizationResult,
+)
 from ceres_features.models import (
     STREAM_REASON_CODES,
     AdmittedObservation,
@@ -67,8 +74,11 @@ __all__ = [
     "EVENT_TYPE_BY_RECORD_TYPE",
     "FEATURE_CATALOG",
     "FeatureCheckpoint",
+    "FeatureDAG",
     "FeatureEngineConfig",
+    "FeatureGraphCycleError",
     "FeatureIntegrityError",
+    "FeatureNode",
     "FeatureSpec",
     "FeatureStatus",
     "FeatureValue",
@@ -81,8 +91,10 @@ __all__ = [
     "OptionQuoteObservation",
     "QuoteObservation",
     "RateObservation",
+    "RootNode",
     "STREAM_REASON_CODES",
     "StabilizationReport",
+    "StabilizationResult",
     "StreamCapability",
     "StreamKey",
     "StreamLog",
