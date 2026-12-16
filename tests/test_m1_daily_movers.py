@@ -27,9 +27,10 @@ from ceres_ranking import (  # noqa: E402
     load_ranking_config,
     rank_daily_movers,
 )
+from ceres_ranking.availability import effective_available_utc  # noqa: E402
 from ceres_ranking.models import SessionBar  # noqa: E402
 from ceres_registry import load_registry  # noqa: E402
-from ceres_registry.timeutil import local_day_bounds  # noqa: E402
+from ceres_registry.timeutil import local_day_bounds, local_to_utc_ns  # noqa: E402
 
 _ZONE = ZoneInfo("America/New_York")
 _SOURCE = _SRC / "ceres_ranking"
@@ -80,7 +81,17 @@ def _bar(
     high = max(open_, close)
     low = min(open_, close)
     end = bounds[1]
-    visible = end if available_time_utc is None else available_time_utc
+    visible = (
+        effective_available_utc(
+            load_registry(),
+            symbol,
+            day,
+            as_of_utc=end,
+            received_time_utc=end,
+        )
+        if available_time_utc is None
+        else available_time_utc
+    )
     return SessionBar(
         canonical_symbol=symbol,
         source_symbol=symbol,
@@ -105,9 +116,9 @@ def _series(
     *,
     start: str,
     step: str,
-    last_close: str | None = None,
+    shock: tuple[dt.date, str] | None = None,
     drop: dt.date | None = None,
-    hide_last: bool = False,
+    hide_day: dt.date | None = None,
     as_of: int = 0,
 ) -> list[SessionBar]:
     bars: list[SessionBar] = []
@@ -118,10 +129,8 @@ def _series(
             previous = price
             price += Decimal(step)
             continue
-        close = (
-            Decimal(last_close) if last_close and index == len(sessions) - 1 else price
-        )
-        available = as_of + 1 if hide_last and index == len(sessions) - 1 else None
+        close = Decimal(shock[1]) if shock is not None and shock[0] == day else price
+        available = as_of + 1 if hide_day == day else None
         bars.append(
             _bar(
                 symbol,
@@ -136,6 +145,28 @@ def _series(
         previous = close
         price += Decimal(step)
     return bars
+
+
+def _board(symbol: str, as_of: int) -> dt.date:
+    registry = load_registry()
+    day = dt.datetime.fromtimestamp(as_of // 1_000_000_000, tz=dt.UTC).date()
+    while True:
+        bounds = registry.rth_bounds_utc(symbol, day, as_of)
+        if bounds is not None and bounds[1] <= as_of:
+            ready = effective_available_utc(
+                registry,
+                symbol,
+                day,
+                as_of_utc=as_of,
+                received_time_utc=bounds[1],
+            )
+            if ready <= as_of:
+                return day
+        day -= dt.timedelta(days=1)
+
+
+def _at(day: dt.date, clock: str) -> int:
+    return local_to_utc_ns(day, clock, _ZONE)
 
 
 def test_ranking_config_records_the_versioned_thresholds() -> None:
@@ -203,7 +234,8 @@ def test_a_missing_session_abstains_and_does_not_become_zero() -> None:
     as_of = _as_of(dt.date(2027, 3, 2))
     spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
     qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
-    dropped = qqq_days[-10][0]
+    board = _board("QQQ", as_of)
+    dropped = next(day for day, _bounds in reversed(qqq_days) if day < board)
     snapshot = rank_daily_movers(
         [
             *_series("SPY", spy_days, start="400", step="1"),
@@ -233,7 +265,13 @@ def test_extreme_move_uses_the_novelty_gate() -> None:
     snapshot = rank_daily_movers(
         [
             *_series("SPY", spy_days, start="400", step="1"),
-            *_series("QQQ", qqq_days, start="100", step="0.01", last_close="1000"),
+            *_series(
+                "QQQ",
+                qqq_days,
+                start="100",
+                step="0.01",
+                shock=(_board("QQQ", as_of), "1000"),
+            ),
         ],
         registry=registry,
         as_of_utc=as_of,
@@ -251,10 +289,16 @@ def test_stale_primary_and_unverified_session_abstain() -> None:
     as_of = _as_of(dt.date(2027, 3, 2))
     spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
     qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    board = _board("SPY", as_of)
     stale = rank_daily_movers(
         [
             *_series(
-                "SPY", spy_days, start="400", step="1", hide_last=True, as_of=as_of
+                "SPY",
+                spy_days,
+                start="400",
+                step="1",
+                hide_day=board,
+                as_of=as_of,
             ),
             *_series("QQQ", qqq_days, start="500", step="0.10"),
         ],
@@ -295,7 +339,13 @@ def test_holiday_bar_is_not_a_session_and_storage_matches_the_bar() -> None:
     assert registry.rth_bounds_utc("SPY", holiday, as_of) is None
     bounds = registry.rth_bounds_utc("SPY", holiday, as_of)
     assert bounds is None
-    holiday_bar = _bar("SPY", holiday, (as_of, as_of + 1), Decimal("401"))
+    holiday_bar = _bar(
+        "SPY",
+        holiday,
+        (as_of, as_of + 1),
+        Decimal("401"),
+        available_time_utc=as_of + 1,
+    )
     snapshot = rank_daily_movers(
         [holiday_bar],
         registry=registry,
@@ -379,8 +429,15 @@ def test_option_bar_and_missing_volume_are_not_scored() -> None:
         value_body_json=body,
         value_body_sha256=value_body_digest(body),
     )
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
     snapshot = rank_daily_movers(
-        [option, incomplete],
+        [
+            option,
+            incomplete,
+            *_series("SPY", spy_days, start="400", step="1"),
+            *_series("QQQ", qqq_days, start="500", step="0.10"),
+        ],
         registry=registry,
         as_of_utc=as_of,
         correlation_id="correlation-m1",
@@ -389,10 +446,142 @@ def test_option_bar_and_missing_volume_are_not_scored() -> None:
     assert "123.45" not in rendered
     assert "call" not in rendered
     by_symbol = {row.canonical_symbol: row for row in snapshot.rows}
-    assert by_symbol["SPY"].reason_codes == ("OPTION_INPUT_REFUSED",)
-    assert by_symbol["QQQ"].reason_codes == ("VALUE_BODY_INCOMPLETE",)
-    assert by_symbol["SPY"].relative_volume is None
-    assert by_symbol["QQQ"].relative_volume is None
+    assert by_symbol["SPY"].tradability == "active"
+    assert by_symbol["SPY"].skipped_reasons == ("OPTION_INPUT_REFUSED",)
+    assert by_symbol["QQQ"].tradability == "active"
+    assert by_symbol["QQQ"].skipped_reasons == ("VALUE_BODY_INCOMPLETE",)
+    assert by_symbol["SPY"].session_return is not None
+    assert "OPTION_INPUT_REFUSED" in snapshot.skipped_reasons
+
+
+def test_close_stamp_does_not_rank_a_bar_at_its_own_close() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    sessions = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    close_day, bounds = sessions[-1]
+    assert bounds[1] <= as_of
+    close_stamped = [
+        _bar(
+            "SPY",
+            day,
+            day_bounds,
+            Decimal("400") + index,
+            previous=None if index == 0 else Decimal("400") + index - 1,
+            available_time_utc=day_bounds[1],
+        )
+        for index, (day, day_bounds) in enumerate(sessions)
+    ]
+    snapshot = rank_daily_movers(
+        [*close_stamped, *_series("QQQ", qqq_days, start="500", step="0.10")],
+        registry=registry,
+        as_of_utc=bounds[1],
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+    assert spy.tradability == "active"
+    assert spy.session_date != close_day
+    assert spy.session_date == _board("SPY", bounds[1])
+
+
+def test_freshness_follows_the_delayed_end_of_day_rule() -> None:
+    registry = load_registry()
+    wednesday = dt.date(2027, 3, 3)
+    assert wednesday.weekday() == 2
+    midday = _at(wednesday, "12:00")
+    released = _board("SPY", midday)
+    latest_completed = _sessions("SPY", midday, dt.date(2026, 12, 15))[-1][0]
+    assert released < latest_completed
+    history = _sessions("SPY", _as_of(dt.date(2027, 3, 6)), dt.date(2026, 12, 15))
+    qqq_history = _sessions("QQQ", _as_of(dt.date(2027, 3, 6)), dt.date(2026, 12, 15))
+    midday_rank = rank_daily_movers(
+        [
+            *_series("SPY", history, start="400", step="1"),
+            *_series("QQQ", qqq_history, start="500", step="0.10"),
+        ],
+        registry=registry,
+        as_of_utc=midday,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in midday_rank.rows if row.canonical_symbol == "SPY")
+    assert spy.tradability == "active"
+    assert spy.session_date == released
+
+    monday = dt.date(2027, 3, 1)
+    assert monday.weekday() == 0
+    monday_open = registry.rth_bounds_utc("SPY", monday, midday)
+    assert monday_open is not None
+    after_weekend = monday_open[0] - 1
+    weekend_rank = rank_daily_movers(
+        [
+            *_series("SPY", history, start="400", step="1"),
+            *_series("QQQ", qqq_history, start="500", step="0.10"),
+        ],
+        registry=registry,
+        as_of_utc=after_weekend,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in weekend_rank.rows if row.canonical_symbol == "SPY")
+    assert spy.tradability == "active"
+    assert spy.session_date == _board("SPY", after_weekend)
+    assert spy.session_date < monday
+
+    holiday = dt.date(2027, 2, 15)
+    assert holiday.weekday() == 0
+    assert registry.rth_bounds_utc("SPY", holiday, midday) is None
+    next_day = holiday + dt.timedelta(days=1)
+    next_open = registry.rth_bounds_utc("SPY", next_day, midday)
+    assert next_open is not None
+    after_holiday = next_open[0] - 1
+    holiday_rank = rank_daily_movers(
+        [
+            *_series("SPY", history, start="400", step="1"),
+            *_series("QQQ", qqq_history, start="500", step="0.10"),
+        ],
+        registry=registry,
+        as_of_utc=after_holiday,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in holiday_rank.rows if row.canonical_symbol == "SPY")
+    assert spy.tradability == "active"
+    assert spy.session_date == _board("SPY", after_holiday)
+    assert spy.session_date < holiday
+
+
+def test_session_bar_rejects_non_positive_extremes() -> None:
+    as_of = _as_of(dt.date(2027, 3, 2))
+    day, bounds = _sessions("SPY", as_of, dt.date(2026, 12, 15))[-1]
+    sample = _bar("SPY", day, bounds, Decimal("10"), previous=Decimal("9"))
+    payload = sample.model_dump()
+    with pytest.raises(ValidationError):
+        SessionBar.model_validate(payload | {"low": Decimal("0")})
+    with pytest.raises(ValidationError):
+        SessionBar.model_validate(payload | {"high": Decimal("-1")})
+    with pytest.raises(ValidationError):
+        SessionBar.model_validate(payload | {"low": sample.close + 1})
+    with pytest.raises(ValidationError):
+        SessionBar.model_validate(
+            payload | {"high": min(sample.open, sample.close) - 1}
+        )
+
+
+def test_unrecognized_record_is_counted() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    snapshot = rank_daily_movers(
+        [
+            object(),
+            *_series("SPY", spy_days, start="400", step="1"),
+            *_series("QQQ", qqq_days, start="500", step="0.10"),
+        ],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    assert "UNSUPPORTED_RECORD" in snapshot.skipped_reasons
+    assert all(row.tradability == "active" for row in snapshot.rows)
 
 
 def test_ranking_package_has_no_network_imports() -> None:

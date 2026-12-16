@@ -17,6 +17,11 @@ from ceres_features.catalog import FeatureSpec
 TrendState = Literal["up", "down", "mixed", "unchanged"]
 Tradability = Literal["active", "degraded", "abstain"]
 
+
+class RankingError(ValueError):
+    """The ranking request itself is unusable."""
+
+
 MOVERS_UNIVERSE = ("QQQ", "SPY")
 
 MOVER_FEATURE_SPECS = (
@@ -154,14 +159,17 @@ class SessionBar(CeresBaseModel):
             <= self.available_time_utc
         ):
             raise ValueError("bar timestamp ordering is invalid")
-        if self.volume < 0 or self.open <= 0 or self.close <= 0:
+        if (
+            self.volume < 0
+            or self.open <= 0
+            or self.high <= 0
+            or self.low <= 0
+            or self.close <= 0
+        ):
             raise ValueError("prices must be positive and volume nonnegative")
         if not (
-            self.low <= self.open
-            and self.low <= self.close
-            and self.high >= self.open
-            and self.high >= self.close
-            and self.low <= self.high
+            self.low <= min(self.open, self.close)
+            and self.high >= max(self.open, self.close)
         ):
             raise ValueError("OHLC ordering is invalid")
         return self
@@ -176,6 +184,7 @@ class MoverRow(CeresBaseModel):
     tradability: Tradability
     precedence_code: str = Field(min_length=1)
     reason_codes: tuple[str, ...] = ()
+    skipped_reasons: tuple[str, ...] = ()
     rank: int | None = Field(default=None, strict=True, ge=1)
     session_return: ExactDecimal | None = None
     gap: ExactDecimal | None = None
@@ -188,6 +197,8 @@ class MoverRow(CeresBaseModel):
     def validate_row(self) -> MoverRow:
         if self.reason_codes != tuple(sorted(set(self.reason_codes))):
             raise ValueError("reason codes must be sorted and unique")
+        if self.skipped_reasons != tuple(sorted(set(self.skipped_reasons))):
+            raise ValueError("skipped reasons must be sorted and unique")
         metrics = (
             self.session_return,
             self.gap,
@@ -223,6 +234,7 @@ class MoversSnapshot(CeresBaseModel):
     universe: tuple[str, ...]
     rows: tuple[MoverRow, ...]
     registry_revisions: tuple[str, ...] = ()
+    skipped_reasons: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> MoversSnapshot:
@@ -235,6 +247,8 @@ class MoversSnapshot(CeresBaseModel):
             raise ValueError("the snapshot must contain each universe symbol once")
         if self.registry_revisions != tuple(sorted(set(self.registry_revisions))):
             raise ValueError("registry revisions must be sorted and unique")
+        if self.skipped_reasons != tuple(sorted(set(self.skipped_reasons))):
+            raise ValueError("skipped reasons must be sorted and unique")
         active = [row for row in self.rows if row.tradability == "active"]
         if any(row.rank is None for row in active):
             raise ValueError("an active row needs a rank")

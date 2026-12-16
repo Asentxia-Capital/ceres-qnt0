@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from ceres_features.ood import BarPoint, evaluate_novelty, publish_score, sample_median
 from ceres_features.price_structure import wilder_atr
 from ceres_features.state_engine import select_precedence, tradability_for
+from ceres_feed_thetadata.models import LoaderError
 from ceres_registry import (
     CalendarCoverageError,
     DefinitionNotEffective,
@@ -19,9 +20,17 @@ from ceres_registry import (
 )
 from ceres_replay.models import canonical_payload_bytes
 
+from .availability import effective_available_utc
 from .config import RankingConfig, load_ranking_config, ranking_config_sha256
 from .intake import Intake, intake_record
-from .models import MOVERS_UNIVERSE, MoverRow, MoversSnapshot, SessionBar, TrendState
+from .models import (
+    MOVERS_UNIVERSE,
+    MoverRow,
+    MoversSnapshot,
+    RankingError,
+    SessionBar,
+    TrendState,
+)
 
 _NS = 1_000_000_000
 _ENGINE_CODES = frozenset(
@@ -42,10 +51,6 @@ _GATE_CODES = frozenset(
         "SYMBOL_MISMATCH",
     }
 )
-
-
-class RankingError(ValueError):
-    """The ranking request itself is unusable."""
 
 
 def _utc_date(as_of_utc: int) -> dt.date:
@@ -71,7 +76,7 @@ def _completed_days(
     as_of_utc: int,
     count: int,
 ) -> tuple[tuple[tuple[dt.date, int, int], ...], str | None, str]:
-    """Newest-last completed RTH days, plus a reason when the window is short."""
+    """Newest-last sessions whose free end-of-day availability is at or before as_of."""
     found: list[tuple[dt.date, int, int]] = []
     saw_closed = False
     saw_unfinished = False
@@ -92,7 +97,7 @@ def _completed_days(
             saw_closed = True
         elif bounds[1] > as_of_utc:
             saw_unfinished = True
-        else:
+        elif _feed_ready(registry, symbol, day, as_of_utc, bounds[1]):
             found.append((day, bounds[0], bounds[1]))
         day -= dt.timedelta(days=1)
     found.reverse()
@@ -107,6 +112,32 @@ def _completed_days(
     if saw_closed:
         return (), "SESSION_CLOSED", "closed"
     return (), "SESSION_UNKNOWN", "unknown"
+
+
+def _feed_ready(
+    registry: Registry,
+    symbol: str,
+    day: dt.date,
+    as_of_utc: int,
+    close_utc: int,
+) -> bool:
+    """True when the free end-of-day rule releases this session at or before as_of."""
+    try:
+        ready = effective_available_utc(
+            registry,
+            symbol,
+            day,
+            as_of_utc=as_of_utc,
+            received_time_utc=close_utc,
+        )
+    except (
+        LoaderError,
+        DefinitionNotEffective,
+        UnverifiedFactError,
+        CalendarCoverageError,
+    ):
+        return False
+    return ready <= as_of_utc
 
 
 def _true_range(previous: SessionBar, bar: SessionBar) -> Decimal:
@@ -152,6 +183,7 @@ def _abstain(
     reasons: tuple[str, ...],
     revision: str | None,
     engine_codes: tuple[str, ...] = (),
+    skipped_reasons: tuple[str, ...] = (),
 ) -> MoverRow:
     gates = [code for code in reasons if code in _GATE_CODES]
     if gates:
@@ -172,6 +204,7 @@ def _abstain(
         tradability=tradability,
         precedence_code=code,
         reason_codes=tuple(sorted(set(reasons))),
+        skipped_reasons=skipped_reasons,
         registry_revision=revision,
     )
 
@@ -280,15 +313,19 @@ def _rank_symbol(
         )
     revision = resolved.document.revision_id
     source_symbol = resolved.document.source_symbol
-    refusals = tuple(sorted({item.reason for item in intakes if item.reason}))
-    if refusals:
+    skips = tuple(sorted({item.reason for item in intakes if item.reason}))
+    usable = tuple(
+        item for item in intakes if item.bar is not None and item.reason is None
+    )
+    if not usable and skips:
         return _abstain(
             symbol=symbol,
             source_symbol=source_symbol,
             session_date=None,
             session="unknown",
-            reasons=refusals,
+            reasons=skips,
             revision=revision,
+            skipped_reasons=skips,
         )
     days, short_reason, session_name = _completed_days(
         registry,
@@ -307,6 +344,7 @@ def _rank_symbol(
             reasons=(reason,),
             revision=revision,
             engine_codes=_engine_for(reason),
+            skipped_reasons=skips,
         )
     window = days[-(config.novelty.window + 2) :]
     if len(window) < minimum:
@@ -318,13 +356,31 @@ def _rank_symbol(
             reasons=("INSUFFICIENT_HISTORY",),
             revision=revision,
             engine_codes=("CORE_INPUT_UNAVAILABLE",),
+            skipped_reasons=skips,
         )
     visible: dict[dt.date, list[SessionBar]] = defaultdict(list)
-    for item in intakes:
+    for item in usable:
         bar = item.bar
-        if bar is None or bar.available_time_utc > as_of_utc:
+        if bar is None:
             continue
-        visible[bar.session_date].append(bar)
+        try:
+            ready = effective_available_utc(
+                registry,
+                symbol,
+                bar.session_date,
+                as_of_utc=as_of_utc,
+                received_time_utc=bar.received_time_utc,
+                caller_available_utc=bar.available_time_utc,
+            )
+        except (
+            LoaderError,
+            DefinitionNotEffective,
+            UnverifiedFactError,
+            CalendarCoverageError,
+        ):
+            continue
+        if ready <= as_of_utc:
+            visible[bar.session_date].append(bar)
     aligned = _bars_for(window, visible)
     board = window[-1][0]
     if aligned and isinstance(aligned[0], str):
@@ -337,6 +393,7 @@ def _rank_symbol(
             reasons=reasons,
             revision=revision,
             engine_codes=_engine_for_many(reasons),
+            skipped_reasons=skips,
         )
     novelty = _score_returns(aligned, config)
     if novelty is not None:
@@ -348,6 +405,7 @@ def _rank_symbol(
             reasons=novelty,
             revision=revision,
             engine_codes=_engine_for_many(novelty),
+            skipped_reasons=skips,
         )
     measured = _metrics(aligned, config)
     if isinstance(measured[0], str):
@@ -360,6 +418,7 @@ def _rank_symbol(
             reasons=reasons,
             revision=revision,
             engine_codes=("CORE_INPUT_UNAVAILABLE",),
+            skipped_reasons=skips,
         )
     session_return, gap, move, relative, trend = measured
     return MoverRow(
@@ -374,6 +433,7 @@ def _rank_symbol(
         move_vs_atr=move,
         relative_volume=relative,
         trend_state=trend,
+        skipped_reasons=skips,
         registry_revision=revision,
     )
 
@@ -431,9 +491,11 @@ def rank_daily_movers(
         raise RankingError("correlation-missing")
     ranking = config or load_ranking_config()
     grouped: dict[str, list[Intake]] = {symbol: [] for symbol in MOVERS_UNIVERSE}
+    unscoped: list[str] = []
     for record in records:
         parsed = intake_record(record)
         if parsed.symbol not in grouped:
+            unscoped.append(parsed.reason or "UNSUPPORTED_RECORD")
             continue
         grouped[parsed.symbol].append(parsed)
     rows = tuple(
@@ -450,6 +512,9 @@ def rank_daily_movers(
     revisions = tuple(
         sorted({row.registry_revision for row in ranked if row.registry_revision})
     )
+    skipped = tuple(
+        sorted(set(unscoped).union(*(row.skipped_reasons for row in ranked)))
+    )
     draft = {
         "schema_version": "1.0.0",
         "config_sha256": ranking_config_sha256(ranking),
@@ -460,6 +525,7 @@ def rank_daily_movers(
         "universe": list(MOVERS_UNIVERSE),
         "rows": [row.model_dump(mode="json") for row in ranked],
         "registry_revisions": list(revisions),
+        "skipped_reasons": list(skipped),
     }
     digest = hashlib.sha256(canonical_payload_bytes(draft)).hexdigest()
     draft["snapshot_sha256"] = digest
