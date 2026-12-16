@@ -163,6 +163,33 @@ class StorageRecord(CeresBaseModel):
         return self
 
 
+def storage_record_wire_exclude(record: StorageRecord) -> set[str] | None:
+    """Omit the value-body pair only when both fields are null.
+
+    Other nulls, such as ``source_symbol``, stay on the wire. A present body
+    keeps both fields so the checksum remains visible.
+    """
+
+    if record.value_body_json is None and record.value_body_sha256 is None:
+        return {"value_body_json", "value_body_sha256"}
+    return None
+
+
+def storage_record_canonical_payload(record: StorageRecord) -> dict[str, object]:
+    """Return the JSON object used for segment identity and replay input."""
+
+    return record.model_dump(
+        mode="json",
+        exclude=storage_record_wire_exclude(record),
+    )
+
+
+def storage_record_canonical_json(record: StorageRecord) -> str:
+    """Return the canonical JSON text used for segment ids."""
+
+    return record.model_dump_json(exclude=storage_record_wire_exclude(record))
+
+
 class SegmentManifestEntry(CeresBaseModel):
     segment_id: VersionedIdentifier
     storage_layer: StorageLayer

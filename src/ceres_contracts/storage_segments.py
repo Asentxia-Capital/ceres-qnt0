@@ -31,6 +31,8 @@ from .storage_contracts import (
     SegmentManifestEntry,
     StorageLayer,
     StorageRecord,
+    storage_record_canonical_json,
+    storage_record_canonical_payload,
 )
 from .storage_io import fsync_directory
 from .storage_sqlite import SegmentIndexRow, SqliteStorage, StorageTransactionError
@@ -75,26 +77,46 @@ def storage_arrow_schema() -> pa.Schema:
     )
 
 
+_LEGACY_VALUE_BODY_COLUMNS = frozenset({"value_body_json", "value_body_sha256"})
+
+
 def align_storage_table(table: pa.Table) -> pa.Table:
     """Project a segment onto the current Arrow schema.
 
-    Segments written before the value-body columns stay readable. Missing
-    body columns become nulls, which is the no-body record. Extra columns
-    are dropped so a body cannot arrive beside the record schema.
+    Segments written before the value-body columns stay readable: a missing
+    pair becomes nulls. Any other missing column, extra column, or type
+    mismatch is refused.
     """
 
     schema = storage_arrow_schema()
     if table.schema.equals(schema):
         return table
+    incoming = set(table.column_names)
+    if len(incoming) != len(table.column_names):
+        raise StorageReadError("segment has duplicate columns")
+    expected = {field.name for field in schema}
+    extra = incoming - expected
+    if extra:
+        raise StorageReadError(
+            "segment has unsupported columns: " + ", ".join(sorted(extra))
+        )
+    missing = expected - incoming
+    if missing not in (set(), _LEGACY_VALUE_BODY_COLUMNS):
+        raise StorageReadError(
+            "segment is missing columns: " + ", ".join(sorted(missing))
+        )
     columns: list[pa.Array] = []
     for field in schema:
-        if field.name in table.column_names:
-            column = table.column(field.name)
-            if not column.type.equals(field.type):
-                column = column.cast(field.type)
-            columns.append(column)
-        else:
+        if field.name not in incoming:
             columns.append(pa.nulls(table.num_rows, type=field.type))
+            continue
+        column = table.column(field.name)
+        if not column.type.equals(field.type):
+            raise StorageReadError(
+                f"segment column {field.name} has type {column.type}, "
+                f"expected {field.type}"
+            )
+        columns.append(column)
     return pa.Table.from_arrays(columns, schema=schema)
 
 
@@ -189,9 +211,11 @@ class ParquetSegmentStorage:
             )
             for record in validated_without_entitlement
         )
-        record_payloads = [record.model_dump(mode="json") for record in validated]
+        record_payloads = [
+            storage_record_canonical_payload(record) for record in validated
+        ]
         canonical_rows = "\n".join(
-            record.model_dump_json() for record in validated
+            storage_record_canonical_json(record) for record in validated
         ).encode("utf-8")
         digest = hashlib.sha256(canonical_rows).hexdigest()
         segment_id = f"segment:{digest}"
@@ -952,13 +976,16 @@ class DuckDBHistoryReader:
                     raise StorageReadError(
                         "manifest record/revision index is missing a replay row"
                     )
+                published_index: list[object] = [index[0], index[1], index[2]]
+                if index[3] is not None:
+                    published_index.append(index[3])
                 evidence.append(
                     {
                         "authorization_time_utc": entry.authorization_time_utc,
                         "entitlement_fingerprint": entry.entitlement_fingerprint,
                         "entitlement_snapshot_json": entry.entitlement_snapshot_json,
-                        "index": list(index),
-                        "record": record.model_dump(mode="json"),
+                        "index": published_index,
+                        "record": storage_record_canonical_payload(record),
                     }
                 )
         evidence.sort(

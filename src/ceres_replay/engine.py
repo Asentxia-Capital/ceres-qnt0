@@ -24,6 +24,7 @@ from ceres_contracts import (
     StorageRecord,
 )
 from ceres_contracts.contracts import CodeVersion, NanosecondTimestamp
+from ceres_contracts.storage_contracts import storage_record_canonical_payload
 from ceres_registry import Registry, RegistryError, UnverifiedFactError
 from ceres_sentinel import (
     DependencyHealth,
@@ -130,6 +131,8 @@ SentinelRequestFactory = Callable[
 
 def canonical_model_bytes(model: object) -> bytes:
     """Return canonical UTF-8 JSON bytes for exact replay comparisons."""
+    if isinstance(model, StorageRecord):
+        return canonical_payload_bytes(storage_record_canonical_payload(model))
     if not hasattr(model, "model_dump"):
         raise TypeError("model must be a Pydantic model")
     return canonical_payload_bytes(model.model_dump(mode="json"))
@@ -524,7 +527,10 @@ class ReplayEngine:
         canonical_records = [record for _, record in ordered]
         input_sha256 = hashlib.sha256(
             canonical_payload_bytes(
-                [record.model_dump(mode="json") for record in canonical_records]
+                [
+                    storage_record_canonical_payload(record)
+                    for record in canonical_records
+                ]
             )
         ).hexdigest()
         manifest_sha256 = segment_manifest_sha256 or input_sha256

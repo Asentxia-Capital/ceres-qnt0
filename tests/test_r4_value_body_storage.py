@@ -17,13 +17,18 @@ from ceres_contracts import (
     EntitlementRegistry,
     ParquetSegmentStorage,
     ProviderEntitlement,
+    SegmentManifestEntry,
     StorageEntitlementError,
     StorageLayout,
     StorageReadError,
     StorageRecord,
     StorageTransactionError,
 )
-from ceres_contracts.storage_contracts import value_body_digest
+from ceres_contracts.storage_contracts import (
+    storage_record_canonical_json,
+    storage_record_canonical_payload,
+    value_body_digest,
+)
 from ceres_contracts.storage_segments import (
     align_storage_table,
     record_index_row,
@@ -38,6 +43,27 @@ AS_OF = 1_704_067_200_000_000_000
 STORE_TIME = AS_OF + 10
 BODY_A = '{"marker":"synthetic-body","quantity":"2"}'
 BODY_B = '{"marker":"synthetic-body","quantity":"3"}'
+# Pinned from main 84f89d892a75f4863e954558137d30c98692edd8 for the bodyless
+# synthetic storage fixture written at STORE_TIME.
+MAIN_CANONICAL_JSON = (
+    '{"schema_version":"1.0.0","storage_layer":"silver",'
+    '"data_classification":"normalized","source":"synthetic-provider",'
+    '"record_type":"synthetic-option-quote",'
+    '"record_id":"storage-record:synthetic-001",'
+    '"correlation_id":"correlation-storage-001",'
+    '"source_symbol":"SPXW-SYNTHETIC-001","canonical_symbol":"SPXW",'
+    '"sequence_number":1,"revision":0,"event_time_utc":1704067200000000000,'
+    '"provider_time_utc":1704067200000000001,'
+    '"received_time_utc":1704067200000000002,'
+    '"available_time_utc":1704067200000000003,'
+    '"entitlement_policy":"entitlement:synthetic-options",'
+    '"payload_json":"{\\"price\\":\\"1.25\\",\\"quantity\\":\\"2\\",'
+    '\\"synthetic\\":true}"}'
+)
+MAIN_SEGMENT_ID = (
+    "segment:be97e6e26dd79ea6c5093e83315aa8c652ca23773665679b94f2268c101c1828"
+)
+MAIN_FINGERPRINT = "6813c80a93874b5c9efb1c54bb03ca1958a62d686102d6e52c71a7d1fbc4166d"
 
 
 def entitlement_fixture(**updates: object) -> EntitlementRegistry:
@@ -420,3 +446,215 @@ def test_sqlite_v2_index_gains_nullable_body_checksum(tmp_path: Path) -> None:
 
     assert "value_body_sha256" in columns
     assert version == 3
+
+
+def legacy_arrow_schema() -> pa.Schema:
+    return pa.schema(
+        [
+            field
+            for field in storage_arrow_schema()
+            if field.name not in {"value_body_json", "value_body_sha256"}
+        ]
+    )
+
+
+def build_version_two_store(root: Path) -> StorageRecord:
+    """Build a pre-R4 manifest without opening it through the new writer."""
+
+    record = storage_record_fixture()
+    entitlement = entitlement_fixture().records[0]
+    snapshot = entitlement.model_dump_json()
+    canonical = storage_record_canonical_json(record)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    relative_path = f"silver/synthetic-provider/{digest}.parquet"
+    destination = root / relative_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.Table.from_pylist(
+            [storage_record_canonical_payload(record)],
+            schema=legacy_arrow_schema(),
+        ),
+        destination,
+    )
+    content = destination.read_bytes()
+    entry = SegmentManifestEntry(
+        schema_version="1.0.0",
+        segment_id=f"segment:{digest}",
+        storage_layer="silver",
+        relative_path=relative_path,
+        source=record.source,
+        record_type=record.record_type,
+        entitlement_policy=record.entitlement_policy,
+        entitlement_snapshot_json=snapshot,
+        entitlement_fingerprint=hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
+        authorization_time_utc=STORE_TIME,
+        sequence_start=record.sequence_number,
+        sequence_end=record.sequence_number,
+        event_time_start_utc=record.event_time_utc,
+        event_time_end_utc=record.event_time_utc,
+        available_time_start_utc=record.available_time_utc,
+        available_time_end_utc=record.available_time_utc,
+        row_count=1,
+        byte_size=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        created_time_utc=STORE_TIME,
+    )
+    database = root / "state" / "storage.sqlite3"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    connection = apsw.Connection(str(database))
+    connection.execute(
+        """
+        CREATE TABLE segment_manifest (
+            segment_id TEXT PRIMARY KEY,
+            registration_number INTEGER NOT NULL UNIQUE,
+            relative_path TEXT NOT NULL UNIQUE,
+            entry_json TEXT NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE segment_records (
+            storage_layer TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            segment_id TEXT NOT NULL,
+            sequence_number INTEGER NOT NULL,
+            PRIMARY KEY (storage_layer, record_id, revision),
+            FOREIGN KEY (segment_id) REFERENCES segment_manifest(segment_id)
+        ) WITHOUT ROWID
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO segment_manifest
+            (segment_id, registration_number, relative_path, entry_json)
+        VALUES (?, ?, ?, ?)
+        """,
+        (entry.segment_id, 1, entry.relative_path, entry.model_dump_json()),
+    )
+    connection.execute(
+        """
+        INSERT INTO segment_records
+            (storage_layer, record_id, revision, segment_id, sequence_number)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            record.storage_layer,
+            record.record_id,
+            record.revision,
+            entry.segment_id,
+            record.sequence_number,
+        ),
+    )
+    connection.execute("PRAGMA user_version=2")
+    connection.close()
+    return record
+
+
+@P1_STORAGE_01
+def test_bodyless_canonical_json_matches_main() -> None:
+    record = storage_record_fixture()
+    rendered = storage_record_canonical_json(record)
+    assert rendered == MAIN_CANONICAL_JSON
+    assert "value_body_json" not in rendered
+    assert '"source_symbol":"SPXW-SYNTHETIC-001"' in rendered
+    bodied = record_with_body(BODY_A)
+    bodied_json = storage_record_canonical_json(bodied)
+    assert '"value_body_json":' in bodied_json
+    assert '"value_body_sha256":' in bodied_json
+    payload = storage_record_canonical_payload(record)
+    assert "value_body_json" not in payload
+    assert payload["source_symbol"] == "SPXW-SYNTHETIC-001"
+
+
+@P1_STORAGE_04
+def test_version_two_store_reads_before_any_writer_open(tmp_path: Path) -> None:
+    record = build_version_two_store(tmp_path)
+    database = tmp_path / "state" / "storage.sqlite3"
+    reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+    fingerprint = reader.manifest_fingerprint(
+        "silver",
+        "synthetic-provider",
+        available_from_utc=AS_OF,
+        available_to_utc=AS_OF + 10,
+    )
+    table = reader.read(
+        "silver",
+        "synthetic-provider",
+        available_from_utc=AS_OF,
+        available_to_utc=AS_OF + 10,
+        entitlement=entitlement_fixture(),
+        as_of_utc=STORE_TIME,
+    )
+    version = next(apsw.Connection(str(database)).execute("PRAGMA user_version"))[0]
+
+    assert fingerprint == MAIN_FINGERPRINT
+    assert table.column("record_id").to_pylist() == [record.record_id]
+    assert table.column("value_body_json").to_pylist() == [None]
+    assert version == 2
+
+
+@P1_STORAGE_04
+def test_retry_of_main_written_segment_returns_the_same_entry(tmp_path: Path) -> None:
+    record = build_version_two_store(tmp_path)
+    with ParquetSegmentStorage(tmp_path) as storage:
+        entry = storage.write_segment(
+            (record,),
+            entitlement_fixture(),
+            STORE_TIME,
+        )
+        again = storage.write_segment(
+            (record,),
+            entitlement_fixture(),
+            STORE_TIME,
+        )
+        fingerprint = DuckDBHistoryReader(StorageLayout(tmp_path)).manifest_fingerprint(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=AS_OF + 10,
+        )
+
+    assert entry.segment_id == MAIN_SEGMENT_ID
+    assert again.segment_id == entry.segment_id
+    assert fingerprint == MAIN_FINGERPRINT
+    assert len(list((tmp_path / "silver").rglob("*.parquet"))) == 1
+
+
+@P1_STORAGE_04
+def test_read_only_refuses_schema_newer_than_supported(tmp_path: Path) -> None:
+    database = tmp_path / "storage.sqlite3"
+    connection = apsw.Connection(str(database))
+    connection.execute("PRAGMA user_version=4")
+    connection.close()
+
+    with pytest.raises(StorageReadError, match="unsupported storage schema version"):
+        SqliteStorage(database, initialize=False, read_only=True)
+
+
+@P1_STORAGE_04
+def test_align_rejects_unknown_columns_and_type_changes() -> None:
+    legacy = pa.Table.from_pylist(
+        [storage_record_canonical_payload(storage_record_fixture())],
+        schema=legacy_arrow_schema(),
+    )
+    aligned = align_storage_table(legacy)
+    assert aligned.column("value_body_json").to_pylist() == [None]
+    assert aligned.column("value_body_sha256").to_pylist() == [None]
+
+    extra = legacy.append_column("smuggled", pa.array(["nope"]))
+    with pytest.raises(StorageReadError, match="unsupported columns"):
+        align_storage_table(extra)
+
+    half = aligned.drop("value_body_sha256")
+    with pytest.raises(StorageReadError, match="missing columns"):
+        align_storage_table(half)
+
+    mismatched = legacy.set_column(
+        legacy.schema.get_field_index("sequence_number"),
+        "sequence_number",
+        pa.array(["1"]),
+    )
+    with pytest.raises(StorageReadError, match="has type"):
+        align_storage_table(mismatched)

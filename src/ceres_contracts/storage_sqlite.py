@@ -26,6 +26,7 @@ from .storage_contracts import (
     OutboxMessage,
     SegmentManifestEntry,
     StorageRecord,
+    storage_record_canonical_json,
 )
 from .storage_io import fsync_directory, fsync_file
 
@@ -72,6 +73,8 @@ class SqliteStorage:
             flags |= apsw.SQLITE_OPEN_CREATE
         try:
             self.connection = apsw.Connection(str(self.path), flags=flags)
+            if read_only:
+                self._reject_newer_read_only_schema()
             if not read_only:
                 self._configure_connection()
                 if initialize:
@@ -82,6 +85,15 @@ class SqliteStorage:
             self._release_writer_lock()
             raise
         self.clock_ns = clock_ns
+
+    def _reject_newer_read_only_schema(self) -> None:
+        schema_version = int(next(self.connection.execute("PRAGMA user_version"))[0])
+        if schema_version > STORAGE_SCHEMA_VERSION:
+            from .storage_segments import StorageReadError
+
+            raise StorageReadError(
+                f"unsupported storage schema version: {schema_version}"
+            )
 
     def _configure_connection(self) -> None:
         self.connection.set_busy_timeout(5000)
@@ -869,7 +881,7 @@ class SqliteStorage:
         ):
             raise StorageTransactionError("manifest available times must be ordered")
         canonical_rows = "\n".join(
-            record.model_dump_json() for record in records
+            storage_record_canonical_json(record) for record in records
         ).encode("utf-8")
         payload_digest = hashlib.sha256(canonical_rows).hexdigest()
         expected_path = f"{entry.storage_layer}/{entry.source}/{payload_digest}.parquet"
@@ -924,22 +936,35 @@ class SqliteStorage:
         self,
         segment_id: str,
     ) -> tuple[SegmentIndexRow, ...]:
-        return tuple(
-            (
-                str(row[0]),
-                int(row[1]),
-                int(row[2]),
-                None if row[3] is None else str(row[3]),
-            )
-            for row in self.connection.execute(
-                """
+        columns = {
+            str(row[1])
+            for row in self.connection.execute("PRAGMA table_info(segment_records)")
+        }
+        if "value_body_sha256" in columns:
+            query = """
                 SELECT record_id, revision, sequence_number, value_body_sha256
                 FROM segment_records
                 WHERE segment_id = ?
                 ORDER BY sequence_number, record_id, revision
-                """,
-                (segment_id,),
+                """
+            return tuple(
+                (
+                    str(row[0]),
+                    int(row[1]),
+                    int(row[2]),
+                    None if row[3] is None else str(row[3]),
+                )
+                for row in self.connection.execute(query, (segment_id,))
             )
+        query = """
+            SELECT record_id, revision, sequence_number
+            FROM segment_records
+            WHERE segment_id = ?
+            ORDER BY sequence_number, record_id, revision
+            """
+        return tuple(
+            (str(row[0]), int(row[1]), int(row[2]), None)
+            for row in self.connection.execute(query, (segment_id,))
         )
 
     def integrity_check(self) -> tuple[str, ...]:
