@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -234,7 +235,9 @@ def test_key_never_appears_in_output_logs_or_errors(
 
 
 def test_import_with_app_key_module_does_not_load_sdk():
-    env = {"PYTHONPATH": str(ROOT / "src")}
+    # Keep the parent environment: Windows needs USERPROFILE/SYSTEMROOT, and
+    # the module resolves its default key path from the home directory.
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     subprocess.run(
         [
             sys.executable,
