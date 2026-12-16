@@ -176,7 +176,99 @@ def price_feature_specs(
     )
 
 
-FEATURE_CATALOG: tuple[FeatureSpec, ...] = price_feature_specs()
+def cross_vol_feature_specs() -> tuple[FeatureSpec, ...]:
+    """PROPOSAL: cross-market and volatility blueprint families."""
+    rows = (
+        ("xmkt.es_spx_raw_basis", "Signed ES minus SPX basis."),
+        (
+            "xmkt.es_implied_carry_act360",
+            "(ES / SPX - 1) * 360 / calendar days to verified expiry; "
+            "no dividend assumption.",
+        ),
+        (
+            "xmkt.es_implied_financing",
+            "((ES + D) / SPX - 1) * 360 / days; D covers the "
+            "spot exchange date through verified expiry.",
+        ),
+        (
+            "xmkt.es_fair_value",
+            "SPX * (1 + r * days / 360) - D; requires a declared "
+            "ACT/360 rate and complete scoped dividend evidence.",
+        ),
+        ("xmkt.es_richness", "ES less the forward estimate."),
+        (
+            "xmkt.roll_implied_carry",
+            "(F_far / F_near - 1) * 360 / calendar days between "
+            "verified expiries; no dividends required.",
+        ),
+        (
+            "xmkt.roll_implied_financing",
+            "((F_far - F_near) + D_between) / F_near * 360 / days; "
+            "include only near expiry < ex-date <= far expiry.",
+        ),
+        ("xmkt.spx_spy_ratio", "Synchronized SPX divided by SPY."),
+        (
+            "xmkt.es_spx_agreement",
+            "Completed k-bar returns: 0 Agreement, 1 Disagreement, "
+            "2 No meaningful relationship below the configured minimum; "
+            "missing evidence is Insufficient data. No causal claim.",
+        ),
+        (
+            "vol.vix9d_norm",
+            "VIX9D * sqrt((9 / 365) / (TD_eff / 252)); "
+            "TD_eff = trading days + w * nontrading days after as-of date.",
+        ),
+        (
+            "vol.vix_norm",
+            "VIX * sqrt((30 / 365) / (TD_eff / 252)); "
+            "TD_eff = trading days + w * nontrading days after as-of date.",
+        ),
+        ("vol.vix9d_vix_ratio_norm", "Ratio of calendar-normalized volatilities."),
+        ("vol.vix3m_vix_ratio", "Raw VIX3M divided by VIX."),
+        ("vol.vx1_minus_vix", "Synchronized VX midpoint minus VIX."),
+        ("vol.vx1_daily_roll", "VX basis divided by proxy business days."),
+        ("vol.spot_up_vol_up", "Joint positive spot and volatility return code."),
+    )
+    return tuple(
+        FeatureSpec(
+            name=name,
+            group="xmkt" if name.startswith("xmkt.") else "vol",
+            definition=description,
+            inputs=(
+                "admitted synchronized observations",
+                "capabilities and stream watermarks",
+                "verified registry sessions and contract dates",
+                "explicit configuration and as-of clock",
+                "ACT/360 rate and scoped dividends when required",
+            ),
+            event_time_rule="Past-only synchronization with explicit "
+            "availability clock.",
+            warm_up=(
+                "Configured k+1 contiguous, synchronized completed bars."
+                if name in {"xmkt.es_spx_agreement", "vol.spot_up_vol_up"}
+                else "Synchronized positive levels and required verified facts; "
+                "calendar coverage for the entire horizon."
+            ),
+            missing_data_behavior="Refuse missing, stale, invalid or "
+            "unverified inputs.",
+            cadence="Each visible observation or explicit clock change.",
+            version="feature:1",
+            tests=("P2-FEATURES-09", "tests/test_p2_features_cross_vol.py"),
+            owner="CERES",
+            rationale="PROPOSAL: descriptive context without causality.",
+            limitations="Calendar normalization is heuristic; Cboe business "
+            "days are a VX proxy.",
+            expected_range="Finite; sign and units follow definition.",
+        )
+        for name, description in rows
+    )
+
+
+FEATURE_CATALOG: tuple[FeatureSpec, ...] = tuple(
+    sorted(
+        price_feature_specs() + cross_vol_feature_specs(), key=lambda item: item.name
+    )
+)
 
 
 def validate_catalog(catalog: Sequence[FeatureSpec]) -> None:
