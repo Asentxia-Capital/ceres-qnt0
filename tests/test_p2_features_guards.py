@@ -193,13 +193,12 @@ def test_option_series_are_not_misclassified_as_index_levels(operation):
     assert result.reason_codes == ("UNDERLYING_OR_FUTURE_REQUIRED",)
 
 
-# R1 revisions start 2026-12-15 00:00 local time. One minute before ET
-# midnight, the prior still-unverified revisions are in effect
-# (23:59 ET is 22:59 CT).
+# One minute before the 2026-12-15 revision. ES and NQ stay unverified.
+# SPY and QQQ use the bound 2026-12-11 revision.
 BEFORE_R1 = 1_797_310_740_000_000_000  # Dec 14, 2026 23:59 America/New_York.
 
 
-@pytest.mark.parametrize("symbol", ["ES", "NQ", "SPY", "QQQ"])
+@pytest.mark.parametrize("symbol", ["ES", "NQ"])
 def test_real_unverified_calendars_remain_insufficient(symbol):
     result = guard_instrument(
         stream(symbol, "bar"),
@@ -389,8 +388,9 @@ def test_real_calendar_coverage_and_plain_exchange_error(monkeypatch):
     assert spy_calendar.status == "OK"
     assert spy_calendar.value is not None
     assert spy_calendar.value.document.calendar_id == "nyse-arca-core:2026-12-15"
-    # Before the R1 revision, SPY still has no verified calendar.
-    assert bindings.calendar("SPY", BEFORE_R1).value is None
+    prior = bindings.calendar("SPY", BEFORE_R1)
+    assert prior.value is not None
+    assert prior.value.document.calendar_id == "nyse-arca-core:2023-06-01"
 
     def failed(*args):
         raise RegistryError("synthetic plain base error")

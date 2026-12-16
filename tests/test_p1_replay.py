@@ -1579,12 +1579,12 @@ def test_direct_replay_enforces_closed_session_and_unregistered_entitlement() ->
 
 @P1_REPLAY_04
 def test_direct_replay_fails_closed_on_unverified_calendar_fact() -> None:
-    # spy:2026-12-11 still has no verified session. Earlier dates bind the
-    # historical calendar.
+    # vix.session stays todo-verify. SPY and QQQ core sessions from
+    # 2023-06-01 are verified, including the 2026-12-11 revisions.
     record = storage_record(
         1,
         event_time_utc=local_to_utc_ns(
-            dt.date(2026, 12, 12),
+            dt.date(2026, 12, 15),
             "12:00",
             ZoneInfo("America/New_York"),
         ),
@@ -1592,9 +1592,9 @@ def test_direct_replay_fails_closed_on_unverified_calendar_fact() -> None:
     event = MarketEvent.model_validate_json(record.payload_json)
     spy_event = event.model_copy(
         update={
-            "event_id": "event:spy-unverified",
-            "source_symbol": "SPY-SYNTHETIC",
-            "canonical_symbol": "SPY",
+            "event_id": "event:vix-unverified",
+            "source_symbol": "VIX-SYNTHETIC",
+            "canonical_symbol": "VIX",
         }
     )
     spy_record = record.model_copy(

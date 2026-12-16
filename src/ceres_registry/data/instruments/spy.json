@@ -1,6 +1,6 @@
 {
   "registry_version": "1",
-  "evidence_note": "effective_from_local is the date these fields were checked. No product-listing start date was confirmed.",
+  "evidence_note": "Core-session binding only, same hours citation as spy:2023-06-01. Other ETF facts remain TODO: verify.",
   "series_id": "spy",
   "revision_id": "spy:2026-12-11",
   "instrument_id": "spy:2026-12-11",
@@ -55,13 +55,18 @@
     "fact_id": "spy.last-trading",
     "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
   },
-  "session_calendar_series": null,
+  "session_calendar_series": "nyse-arca-core",
   "session": {
-    "status": "todo-verify",
+    "status": "verified",
     "fact_id": "spy.session",
-    "value": null,
-    "citations": [],
-    "note": "No official Cboe or CME specification for this ETF underlying was confirmed. Cboe publishes SPY option terms on a comparison page; those terms are not applied to the ETF."
+    "value": "nyse-arca-core",
+    "citations": [
+      {
+        "url": "https://www.nyse.com/trade/hours-calendars",
+        "accessed": "2026-12-16",
+        "quote": "NYSE Arca Equities Core Trading Session: 9:30 a.m. to 4:00 p.m. ET."
+      }
+    ]
   },
   "effective_from_local": {
     "date": "2026-12-11",
@@ -74,5 +79,11 @@
     "timezone": "America/New_York"
   },
   "source": null,
-  "citations": []
+  "citations": [
+    {
+      "url": "https://www.nyse.com/trade/hours-calendars",
+      "accessed": "2026-12-16",
+      "quote": "NYSE Arca Equities Core Trading Session: 9:30 a.m. to 4:00 p.m. ET."
+    }
+  ]
 }
