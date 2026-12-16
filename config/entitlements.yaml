@@ -130,6 +130,7 @@ records:
     retention_days: null
     rate_limits:
       - "Planned flow source, not yet wired."
+      - "U1 read client stays fail-closed while this row is disabled."
     live_history_schema_consistent: "unknown"
     verification_status: "owner-confirmed"
     evidence_refs:
