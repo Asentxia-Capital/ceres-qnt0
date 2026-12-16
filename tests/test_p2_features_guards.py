@@ -193,12 +193,40 @@ def test_option_series_are_not_misclassified_as_index_levels(operation):
     assert result.reason_codes == ("UNDERLYING_OR_FUTURE_REQUIRED",)
 
 
+# R1 revisions start 2026-12-15 00:00 local time. One minute before ET
+# midnight, the prior still-unverified revisions are in effect
+# (23:59 ET is 22:59 CT).
+BEFORE_R1 = 1_797_310_740_000_000_000  # Dec 14, 2026 23:59 America/New_York.
+
+
 @pytest.mark.parametrize("symbol", ["ES", "NQ", "SPY", "QQQ"])
 def test_real_unverified_calendars_remain_insufficient(symbol):
     result = guard_instrument(
-        stream(symbol, "bar"), "vwap", FeatureBindings(load_registry()), as_of_utc=NOW
+        stream(symbol, "bar"),
+        "vwap",
+        FeatureBindings(load_registry()),
+        as_of_utc=BEFORE_R1,
     )
     assert result.status == "INSUFFICIENT_DATA"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "calendar_id"),
+    [
+        ("ES", "cme-globex-equity-index:2026-12-15"),
+        ("NQ", "cme-globex-equity-index:2026-12-15"),
+        ("SPY", "nyse-arca-core:2026-12-15"),
+        ("QQQ", "nasdaq-core:2026-12-15"),
+    ],
+)
+def test_r1_verified_calendars_resolve_and_pass_instrument_guard(symbol, calendar_id):
+    bindings = FeatureBindings(load_registry())
+    calendar = bindings.calendar(symbol, NOW)
+    assert calendar.status == "OK"
+    assert calendar.value is not None
+    assert calendar.value.document.calendar_id == calendar_id
+    result = guard_instrument(stream(symbol, "bar"), "vwap", bindings, as_of_utc=NOW)
+    assert result.status == "OK" and result.value is True
 
 
 @pytest.mark.parametrize("symbol", ["ES", "NQ", "SPY", "QQQ"])
@@ -357,7 +385,12 @@ def test_real_calendar_coverage_and_plain_exchange_error(monkeypatch):
     assert bindings.exchange_open("SPX", dt.date(2026, 12, 12), NOW).value is False
     assert bindings.is_session_open("SPX", "rth", NOW).value is True
     assert bindings.multiplier("SPX", NOW).value == Decimal(100)
-    assert bindings.calendar("SPY", NOW).value is None
+    spy_calendar = bindings.calendar("SPY", NOW)
+    assert spy_calendar.status == "OK"
+    assert spy_calendar.value is not None
+    assert spy_calendar.value.document.calendar_id == "nyse-arca-core:2026-12-15"
+    # Before the R1 revision, SPY still has no verified calendar.
+    assert bindings.calendar("SPY", BEFORE_R1).value is None
 
     def failed(*args):
         raise RegistryError("synthetic plain base error")
