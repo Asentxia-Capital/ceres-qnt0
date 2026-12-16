@@ -20,6 +20,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from p2_features_fixtures import (
     BASE,
+    make_disposition,
     run_records,
     run_stream,
     storage_record,
@@ -61,6 +62,7 @@ from ceres_replay import (
     ReplayEventDisposition,
     canonical_model_bytes,
 )
+from ceres_replay.engine import ReplayEngine
 from ceres_replay.models import canonical_payload_bytes
 
 P2_FEATURES_01 = pytest.mark.__getattr__("P2-FEATURES-01")
@@ -1651,6 +1653,319 @@ def test_checkpoint_rejects_wrong_key_config_and_flipped_byte() -> None:
     )
     with pytest.raises(FeatureIntegrityError, match="sha256"):
         open_checkpoint(flipped, cfg, revs, KEY)
+
+
+@P2_FEATURES_02
+def test_first_seen_positive_revision_from_replay_is_admitted() -> None:
+    record = storage_record(1, revision=1, record_id="event:first-rev")
+    result = run_records((record,), as_of_utc=END)
+    assert result.state.dispositions[0].classifications == ("accepted",)
+    batch = admit(
+        (result.state.dispositions,),
+        bodies_for((record,)),
+        as_of_utc=END,
+        config=config(),
+    )
+    assert batch.logs[0].observations[0].revision == 1
+    assert batch.logs[0].highest_revisions == (("event:first-rev", 1),)
+
+
+@P2_FEATURES_02
+def test_late_lower_revision_after_eviction_is_refused() -> None:
+    """A retired higher revision still refuses an accepted lower copy.
+
+    Cold admit, resume, and checkpoint resume share the high-water mark.
+    """
+    record_id = "event:evicted"
+    original = storage_record(1, sequence=1, record_id=record_id)
+    revised = storage_record(
+        2,
+        sequence=2,
+        revision=1,
+        record_id=record_id,
+        event_time_utc=original.event_time_utc,
+        available_time_utc=original.available_time_utc + 10,
+    )
+    extras = tuple(
+        storage_record(index, sequence=index, record_id=f"event:later-{index}")
+        for index in range(3, 6)
+    )
+    records = (original, revised, *extras)
+    result = run_records(records, as_of_utc=END)
+    covered = extras[-1].available_time_utc
+    mid = revised.available_time_utc
+    head_rows = tuple(
+        row
+        for row in result.state.dispositions
+        if row.storage_record.available_time_utc <= mid
+    )
+    tail_rows = tuple(
+        row
+        for row in result.state.dispositions
+        if row.storage_record.available_time_utc > mid
+    )
+    bodies = bodies_for(records)
+    cfg = config(limit=1)
+    revs = ("calendar:cboe-us-options:r1",)
+    cold = admit(
+        (result.state.dispositions,),
+        bodies,
+        as_of_utc=covered,
+        config=cfg,
+    )
+    head = admit((head_rows,), bodies, as_of_utc=mid, config=cfg)
+    resumed = admit_next(head, (tail_rows,), bodies, as_of_utc=covered, config=cfg)
+    opened = open_checkpoint(seal_checkpoint(head, cfg, revs, KEY), cfg, revs, KEY)
+    from_checkpoint = admit_next(
+        opened,
+        (tail_rows,),
+        bodies,
+        as_of_utc=covered,
+        config=cfg,
+    )
+    assert batch_bytes(cold) == batch_bytes(resumed) == batch_bytes(from_checkpoint)
+    assert cold.logs[0].observations[0].record_id == extras[-1].record_id
+    assert (record_id, 1) in cold.logs[0].highest_revisions
+    late_record = original.model_copy(update={"available_time_utc": covered + 10})
+    late = make_disposition(late_record)
+    assert late.classifications == ("accepted",)
+    late_time = covered + 20
+    sealed_cold = open_checkpoint(
+        seal_checkpoint(cold, cfg, revs, KEY),
+        cfg,
+        revs,
+        KEY,
+    )
+    for prior, runs in (
+        (None, (result.state.dispositions + (late,),)),
+        (cold, ((late,),)),
+        (sealed_cold, ((late,),)),
+    ):
+        with pytest.raises(
+            FeatureIntegrityError,
+            match="below the highest revision seen",
+        ):
+            admit_next(prior, runs, bodies, as_of_utc=late_time, config=cfg)
+
+
+@P2_FEATURES_02
+def test_retained_superseded_hash_matches_on_resume_and_cold_admit() -> None:
+    """A retained superseded key keeps its hash, so resume matches cold admit."""
+    original = storage_record(1, sequence=1, record_id="event:corrected")
+    revised = storage_record(
+        2,
+        sequence=2,
+        revision=1,
+        record_id="event:corrected",
+        event_time_utc=original.event_time_utc,
+        available_time_utc=original.available_time_utc + 10,
+    )
+    records = (original, revised)
+    result = run_records(records, as_of_utc=END)
+    covered = revised.available_time_utc
+    late_time = covered + 20
+    original_row = next(
+        row for row in result.state.dispositions if row.storage_record.revision == 0
+    )
+    late = original_row.model_copy(
+        update={
+            "storage_record": original_row.storage_record.model_copy(
+                update={"available_time_utc": covered + 10}
+            )
+        }
+    )
+    bodies = bodies_for(records)
+    cfg = config(limit=5)
+    cold = admit(
+        (result.state.dispositions + (late,),),
+        bodies,
+        as_of_utc=late_time,
+        config=cfg,
+    )
+    first = admit(
+        (result.state.dispositions,),
+        bodies,
+        as_of_utc=covered,
+        config=cfg,
+    )
+    assert body_key(original) in first.logs[0].superseded
+    assert first.logs[0].superseded_body_sha256[0][0] == body_key(original)
+    resumed = admit_next(
+        first,
+        ((late,),),
+        bodies,
+        as_of_utc=late_time,
+        config=cfg,
+    )
+    assert batch_bytes(resumed) == batch_bytes(cold)
+    conflict = dict(bodies)
+    conflict[body_key(original)] = body_for(original, bid="1.00")
+    with pytest.raises(FeatureIntegrityError, match="unknown or differs"):
+        admit_next(
+            first,
+            ((late,),),
+            conflict,
+            as_of_utc=late_time,
+            config=cfg,
+        )
+
+
+@P2_FEATURES_02
+def test_capped_superseded_key_fails_closed_on_cold_admit_and_resume() -> None:
+    """Capped-out keys are not hashed, so cold admit and resume both fail closed."""
+    original = storage_record(1, sequence=1, record_id="event:corrected")
+    revisions = tuple(
+        storage_record(
+            index,
+            sequence=index,
+            revision=index - 1,
+            record_id="event:corrected",
+            event_time_utc=original.event_time_utc,
+            available_time_utc=original.available_time_utc + index,
+        )
+        for index in range(2, 4)
+    )
+    records = (original, *revisions)
+    result = run_records(records, as_of_utc=END)
+    covered = revisions[-1].available_time_utc
+    late_time = covered + 20
+    original_row = next(
+        row for row in result.state.dispositions if row.storage_record.revision == 0
+    )
+    late = original_row.model_copy(
+        update={
+            "storage_record": original_row.storage_record.model_copy(
+                update={"available_time_utc": covered + 10}
+            )
+        }
+    )
+    bodies = bodies_for(records)
+    small = config(limit=1)
+    first = admit(
+        (result.state.dispositions,),
+        bodies,
+        as_of_utc=covered,
+        config=small,
+    )
+    assert body_key(original) not in first.logs[0].superseded
+    with pytest.raises(FeatureIntegrityError, match="capped superseded"):
+        admit(
+            (result.state.dispositions + (late,),),
+            bodies,
+            as_of_utc=late_time,
+            config=small,
+        )
+    with pytest.raises(FeatureIntegrityError, match="capped superseded"):
+        admit_next(
+            first,
+            ((late,),),
+            bodies,
+            as_of_utc=late_time,
+            config=small,
+        )
+
+
+@P2_FEATURES_02
+def test_merge_key_hash_breaks_ties_like_replay() -> None:
+    left = storage_record(1, sequence=4, record_id="event:tie")
+    right = left.model_copy(
+        update={"payload_json": left.payload_json.replace('"green"', '"amber"', 1)}
+    )
+    assert disposition_merge_key(left)[:-1] == disposition_merge_key(right)[:-1]
+    assert disposition_merge_key(left)[-1] != disposition_merge_key(right)[-1]
+    by_feature = sorted((right, left), key=disposition_merge_key)
+    by_replay = sorted((right, left), key=ReplayEngine._record_sort_key)
+    assert [row.payload_json for row in by_feature] == [
+        row.payload_json for row in by_replay
+    ]
+    assert [disposition_merge_key(row)[-1] for row in by_feature] == sorted(
+        disposition_merge_key(row)[-1] for row in (left, right)
+    )
+    again = sorted((left, right), key=disposition_merge_key)
+    assert [row.payload_json for row in again] == [
+        row.payload_json for row in by_feature
+    ]
+    sequenced = left.model_copy(update={"sequence_number": left.sequence_number + 1})
+    sourced = left.model_copy(update={"source": "synthetic-other"})
+    revised = left.model_copy(update={"revision": left.revision + 1})
+    assert disposition_merge_key(left)[:7] == disposition_merge_key(sequenced)[:7]
+    assert disposition_merge_key(left)[7] != disposition_merge_key(sequenced)[7]
+    assert disposition_merge_key(left)[:4] == disposition_merge_key(sourced)[:4]
+    assert disposition_merge_key(left)[4] != disposition_merge_key(sourced)[4]
+    assert disposition_merge_key(left)[:9] == disposition_merge_key(revised)[:9]
+    assert disposition_merge_key(left)[9] != disposition_merge_key(revised)[9]
+    for other in (sequenced, sourced, revised):
+        feature_sorted = sorted((other, left), key=disposition_merge_key)
+        replay_sorted = sorted((other, left), key=ReplayEngine._record_sort_key)
+        assert [disposition_merge_key(row) for row in feature_sorted] == [
+            ReplayEngine._record_sort_key(row) for row in replay_sorted
+        ]
+
+
+@P2_FEATURES_02
+def test_recomputed_checkpoint_sha_still_fails_hmac() -> None:
+    records = (storage_record(1),)
+    runs = (run_records(records).state.dispositions,)
+    cfg = config()
+    batch = admit(runs, bodies_for(records), as_of_utc=END, config=cfg)
+    revs = ("calendar:cboe-us-options:r1",)
+    sealed = seal_checkpoint(batch, cfg, revs, KEY)
+    tampered_batch = sealed.batch.model_copy(
+        update={"as_of_utc": sealed.batch.as_of_utc + 1}
+    )
+    draft = FeatureCheckpoint.model_construct(
+        schema_version=sealed.schema_version,
+        batch=tampered_batch,
+        config_sha256=sealed.config_sha256,
+        registry_revisions=sealed.registry_revisions,
+        checkpoint_sha256="0" * 64,
+        authentication=sealed.authentication,
+    )
+    payload = draft.model_dump(
+        mode="json",
+        exclude={"checkpoint_sha256", "authentication"},
+    )
+    recomputed = hashlib.sha256(canonical_payload_bytes(payload)).hexdigest()
+    forged = FeatureCheckpoint(
+        schema_version=sealed.schema_version,
+        batch=tampered_batch,
+        config_sha256=sealed.config_sha256,
+        registry_revisions=sealed.registry_revisions,
+        checkpoint_sha256=recomputed,
+        authentication=sealed.authentication,
+    )
+    with pytest.raises(FeatureIntegrityError, match="authentication"):
+        open_checkpoint(forged, cfg, revs, KEY)
+
+
+@P2_FEATURES_02
+def test_checkpoint_schema_1_0_0_is_unsupported() -> None:
+    records = (storage_record(1),)
+    runs = (run_records(records).state.dispositions,)
+    cfg = config()
+    batch = admit(runs, bodies_for(records), as_of_utc=END, config=cfg)
+    revs = ("calendar:cboe-us-options:r1",)
+    sealed = seal_checkpoint(batch, cfg, revs, KEY)
+    assert sealed.schema_version == "1.1.0"
+    assert sealed.batch.logs[0].schema_version == "1.1.0"
+    legacy = sealed.model_dump(mode="json")
+    legacy["schema_version"] = "1.0.0"
+    for log in legacy["batch"]["logs"]:
+        log["schema_version"] = "1.0.0"
+        log.pop("superseded_body_sha256", None)
+        log.pop("highest_revisions", None)
+    with pytest.raises(ValidationError, match="unsupported checkpoint version"):
+        FeatureCheckpoint.model_validate(legacy)
+    constructed = FeatureCheckpoint.model_construct(
+        schema_version="1.0.0",
+        batch=sealed.batch,
+        config_sha256=sealed.config_sha256,
+        registry_revisions=sealed.registry_revisions,
+        checkpoint_sha256=sealed.checkpoint_sha256,
+        authentication=sealed.authentication,
+    )
+    with pytest.raises(FeatureIntegrityError, match="unsupported checkpoint version"):
+        open_checkpoint(constructed, cfg, revs, KEY)
 
 
 # Touch MarketEvent so the import stays available for disposition payloads.

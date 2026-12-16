@@ -682,7 +682,7 @@ def test_authenticated_feature_checkpoint_roundtrip() -> None:
     registry_revs = ("registry:rev1",)
 
     checkpoint = seal_checkpoint(batch, cfg, registry_revs, auth)
-    assert checkpoint.schema_version == "1.0.0"
+    assert checkpoint.schema_version == "1.1.0"
     assert len(checkpoint.checkpoint_sha256) == 64
 
     # Verification passes

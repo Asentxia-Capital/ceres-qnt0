@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
 from types import MappingProxyType
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import (
@@ -36,7 +36,7 @@ from ceres_contracts.contracts import (
 from ceres_quant.models import OptionRight, OptionStyle
 from ceres_registry.errors import CalendarCoverageError, DefinitionNotEffective
 from ceres_registry.registry import load_registry
-from ceres_registry.resolve import exchange_open
+from ceres_registry.resolve import exchange_open, is_early_close
 from ceres_registry.timeutil import local_day_bounds
 from ceres_sentinel.models import SentinelGate, SentinelStatus
 
@@ -424,6 +424,12 @@ class InjectedSessionSchedule(GuardianModel):
 
     Half-days and holiday-shifted settlement are represented by the injected
     timestamps and flags. This record does not store exchange clock literals.
+    When the packaged Cboe calendar covers the session date and
+    ``is_half_day`` disagrees with it, clocks that already match that
+    session keep ``half_day_flag_mismatch`` and take the calendar's
+    half-day value. Clocks that do not match fail closed. A session on
+    or after coverage end sets ``calendar_coverage_missing``.
+    ``model_copy`` runs the same check.
     """
 
     session_date: SessionDate
@@ -443,6 +449,15 @@ class InjectedSessionSchedule(GuardianModel):
     calendar_coverage_missing: bool = Field(default=False, strict=True)
     half_day_flag_mismatch: bool = Field(default=False, strict=True)
     evidence_refs: tuple[NonEmpty, ...] = ()
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> InjectedSessionSchedule:
+        copied = super().model_copy(update=update, deep=deep)
+        return type(copied).model_validate(copied.model_dump())
 
     @model_validator(mode="after")
     def validate_am_settlement_date(self) -> InjectedSessionSchedule:
@@ -466,7 +481,123 @@ class InjectedSessionSchedule(GuardianModel):
                     "AM cutoff session must equal the last Cboe trading day "
                     "before the settlement date"
                 )
+        if not self.calendar_coverage_missing:
+            _align_half_day_with_calendar(self)
         return self
+
+
+_SCHEDULE_TS_FIELDS = (
+    "rth_close_ts",
+    "broker_closeout_start_ts",
+    "dne_deadline_ts",
+    "underlying_reference_close_ts",
+    "expiration_day_trading_close_ts",
+    "expiration_afternoon_start_ts",
+    "prior_day_rth_close_ts",
+    "prior_day_curb_hard_cutoff_ts",
+)
+_SCHEDULE_CLOCK_FIELDS = (
+    "rth_close",
+    "broker_closeout_start",
+    "dne_deadline",
+    "underlying_reference_close",
+    "expiration_day_trading_close",
+    "prior_day_rth_close",
+    "prior_day_curb_hard_cutoff",
+)
+
+
+def _align_half_day_with_calendar(schedule: InjectedSessionSchedule) -> None:
+    """Fail closed when a disagreeing half-day flag has the wrong clocks.
+
+    A date on or after coverage end is not a half-day decision. It sets
+    ``calendar_coverage_missing`` and leaves the caller's flag. A date
+    before coverage keeps the caller's flag.
+    """
+    session = date.fromisoformat(schedule.session_date)
+    registry = None
+    try:
+        registry = load_registry()
+        resolved = registry.select_calendar(
+            "cboe-us-options",
+            local_day_bounds(session, ZoneInfo("America/New_York"))[0],
+        )
+    except DefinitionNotEffective:
+        if registry is None:
+            object.__setattr__(schedule, "calendar_coverage_missing", True)
+            return
+        starts = registry.calendar_coverage_starts("cboe-us-options")
+        if not starts or session >= min(starts):
+            object.__setattr__(schedule, "calendar_coverage_missing", True)
+        return
+    try:
+        calendar_half_day = is_early_close(resolved.document, session)
+    except CalendarCoverageError:
+        coverage_end = date.fromisoformat(resolved.document.coverage_end)
+        if session >= coverage_end:
+            object.__setattr__(schedule, "calendar_coverage_missing", True)
+        return
+    if calendar_half_day == schedule.is_half_day:
+        return
+    dne_unverified = _clocks_match_calendar_session(
+        schedule,
+        session,
+        calendar_half_day,
+    )
+    if dne_unverified is None:
+        raise ValueError(
+            "half-day flag disagrees with the calendar and the clocks do not match"
+        )
+    object.__setattr__(schedule, "is_half_day", calendar_half_day)
+    object.__setattr__(schedule, "half_day_dne_unverified", dne_unverified)
+    object.__setattr__(schedule, "half_day_flag_mismatch", True)
+
+
+def _clocks_match_calendar_session(
+    schedule: InjectedSessionSchedule,
+    session: date,
+    calendar_half_day: bool,
+) -> bool | None:
+    """Return the DNE bit when clocks match one profile, else None."""
+    from ceres_guardian.config import default_schedule_config, exchange_zone
+    from ceres_registry.timeutil import local_to_utc_ns
+
+    config = default_schedule_config()
+    zone = exchange_zone()
+    matched: list[bool] = []
+    for rule in config.profiles:
+        expected: dict[str, int | None] = {}
+        for field in _SCHEDULE_CLOCK_FIELDS:
+            chosen = getattr(rule, field)
+            if calendar_half_day:
+                half_day_clock = getattr(rule, f"half_day_{field}")
+                if half_day_clock is not None:
+                    chosen = half_day_clock
+            if chosen is None:
+                expected[f"{field}_ts"] = None
+            else:
+                expected[f"{field}_ts"] = local_to_utc_ns(
+                    session,
+                    chosen.as_hhmm(),
+                    zone,
+                )
+        rth_close = expected["rth_close_ts"]
+        if rth_close is None:
+            expected["expiration_afternoon_start_ts"] = None
+        else:
+            afternoon = rth_close - config.pin_window_lead_ns
+            if afternoon < 0:
+                continue
+            expected["expiration_afternoon_start_ts"] = afternoon
+        if all(
+            getattr(schedule, name) == expected[name] for name in _SCHEDULE_TS_FIELDS
+        ):
+            matched.append(
+                bool(calendar_half_day and rule.half_day_dne_status == "unverified")
+            )
+    if not matched or any(item != matched[0] for item in matched):
+        return None
+    return matched[0]
 
 
 class ReadOnlySuggestion(GuardianModel):
@@ -525,6 +656,9 @@ class FrozenSourceWatermarks(Mapping[str, int]):
 
     def __len__(self) -> int:
         return len(self._values)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({dict(self._pairs)!r})"
 
     def __setitem__(self, key: str, value: int) -> None:
         raise TypeError("source watermarks are immutable")

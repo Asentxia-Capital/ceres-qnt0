@@ -1695,6 +1695,9 @@ def test_source_watermarks_are_frozen() -> None:
     assert result.source_watermarks.get("absent") is None
     assert len(result.source_watermarks) == 2
     assert set(result.source_watermarks) == {"underlying:SPY", "leg:leg:call"}
+    assert repr(result.source_watermarks) == (
+        "FrozenSourceWatermarks({'underlying:SPY': 11, 'leg:leg:call': 12})"
+    )
     with pytest.raises(TypeError):
         result.source_watermarks._values["underlying:SPY"] = 1
     with pytest.raises(AttributeError):
@@ -1986,11 +1989,11 @@ def test_ambiguous_clock_override_raises_value_error() -> None:
 def test_loaded_revisions_classify_a_select_miss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``_calendars`` is the only way to tell a pre-coverage date from a miss.
+    """Coverage starts tell a pre-coverage date from a miss.
 
-    The public calendar API selects one effective revision. It does not list
-    coverage when ``select_calendar`` raises, so the loaded revisions are
-    read only on that miss.
+    ``calendar_coverage_starts`` lists loaded windows. A registry that does
+    not expose that accessor fails closed. The private calendar store is
+    not read.
     """
     _raise_from_select(monkeypatch, DefinitionNotEffective("patched"))
     config = default_schedule_config()
@@ -2016,6 +2019,107 @@ def test_loaded_revisions_classify_a_select_miss(
         date(2025, 12, 24),
     )
     assert unseen.calendar_coverage_missing is True
+    assert "_calendars" not in (SOURCE / "config.py").read_text(encoding="utf-8")
+    starts = load_registry().calendar_coverage_starts("cboe-us-options")
+    assert starts
+    assert date(2025, 12, 24) < min(starts)
+    assert date(2026, 12, 15) >= min(starts)
+
+
+def _schedule_clocks(source: InjectedSessionSchedule) -> dict[str, object]:
+    return {
+        "rth_close_ts": source.rth_close_ts,
+        "broker_closeout_start_ts": source.broker_closeout_start_ts,
+        "dne_deadline_ts": source.dne_deadline_ts,
+        "underlying_reference_close_ts": source.underlying_reference_close_ts,
+        "expiration_day_trading_close_ts": source.expiration_day_trading_close_ts,
+        "expiration_afternoon_start_ts": source.expiration_afternoon_start_ts,
+        "prior_day_rth_close_ts": source.prior_day_rth_close_ts,
+        "prior_day_curb_hard_cutoff_ts": source.prior_day_curb_hard_cutoff_ts,
+        "half_day_dne_unverified": source.half_day_dne_unverified,
+    }
+
+
+@P2_GUARDIAN_05
+def test_injected_schedule_cross_checks_half_day() -> None:
+    with pytest.raises(ValidationError, match="clocks do not match"):
+        InjectedSessionSchedule(
+            session_date="2026-12-15",
+            is_half_day=True,
+        )
+    half = schedule_for("PHYSICAL_STANDARD", "2026-11-27", is_half_day=True)
+    aligned = InjectedSessionSchedule(
+        session_date="2026-11-27",
+        is_half_day=False,
+        **_schedule_clocks(half),
+    )
+    assert aligned.is_half_day is True
+    assert aligned.half_day_flag_mismatch is True
+    assert aligned.half_day_dne_unverified is True
+    assert aligned.rth_close_ts == half.rth_close_ts
+    agreed = InjectedSessionSchedule(
+        session_date="2026-11-27",
+        is_half_day=True,
+    )
+    assert agreed.is_half_day is True
+    assert agreed.half_day_flag_mismatch is False
+    regular = schedule_for("PHYSICAL_STANDARD", "2026-12-15")
+    with pytest.raises(ValidationError, match="clocks do not match"):
+        InjectedSessionSchedule(
+            session_date="2026-11-27",
+            is_half_day=False,
+            **_schedule_clocks(regular),
+        )
+    copied = half.model_copy(update={"is_half_day": False})
+    assert copied.is_half_day is True
+    assert copied.half_day_flag_mismatch is True
+    assert copied.rth_close_ts == half.rth_close_ts
+    assert copied.half_day_dne_unverified is True
+    with pytest.raises(ValidationError, match="clocks do not match"):
+        half.model_copy(
+            update={
+                "is_half_day": False,
+                "rth_close_ts": regular.rth_close_ts,
+            }
+        )
+    before = InjectedSessionSchedule(
+        session_date="2025-12-24",
+        is_half_day=False,
+    )
+    assert before.is_half_day is False
+    assert before.half_day_flag_mismatch is False
+    assert before.calendar_coverage_missing is False
+    after = InjectedSessionSchedule(
+        session_date="2028-01-03",
+        is_half_day=True,
+    )
+    assert after.calendar_coverage_missing is True
+    assert after.is_half_day is True
+    assert after.half_day_flag_mismatch is False
+
+
+@P2_GUARDIAN_02
+def test_stale_quote_at_age_zero_notes_that_zero_is_still_stale() -> None:
+    as_of = at(DAY, "12:00")
+    result = evaluate_position(
+        request(as_of, quote=underlying(as_of, "110", quality="stale"))
+    )
+    notes = " ".join(result.detail_notes)
+    assert "age 0 seconds" in notes
+    assert "Age 0 seconds is still stale" in notes
+    assert "exceeds the configured" not in notes
+    assert "underlying-price-stale" in result.limitations
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
+    aged = underlying(as_of, "110", quality="stale").model_copy(
+        update={
+            "event_time_utc": as_of - 1_000_000_000,
+            "available_time_utc": as_of - 1_000_000_000,
+        }
+    )
+    aged_notes = " ".join(evaluate_position(request(as_of, quote=aged)).detail_notes)
+    assert "Age 0 seconds" not in aged_notes
+    assert "stale at age 1 seconds" in aged_notes
+    assert "exceeds the configured" not in aged_notes
 
 
 @P2_GUARDIAN_06

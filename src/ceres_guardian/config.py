@@ -216,22 +216,22 @@ def _loaded_cboe_coverage_starts(registry: object) -> tuple[date, ...]:
     """Coverage starts of loaded Cboe revisions, used only after a miss.
 
     ``select_calendar`` raises ``DefinitionNotEffective`` both before the
-    transcribed window and when a patched registry refuses every date. The
-    loaded documents distinguish those cases without a fixed anchor date.
-    A registry that does not expose revisions fails closed.
+    transcribed window and when a patched registry refuses every date.
+    ``Registry.calendar_coverage_starts`` distinguishes those cases. A
+    registry that does not expose that accessor fails closed.
     """
-    grouped = getattr(registry, "_calendars", None)
-    if not isinstance(grouped, dict):
+    reader = getattr(registry, "calendar_coverage_starts", None)
+    if not callable(reader):
         return ()
-    revisions = grouped.get(_CBOE_SERIES)
-    if not isinstance(revisions, tuple):
+    starts = reader(_CBOE_SERIES)
+    if not isinstance(starts, tuple):
         return ()
-    starts: list[date] = []
-    for revision in revisions:
-        raw_start = getattr(getattr(revision, "document", None), "coverage_start", None)
-        if isinstance(raw_start, str):
-            starts.append(date.fromisoformat(raw_start))
-    return tuple(starts)
+    parsed: list[date] = []
+    for item in starts:
+        if not isinstance(item, date):
+            return ()
+        parsed.append(item)
+    return tuple(parsed)
 
 
 def _needs_session_calendar(

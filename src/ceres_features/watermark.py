@@ -61,6 +61,10 @@ BODY_TYPE_BY_RECORD_TYPE: dict[StreamRecordType, type[ObservationBody]] = {
     "rate": RateObservation,
 }
 
+# Stream logs and checkpoints share this version. 1.0.0 has no
+# superseded body hashes and no per-record revision high-water marks.
+CHECKPOINT_SCHEMA_VERSION = "1.1.0"
+
 
 def disposition_merge_key(record: StorageRecord) -> tuple[object, ...]:
     """Sort key for dispositions matching ReplayEngine._record_sort_key."""
@@ -109,8 +113,17 @@ def feature_fresh_until(
     return min(limits)
 
 
+def _reject_unsupported_checkpoint_version(data: object) -> object:
+    """Reject a checkpoint payload from the previous schema."""
+    if isinstance(data, dict):
+        version = data.get("schema_version", CHECKPOINT_SCHEMA_VERSION)
+        if version != CHECKPOINT_SCHEMA_VERSION:
+            raise ValueError("unsupported checkpoint version")
+    return data
+
+
 class StreamLog(CeresBaseModel):
-    schema_version: Literal["1.0.0"] = "1.0.0"
+    schema_version: Literal["1.1.0"] = "1.1.0"
     stream: StreamKey
     observations: tuple[AdmittedObservation, ...] = ()
     superseded: tuple[BodyKey, ...] = ()
@@ -120,6 +133,13 @@ class StreamLog(CeresBaseModel):
     dropped_correction_count: int = Field(default=0, strict=True, ge=0)
     dropped_unadmitted_correction_count: int = Field(default=0, strict=True, ge=0)
     missing_body_keys: tuple[tuple[BodyKey, int], ...] = ()
+    # Hashes of retained superseded keys, following that key sequence.
+    # Keys the retention cap drops are omitted: a later copy cannot be checked.
+    superseded_body_sha256: tuple[tuple[BodyKey, Sha256Checksum], ...] = ()
+    # Highest revision admitted for each record_id, including slots the
+    # retention cap has retired. Sorted by record_id. One integer per id,
+    # not the retired observation.
+    highest_revisions: tuple[tuple[str, int], ...] = ()
     correction_reasons: tuple[
         tuple[
             Literal[
@@ -132,6 +152,27 @@ class StreamLog(CeresBaseModel):
     ] = ()
     last_available_time_utc: NanosecondTimestamp | None = None
     last_sequence_number: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unsupported_version(cls, data: object) -> object:
+        return _reject_unsupported_checkpoint_version(data)
+
+    @model_validator(mode="after")
+    def validate_superseded_hashes(self) -> StreamLog:
+        hashed = tuple(key for key, _digest in self.superseded_body_sha256)
+        if hashed != self.superseded:
+            raise ValueError(
+                "superseded body hashes must follow the superseded key sequence"
+            )
+        record_ids = tuple(record_id for record_id, _revision in self.highest_revisions)
+        if record_ids != tuple(sorted(record_ids)) or len(record_ids) != len(
+            set(record_ids)
+        ):
+            raise ValueError("highest revisions must be sorted by record_id and unique")
+        if any(revision < 0 for _record_id, revision in self.highest_revisions):
+            raise ValueError("highest revision cannot be negative")
+        return self
 
 
 class AdmissionBatch(CeresBaseModel):
@@ -166,6 +207,8 @@ class _MutableStreamLog:
     stream: StreamKey
     observations: list[AdmittedObservation] = field(default_factory=list)
     superseded: list[BodyKey] = field(default_factory=list)
+    superseded_hashes: dict[BodyKey, str] = field(default_factory=dict)
+    highest_revisions: dict[str, int] = field(default_factory=dict)
     log_revision: int = 0
     next_slot: int = 0
     dropped_count: int = 0
@@ -201,21 +244,57 @@ def _run_dispositions(
     return dispositions
 
 
+def _note_highest_revision(
+    highest_revisions: dict[str, int],
+    record_id: str,
+    revision: int,
+) -> None:
+    """Remember the highest revision, including after its slot is retired."""
+    previous = highest_revisions.get(record_id)
+    if previous is None or revision > previous:
+        highest_revisions[record_id] = revision
+
+
+def _drop_superseded_hash(
+    key: BodyKey,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
+) -> None:
+    """Forget a capped-out key so cold admit and resume both fail closed."""
+    superseded_hashes.pop(key, None)
+    seen_body_hashes.pop(key, None)
+
+
 def _without_record_keys(
     superseded: list[BodyKey],
     observation: AdmittedObservation,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
 ) -> list[BodyKey]:
     prefix = (
         observation.stream.source,
         observation.stream.record_type,
         observation.record_id,
     )
-    return [key for key in superseded if key[:3] != prefix]
+    kept: list[BodyKey] = []
+    for key in superseded:
+        if key[:3] == prefix:
+            _drop_superseded_hash(key, superseded_hashes, seen_body_hashes)
+        else:
+            kept.append(key)
+    return kept
 
 
-def _bounded_superseded(superseded: list[BodyKey], limit: int) -> list[BodyKey]:
+def _bounded_superseded(
+    superseded: list[BodyKey],
+    limit: int,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
+) -> list[BodyKey]:
     if len(superseded) <= limit:
         return superseded
+    for key in superseded[:-limit]:
+        _drop_superseded_hash(key, superseded_hashes, seen_body_hashes)
     return list(superseded[-limit:])
 
 
@@ -269,6 +348,13 @@ def admit_next(
                 stream=prior_log.stream,
                 observations=list(prior_log.observations),
                 superseded=list(prior_log.superseded),
+                superseded_hashes={
+                    key: digest for key, digest in prior_log.superseded_body_sha256
+                },
+                highest_revisions={
+                    record_id: revision
+                    for record_id, revision in prior_log.highest_revisions
+                },
                 log_revision=prior_log.log_revision,
                 next_slot=prior_log.next_slot,
                 dropped_count=prior_log.dropped_count,
@@ -288,6 +374,8 @@ def admit_next(
                     obs.revision,
                 )
                 seen_body_hashes[obs_key] = body_sha256(obs.body)
+            for key, digest in prior_log.superseded_body_sha256:
+                seen_body_hashes.setdefault(key, digest)
 
     prior_cutoff = prior.as_of_utc if prior is not None else -1
 
@@ -442,19 +530,20 @@ def admit_next(
             continue
 
         if key in log.superseded:
+            # Retained keys keep the accepted body hash on the log, so resume
+            # reloads it. The same body is ignored. An unknown or different
+            # hash fails closed, matching a cold admit of that same body.
             known_h = seen_body_hashes.get(key)
-            if known_h is not None and known_h != b_hash:
+            if known_h != b_hash:
                 raise FeatureIntegrityError(
-                    "superseded key with differing body sha256 detected"
+                    "superseded key body hash is unknown or differs"
                 )
             continue
 
-        # The retention cap drops older superseded keys. A later record for one
-        # of those keys is not a new observation: the live slot already holds a
-        # higher revision. A different body, or a body we can no longer hash,
-        # fails closed instead of being admitted. A key removed because its
-        # slot left the window is not stored. Replay skips that record at the
-        # prior cutoff, and the body for a stored key does not change.
+        # The retention cap drops older superseded keys and their hashes.
+        # A later copy is not a new observation when a higher revision is
+        # still live. Cold admit forgets the hash at the cap, and resume
+        # never stored it, so both fail closed.
         if any(
             obs.record_id == r.record_id and obs.revision > r.revision
             for obs in log.observations
@@ -462,7 +551,8 @@ def admit_next(
             known_h = seen_body_hashes.get(key)
             if known_h != b_hash:
                 raise FeatureIntegrityError(
-                    "capped superseded key reappeared with a different body"
+                    "capped superseded key reappeared and its body hash "
+                    "is unknown or differs"
                 )
             continue
 
@@ -504,10 +594,13 @@ def admit_next(
                     old_obs.record_id,
                     old_obs.revision,
                 )
+                log.superseded_hashes[old_key] = body_sha256(old_obs.body)
                 log.superseded.append(old_key)
                 log.superseded = _bounded_superseded(
                     log.superseded,
                     config.max_retained_observations_per_stream,
+                    log.superseded_hashes,
+                    seen_body_hashes,
                 )
                 log.log_revision += 1
                 corrected_obs = AdmittedObservation(
@@ -530,6 +623,11 @@ def admit_next(
                     body=body,
                 )
                 log.observations[live_index] = corrected_obs
+                _note_highest_revision(
+                    log.highest_revisions,
+                    r.record_id,
+                    r.revision,
+                )
             else:
                 if key in dropped_body_hashes:
                     if dropped_body_hashes[key] != b_hash:
@@ -551,7 +649,21 @@ def admit_next(
                     log.correction_reasons["CORRECTION_BEYOND_RETENTION"] = (
                         config.reseed_after_observations
                     )
+                _note_highest_revision(
+                    log.highest_revisions,
+                    r.record_id,
+                    r.revision,
+                )
         else:
+            # A first-seen revision is admitted, including one above zero.
+            # Replay keeps that revision only while the record is still in
+            # its own state. After this log retires the slot, an accepted
+            # non-correction below the high-water mark must not open a slot.
+            seen_revision = log.highest_revisions.get(r.record_id)
+            if seen_revision is not None and r.revision < seen_revision:
+                raise FeatureIntegrityError(
+                    "accepted revision is below the highest revision seen"
+                )
             if r.record_type == "bar" and isinstance(body, Bar):
                 for existing in log.observations:
                     if isinstance(existing.body, Bar):
@@ -585,6 +697,11 @@ def admit_next(
                 body=body,
             )
             log.observations.append(new_obs)
+            _note_highest_revision(
+                log.highest_revisions,
+                r.record_id,
+                r.revision,
+            )
             log.next_slot += 1
             log.last_available_time_utc = r.available_time_utc
             log.last_sequence_number = r.sequence_number
@@ -598,8 +715,15 @@ def admit_next(
             evicted = log.observations.pop(0)
             log.dropped_count += 1
             log.superseded = _bounded_superseded(
-                _without_record_keys(log.superseded, evicted),
+                _without_record_keys(
+                    log.superseded,
+                    evicted,
+                    log.superseded_hashes,
+                    seen_body_hashes,
+                ),
                 config.max_retained_observations_per_stream,
+                log.superseded_hashes,
+                seen_body_hashes,
             )
         if log.observations:
             min_slot = log.observations[0].slot
@@ -653,10 +777,14 @@ def admit_next(
 
     frozen_logs = tuple(
         StreamLog(
-            schema_version="1.0.0",
+            schema_version=CHECKPOINT_SCHEMA_VERSION,
             stream=slog.stream,
             observations=tuple(slog.observations),
             superseded=tuple(slog.superseded),
+            superseded_body_sha256=tuple(
+                (key, slog.superseded_hashes[key]) for key in slog.superseded
+            ),
+            highest_revisions=tuple(sorted(slog.highest_revisions.items())),
             log_revision=slog.log_revision,
             next_slot=slog.next_slot,
             dropped_count=slog.dropped_count,
@@ -682,12 +810,17 @@ def admit_next(
 
 
 class FeatureCheckpoint(CeresBaseModel):
-    schema_version: Literal["1.0.0"] = "1.0.0"
+    schema_version: Literal["1.1.0"] = "1.1.0"
     batch: AdmissionBatch
     config_sha256: Sha256Checksum
     registry_revisions: tuple[str, ...]
     checkpoint_sha256: Sha256Checksum
     authentication: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unsupported_version(cls, data: object) -> object:
+        return _reject_unsupported_checkpoint_version(data)
 
     @model_validator(mode="after")
     def validate_checkpoint(self) -> FeatureCheckpoint:
@@ -720,13 +853,13 @@ def seal_checkpoint(
         "batch": batch.model_dump(mode="json"),
         "config_sha256": cfg_sha,
         "registry_revisions": list(sorted_revs),
-        "schema_version": "1.0.0",
+        "schema_version": CHECKPOINT_SCHEMA_VERSION,
     }
     raw_bytes = canonical_payload_bytes(payload)
     chk_sha = hashlib.sha256(raw_bytes).hexdigest()
     auth_sig = authenticator.authenticate(raw_bytes)
     return FeatureCheckpoint(
-        schema_version="1.0.0",
+        schema_version=CHECKPOINT_SCHEMA_VERSION,
         batch=batch,
         config_sha256=cfg_sha,
         registry_revisions=sorted_revs,
@@ -742,6 +875,10 @@ def open_checkpoint(
     authenticator: ReplayCheckpointAuthenticator,
 ) -> AdmissionBatch:
     """Verify and unpack an authenticated FeatureCheckpoint."""
+    if checkpoint.schema_version != CHECKPOINT_SCHEMA_VERSION or any(
+        log.schema_version != CHECKPOINT_SCHEMA_VERSION for log in checkpoint.batch.logs
+    ):
+        raise FeatureIntegrityError("unsupported checkpoint version")
     expected_cfg_sha = config_sha256(config)
     if checkpoint.config_sha256 != expected_cfg_sha:
         raise FeatureIntegrityError("checkpoint config sha256 mismatch")
