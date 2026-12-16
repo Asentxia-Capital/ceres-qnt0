@@ -93,6 +93,7 @@ def flow_feature_specs(
             inputs=(
                 "admitted bars/quotes or local synthetic trades",
                 "stream capabilities",
+                "admission stream watermarks and degradation",
                 "registry session",
                 "explicit clock/anchor",
             ),

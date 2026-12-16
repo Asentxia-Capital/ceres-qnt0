@@ -30,6 +30,7 @@ from ceres_features.models import (
     FeatureValue,
     QuoteObservation,
     StreamKey,
+    StreamWatermark,
 )
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -89,6 +90,8 @@ class FlowInputs(CeresBaseModel):
     bar_capability: StreamCapability | None = None
     quote_capability: StreamCapability | None = None
     trade_capability: StreamCapability | None = None
+    bar_watermark: StreamWatermark | None = None
+    quote_watermark: StreamWatermark | None = None
     bars: tuple[AdmittedObservation, ...] = ()
     quotes: tuple[AdmittedObservation, ...] = ()
     trades: tuple[SyntheticTrade, ...] = ()
@@ -118,6 +121,7 @@ class _Evidence(CeresBaseModel):
     calendar_revision: str | None
     observations: tuple[AdmittedObservation, ...]
     synthetic_trades: tuple[SyntheticTrade, ...]
+    stream_watermarks: tuple[StreamWatermark, ...]
 
 
 def _stamp(day, clock, zone):
@@ -240,6 +244,33 @@ def _quality(observations, stream):
     return None
 
 
+def _admission_refusal(inputs, observations, key, watermark):
+    if watermark is None:
+        return "INSUFFICIENT_DATA", ("STREAM_WATERMARK_MISSING",)
+    if watermark.stream != key:
+        return "INSUFFICIENT_DATA", ("STREAM_WATERMARK_MISMATCH",)
+    if (
+        watermark.last_available_time_utc is not None
+        and watermark.last_available_time_utc > inputs.as_of_utc
+    ):
+        return "INSUFFICIENT_DATA", ("FUTURE_WATERMARK",)
+    if watermark.degraded_reasons:
+        status = (
+            "SEQUENCE_GAP"
+            if "INGEST_GAP" in watermark.degraded_reasons
+            else "INSUFFICIENT_DATA"
+        )
+        return status, watermark.degraded_reasons
+    current = tuple(o for o in observations if o.available_time_utc <= inputs.as_of_utc)
+    if watermark.observation_count != len(
+        current
+    ) or watermark.last_available_time_utc != max(
+        (o.available_time_utc for o in current), default=None
+    ):
+        return "INSUFFICIENT_DATA", ("STREAM_WATERMARK_MISMATCH",)
+    return None
+
+
 def _guard(inputs, operation, observations, capability, bindings):
     key = (
         observations[0].stream
@@ -328,6 +359,16 @@ def _output(
         calendar_revision=revision,
         observations=observations,
         synthetic_trades=trades,
+        stream_watermarks=tuple(
+            sorted(
+                (
+                    w
+                    for w in (inputs.bar_watermark, inputs.quote_watermark)
+                    if w is not None and any(o.stream == w.stream for o in observations)
+                ),
+                key=lambda w: w.stream,
+            )
+        ),
     )
     return FeatureValue(
         name=name,
@@ -346,6 +387,8 @@ def bar_vwap_approx(inputs: FlowInputs, bindings: FeatureBindings) -> FlowFeatur
     name = f"flow.bar_vwap_approx.{inputs.canonical_symbol.lower()}"
     visible = _visible(inputs, inputs.bars)
     key, refusal = _guard(inputs, "vwap", visible, inputs.bar_capability, bindings)
+    if refusal is None:
+        refusal = _admission_refusal(inputs, inputs.bars, key, inputs.bar_watermark)
     if refusal:
         return FlowFeatures(features=(_output(inputs, name, refusal=refusal),))
     window = _session_window(inputs, bindings)
@@ -445,6 +488,33 @@ def cks_increments(quotes: Sequence[QuoteObservation]) -> tuple[Decimal, ...]:
     )
 
 
+def _historical_quote_refusal(observation):
+    body = observation.body
+    if not isinstance(body, QuoteObservation):
+        return "INSUFFICIENT_DATA", ("QUOTE_BODY_REQUIRED",)
+    if (
+        observation.stream.record_type != "quote"
+        or body.canonical_symbol != observation.stream.canonical_symbol
+        or body.record_id != observation.record_id
+        or body.revision != observation.revision
+    ):
+        return "INSUFFICIENT_DATA", ("QUOTE_IDENTITY_MISMATCH",)
+    if not all(
+        v.is_finite() for v in (body.bid, body.ask, body.bid_size, body.ask_size)
+    ):
+        return "INSUFFICIENT_DATA", ("NONFINITE_QUOTE",)
+    reasons = []
+    if body.bid <= 0:
+        reasons.append("ZERO_BID")
+    if body.ask <= 0:
+        reasons.append("ZERO_ASK")
+    if body.bid >= body.ask:
+        reasons.append("CROSSED_OR_LOCKED")
+    if min(body.bid_size, body.ask_size) < 0:
+        reasons.append("NEGATIVE_SIZE")
+    return ("INSUFFICIENT_DATA", tuple(sorted(reasons))) if reasons else None
+
+
 @_fixed_decimal
 def ofi_cks(inputs: FlowInputs, bindings: FeatureBindings) -> FlowFeatures:
     names = (
@@ -453,6 +523,8 @@ def ofi_cks(inputs: FlowInputs, bindings: FeatureBindings) -> FlowFeatures:
     )
     visible = _visible(inputs, inputs.quotes)
     key, refusal = _guard(inputs, "ofi", visible, inputs.quote_capability, bindings)
+    if refusal is None:
+        refusal = _admission_refusal(inputs, inputs.quotes, key, inputs.quote_watermark)
     window = _session_window(inputs, bindings) if refusal is None else None
     if refusal is None and window is None:
         refusal = ("INSUFFICIENT_DATA", ("SESSION_UNKNOWN",))
@@ -466,14 +538,9 @@ def ofi_cks(inputs: FlowInputs, bindings: FeatureBindings) -> FlowFeatures:
     for quote in visible:
         if refusal is not None:
             break
-        # Historical contributors are checked when they became available; the
-        # rolling result's freshness is determined by the newest used record.
-        checked = guard_quote(
-            quote, inputs.quote_capability, as_of_utc=quote.available_time_utc
-        )
-        if checked.value is None:
-            refusal = (checked.status, checked.reason_codes)
-            break
+        # Retained history still needs sanity checks. Its late corrections do
+        # not change B2: freshness uses the newest contributing stream event.
+        refusal = _historical_quote_refusal(quote)
     if refusal:
         return FlowFeatures(
             features=tuple(
@@ -545,6 +612,16 @@ def cvd(inputs: FlowInputs, bindings: FeatureBindings) -> FlowFeatures:
         if not inputs.trade_capability.trade_feed_with_side or t.aggressor is None
     )
     if usable_quotes and fallback:
+        admission = _admission_refusal(
+            inputs, inputs.quotes, quote_cap.stream, inputs.quote_watermark
+        )
+        if admission:
+            return FlowFeatures(
+                features=tuple(
+                    _output(inputs, n, refusal=admission, revision=revision)
+                    for n in names
+                )
+            )
         quotes = tuple(
             q
             for q in quotes

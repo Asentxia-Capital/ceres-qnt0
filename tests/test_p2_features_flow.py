@@ -37,6 +37,7 @@ from ceres_features.models import (
     FeatureIntegrityError,
     QuoteObservation,
     StreamKey,
+    StreamWatermark,
 )
 from ceres_registry import load_registry
 from ceres_registry.timeutil import local_to_utc_ns
@@ -182,7 +183,54 @@ def inputs(*, quotes=(), trades=(), bars=(), now=None, **changes):
         trade_capability=capability("trade", trade_feed_with_side=True),
     )
     data.update(changes)
+    for kind in ("bar", "quote"):
+        field = f"{kind}_watermark"
+        if field not in data:
+            data[field] = watermark(
+                data["bars" if kind == "bar" else "quotes"],
+                data["as_of_utc"],
+                data[f"{kind}_capability"].stream
+                if data[f"{kind}_capability"]
+                else stream(kind),
+            )
     return FlowInputs(**data)
+
+
+def watermark(records, clock, key):
+    current = tuple(o for o in records if o.available_time_utc <= clock)
+    return StreamWatermark(
+        stream=current[0].stream if current else key,
+        last_available_time_utc=max(
+            (o.available_time_utc for o in current), default=None
+        ),
+        last_sequence_number=max((o.sequence_number for o in current), default=None),
+        observation_count=len(current),
+        log_revision=sum(o.revision for o in current),
+        degraded_reasons=(),
+        missing_body_count=0,
+        dropped_correction_count=0,
+        dropped_unadmitted_correction_count=0,
+    )
+
+
+def reframe(data, **changes):
+    result = data.model_copy(update=changes)
+    return result.model_copy(
+        update={
+            "bar_watermark": watermark(
+                result.bars,
+                result.as_of_utc,
+                result.bar_capability.stream
+                if result.bar_capability
+                else stream("bar"),
+            ),
+            "quote_watermark": watermark(
+                result.quotes,
+                result.as_of_utc,
+                result.quote_capability.stream if result.quote_capability else stream(),
+            ),
+        }
+    )
 
 
 def values(bundle):
@@ -444,9 +492,7 @@ def test_closing_bar_with_late_event_stamp_is_retained_after_availability():
     )
     assert bar_vwap_approx(data, local).features[0].value is None
     assert (
-        bar_vwap_approx(data.model_copy(update={"as_of_utc": end + 2 * NS}), local)
-        .features[0]
-        .value
+        bar_vwap_approx(reframe(data, as_of_utc=end + 2 * NS), local).features[0].value
         is not None
     )
 
@@ -519,12 +565,45 @@ def test_quote_correction_rebuilds_logical_slots(bindings):
             ),
         }
     )
-    changed = ofi_cks(
-        before.model_copy(update={"as_of_utc": time, "quotes": tuple(quotes)}), bindings
-    )
+    changed = ofi_cks(reframe(before, as_of_utc=time, quotes=tuple(quotes)), bindings)
     expected = sum(cks_increments(tuple(q.body for q in quotes)), Decimal(0))
     assert changed.features[0].value == expected
     assert first == ofi_cks(before, bindings)
+
+
+def test_late_historical_quote_correction_uses_newest_stream_freshness(bindings):
+    quotes = list(golden_quotes())
+    latest = at() + 100 * NS
+    old = quotes[1]
+    quotes[1] = old.model_copy(
+        update={
+            "revision": 1,
+            "available_time_utc": latest,
+            "classifications": ("accepted", "correction"),
+            "body": old.body.model_copy(
+                update={"revision": 1, "bid_size": Decimal(60)}
+            ),
+        }
+    )
+    quotes.append(
+        quote(
+            5,
+            "7128.00",
+            "7128.25",
+            "61",
+            "25",
+            event_time_utc=latest,
+            available_time_utc=latest,
+        )
+    )
+    data = inputs(
+        quotes=quotes,
+        quote_capability=StreamCapability(
+            stream=stream(), max_age_ns=NS, contiguous_quote_feed=True
+        ),
+    )
+    expected = sum(cks_increments(tuple(q.body for q in quotes)), Decimal(0))
+    assert values(ofi_cks(data, bindings))["flow.ofi_cks.es"].value == expected
 
 
 def test_freshness_uses_newest_contributor_and_ambient_context_is_irrelevant(bindings):
@@ -571,11 +650,8 @@ def test_dag_correction_cutoff_cold_and_future_parity(split, size):
         ),
     )
     fast, slow = graph(local), graph(local)
-    early = base.model_copy(
-        update={
-            "quotes": quotes[:split],
-            "as_of_utc": quotes[split - 1].available_time_utc,
-        }
+    early = reframe(
+        base, quotes=quotes[:split], as_of_utc=quotes[split - 1].available_time_utc
     )
     fast.stabilize({"flow_inputs": early}, as_of_utc=early.as_of_utc)
     slow.stabilize({"flow_inputs": early}, as_of_utc=early.as_of_utc, cutoff=False)
@@ -591,7 +667,7 @@ def test_dag_correction_cutoff_cold_and_future_parity(split, size):
             ),
         }
     )
-    final = base.model_copy(update={"quotes": tuple(corrected), "as_of_utc": latest})
+    final = reframe(base, quotes=tuple(corrected), as_of_utc=latest)
     a = fast.stabilize({"flow_inputs": final}, as_of_utc=latest)
     b = slow.stabilize({"flow_inputs": final}, as_of_utc=latest, cutoff=False)
     c = graph(local).stabilize({"flow_inputs": final}, as_of_utc=latest)
@@ -731,6 +807,128 @@ def test_wire_overflow_refuses_without_losing_other_features(bindings):
     result = values(cvd(data, bindings))
     assert result["flow.cvd.es"].status == "INSUFFICIENT_DATA"
     assert result["flow.cvd_unclassified_ratio.es"].value == 0
+
+
+def test_real_admission_missing_quote_body_refuses_continuity(bindings):
+    from p2_features_fixtures import make_config, make_disposition, make_storage_record
+
+    from ceres_features.watermark import admit
+
+    quotes = golden_quotes()[:3]
+    records = [
+        make_storage_record(
+            source="synthetic",
+            record_type="quote",
+            record_id=q.record_id,
+            canonical_symbol="ES",
+            event_time_utc=q.event_time_utc,
+            available_time_utc=q.event_time_utc + NS,
+            sequence_number=i + 1,
+        )
+        for i, q in enumerate(quotes)
+    ]
+    dispositions = [
+        make_disposition(record, arrival_index=i, order_index=i)
+        for i, record in enumerate(records)
+    ]
+    bodies = {
+        ("synthetic", "quote", q.record_id, 0): q.body
+        for i, q in enumerate(quotes)
+        if i != 1
+    }
+    now = at() + 4 * NS
+    batch = admit(
+        [dispositions],
+        bodies,
+        as_of_utc=now,
+        config=make_config(capabilities=(capability(contiguous_quote_feed=True),)),
+    )
+    admitted_quotes = batch.logs[0].observations
+    state = batch.watermark.streams[0]
+    assert tuple(q.slot for q in admitted_quotes) == (0, 1)
+    assert not any(q.ingest_gap for q in admitted_quotes)
+    assert state.degraded_reasons == ("BODY_MISSING",)
+    data = inputs(
+        quotes=admitted_quotes,
+        quote_watermark=state,
+        now=now,
+        trades=(trade(0, "7128.25", event_time_utc=now, available_time_utc=now),),
+        trade_capability=capability("trade"),
+    )
+    for result in (ofi_cks(data, bindings), cvd(data, bindings)):
+        assert all(
+            f.value is None and "BODY_MISSING" in f.reason_codes
+            for f in result.features
+        )
+    side = data.model_copy(
+        update={
+            "trades": (
+                trade(
+                    0, "7128.25", side="BUY", event_time_utc=now, available_time_utc=now
+                ),
+            ),
+            "trade_capability": capability("trade", trade_feed_with_side=True),
+        }
+    )
+    assert values(cvd(side, bindings))["flow.cvd.es"].value == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "count", "stream", "future"])
+def test_quote_watermark_is_required_and_must_match_the_visible_log(bindings, fault):
+    data = inputs(quotes=golden_quotes())
+    marker = data.quote_watermark
+    if fault == "missing":
+        marker = None
+    elif fault == "count":
+        marker = marker.model_copy(update={"observation_count": 4})
+    elif fault == "stream":
+        marker = marker.model_copy(update={"stream": stream(symbol="SPY")})
+    else:
+        marker = marker.model_copy(
+            update={"last_available_time_utc": data.as_of_utc + 1}
+        )
+    result = ofi_cks(data.model_copy(update={"quote_watermark": marker}), bindings)
+    assert all(
+        f.status == "INSUFFICIENT_DATA" and f.value is None for f in result.features
+    )
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "BODY_MISSING",
+        "CORRECTION_BEYOND_RETENTION",
+        "CORRECTION_TARGET_NEVER_ADMITTED",
+        "INGEST_GAP",
+    ],
+)
+def test_admission_degradation_prevents_quote_path_bridging(bindings, reason):
+    data = inputs(quotes=golden_quotes())
+    marker = data.quote_watermark.model_copy(
+        update={
+            "degraded_reasons": (reason,),
+            "missing_body_count": 1 if reason == "BODY_MISSING" else 0,
+        }
+    )
+    result = ofi_cks(data.model_copy(update={"quote_watermark": marker}), bindings)
+    assert all(f.value is None and reason in f.reason_codes for f in result.features)
+
+
+def test_bar_watermark_missing_or_degraded_refuses_vwap(bindings):
+    data = inputs(bars=(bar(0), bar(1)))
+    assert (
+        bar_vwap_approx(data.model_copy(update={"bar_watermark": None}), bindings)
+        .features[0]
+        .value
+        is None
+    )
+    marker = data.bar_watermark.model_copy(
+        update={"degraded_reasons": ("BODY_MISSING",), "missing_body_count": 1}
+    )
+    result = bar_vwap_approx(
+        data.model_copy(update={"bar_watermark": marker}), bindings
+    ).features[0]
+    assert result.value is None and "BODY_MISSING" in result.reason_codes
 
 
 def test_real_es_rth_still_refuses_without_a_verified_rth_mapping():
