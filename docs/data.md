@@ -310,6 +310,7 @@ canonical UTF-8 JSON bytes.
 - Position observations and structural expiry/invalidation alerts.
 - Read-only `ceres_guardian` evaluations. **PROPOSAL** — Primary state and secondary flags are advisory. Premium, Greek, and P&L numbers are omitted when quotes or Sentinel state do not support them. Suggestions are Final Verifier review prompts, not orders. `source_watermarks` keys are `underlying:<symbol>` for the underlying quote and `leg:<leg_id>` for each option quote.
 - Data-quality, uncertainty, evidence, and policy states.
+- Read-only daily movers snapshot for `QQQ` and `SPY`. **PROPOSAL** — Metrics are session return, gap, true range over prior Wilder ATR(14), relative volume versus the prior 20-session median, and a descriptive trend label. The current session is outside every baseline. A bar is visible only once the ThetaData free-plan availability rule says so; a caller stamp cannot make it earlier. WP-11h precedence and the novelty gate abstain on stale or missing data, a closed or unknown session, an extreme move, or a short history. Missing prices and volume stay missing.
 
 **PROPOSAL** — Guardian's single `max_underlying_age_seconds` limit governs both underlying and option-quote staleness. It is explicitly required in schedule config and currently 60 seconds. AM schedule construction reads the Cboe repository calendar for holiday-aware prior trading days; `evaluate_position()` itself remains injected-timestamp and I/O-free.
 

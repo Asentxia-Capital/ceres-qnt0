@@ -37,6 +37,7 @@ packages = [
   "src/ceres_feed_moomoo",
   "src/ceres_feed_thetadata",
   "src/ceres_feed_unusual_whales",
+  "src/ceres_ranking",
 ]
 
 [tool.pytest.ini_options]

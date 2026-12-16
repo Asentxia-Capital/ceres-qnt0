@@ -1,0 +1,258 @@
+"""Immutable daily-movers snapshot. No flow and no trade plan."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ceres_contracts.contracts import (
+    CeresBaseModel,
+    ExactDecimal,
+    NanosecondTimestamp,
+)
+from ceres_features.catalog import FeatureSpec
+
+TrendState = Literal["up", "down", "mixed", "unchanged"]
+Tradability = Literal["active", "degraded", "abstain"]
+
+
+class RankingError(ValueError):
+    """The ranking request itself is unusable."""
+
+
+MOVERS_UNIVERSE = ("QQQ", "SPY")
+
+MOVER_FEATURE_SPECS = (
+    FeatureSpec(
+        name="rank.session_return",
+        group="price",
+        definition="Session close divided by the prior session close, minus one.",
+        inputs=("completed RTH close", "prior completed RTH close"),
+        event_time_rule="The current session is excluded from every baseline.",
+        warm_up="One prior completed session. A missing prior publishes nothing.",
+        missing_data_behavior="Missing closes abstain. They are not replaced with 0.",
+        cadence="Once per completed RTH session.",
+        version="feature:1",
+        tests=("tests/test_m1_daily_movers.py",),
+        owner="CERES",
+        rationale="Daily return is the ranking key.",
+        limitations="This is a descriptive return, not a forecast or a trade plan.",
+        expected_range=(
+            "Finite exact decimal when both closes exist "
+            "and the prior close is positive."
+        ),
+    ),
+    FeatureSpec(
+        name="rank.gap",
+        group="price",
+        definition="Session open divided by the prior session close, minus one.",
+        inputs=("completed RTH open", "prior completed RTH close"),
+        event_time_rule="Uses only the prior completed close.",
+        warm_up="One prior completed session.",
+        missing_data_behavior=(
+            "A missing open or prior close abstains. Not coerced to 0."
+        ),
+        cadence="Once per completed RTH session.",
+        version="feature:1",
+        tests=("tests/test_m1_daily_movers.py",),
+        owner="CERES",
+        rationale="The overnight gap is reported beside the session return.",
+        limitations="No claim is made that the gap will fill.",
+        expected_range=(
+            "Finite exact decimal when both prices exist "
+            "and the prior close is positive."
+        ),
+    ),
+    FeatureSpec(
+        name="rank.move_vs_atr",
+        group="price",
+        definition=(
+            "Current true range divided by Wilder ATR of the prior true ranges. "
+            "The current range is not inside the ATR."
+        ),
+        inputs=("completed RTH OHLC", "prior completed RTH closes", "atr_period"),
+        event_time_rule="ATR is known at the prior session close.",
+        warm_up=(
+            "atr_period prior true ranges, which need atr_period + 1 earlier sessions."
+        ),
+        missing_data_behavior="Short history or a zero ATR abstains. No zero fill.",
+        cadence="Once per completed RTH session.",
+        version="feature:1",
+        tests=("tests/test_m1_daily_movers.py",),
+        owner="CERES",
+        rationale="Move size is scaled by recent range instead of raw points.",
+        limitations="Wilder ATR is a smoother, not a forecast.",
+        expected_range="Positive exact decimal when ATR is positive.",
+    ),
+    FeatureSpec(
+        name="rank.relative_volume",
+        group="price",
+        definition="Session volume divided by the median of the prior RVOL window.",
+        inputs=(
+            "completed RTH volume",
+            "prior session volumes",
+            "rvol_median_sessions",
+        ),
+        event_time_rule="The current volume is excluded from the median.",
+        warm_up="rvol_median_sessions prior sessions.",
+        missing_data_behavior=(
+            "A missing volume or a zero median abstains. Not coerced to 0."
+        ),
+        cadence="Once per completed RTH session.",
+        version="feature:1",
+        tests=("tests/test_m1_daily_movers.py",),
+        owner="CERES",
+        rationale="Relative volume compares the session with its own recent median.",
+        limitations="The median is not a liquidity forecast.",
+        expected_range="Nonnegative exact decimal when the median is positive.",
+    ),
+    FeatureSpec(
+        name="rank.trend_state",
+        group="state",
+        definition=(
+            "up when close, high, and low are all above the prior session; "
+            "down when all three are below; unchanged when close, high, and low match; "
+            "otherwise mixed."
+        ),
+        inputs=("completed RTH high, low, close", "prior high, low, close"),
+        event_time_rule="Compared only with the previous completed session.",
+        warm_up="One prior completed session.",
+        missing_data_behavior="Missing prices leave the state unpublished, not filled.",
+        cadence="Once per completed RTH session.",
+        version="feature:1",
+        tests=("tests/test_m1_daily_movers.py",),
+        owner="CERES",
+        rationale="A descriptive label for the session structure.",
+        limitations="The label is not a direction, entry, or exit.",
+        expected_range="up, down, mixed, or unchanged.",
+    ),
+)
+
+
+class SessionBar(CeresBaseModel):
+    """One completed stock session. Option fields are not accepted."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    canonical_symbol: str = Field(min_length=1)
+    source_symbol: str = Field(min_length=1)
+    session_date: dt.date
+    open: ExactDecimal
+    high: ExactDecimal
+    low: ExactDecimal
+    close: ExactDecimal
+    volume: ExactDecimal
+    event_time_utc: NanosecondTimestamp
+    provider_time_utc: NanosecondTimestamp
+    received_time_utc: NanosecondTimestamp
+    available_time_utc: NanosecondTimestamp
+    sequence_number: int = Field(strict=True, ge=0)
+    source: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_bar(self) -> SessionBar:
+        if not (
+            self.event_time_utc
+            <= self.provider_time_utc
+            <= self.received_time_utc
+            <= self.available_time_utc
+        ):
+            raise ValueError("bar timestamp ordering is invalid")
+        if (
+            self.volume < 0
+            or self.open <= 0
+            or self.high <= 0
+            or self.low <= 0
+            or self.close <= 0
+        ):
+            raise ValueError("prices must be positive and volume nonnegative")
+        if not (
+            self.low <= min(self.open, self.close)
+            and self.high >= max(self.open, self.close)
+        ):
+            raise ValueError("OHLC ordering is invalid")
+        return self
+
+
+class MoverRow(CeresBaseModel):
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    canonical_symbol: str = Field(min_length=1)
+    source_symbol: str | None = None
+    session_date: dt.date | None = None
+    session: str = Field(min_length=1)
+    tradability: Tradability
+    precedence_code: str = Field(min_length=1)
+    reason_codes: tuple[str, ...] = ()
+    skipped_reasons: tuple[str, ...] = ()
+    rank: int | None = Field(default=None, strict=True, ge=1)
+    session_return: ExactDecimal | None = None
+    gap: ExactDecimal | None = None
+    move_vs_atr: ExactDecimal | None = None
+    relative_volume: ExactDecimal | None = None
+    trend_state: TrendState | None = None
+    registry_revision: str | None = None
+
+    @model_validator(mode="after")
+    def validate_row(self) -> MoverRow:
+        if self.reason_codes != tuple(sorted(set(self.reason_codes))):
+            raise ValueError("reason codes must be sorted and unique")
+        if self.skipped_reasons != tuple(sorted(set(self.skipped_reasons))):
+            raise ValueError("skipped reasons must be sorted and unique")
+        metrics = (
+            self.session_return,
+            self.gap,
+            self.move_vs_atr,
+            self.relative_volume,
+        )
+        if self.tradability == "active":
+            if self.trend_state is None:
+                raise ValueError("an active row needs a trend state")
+            if any(value is None for value in metrics) or self.reason_codes:
+                raise ValueError("an active row publishes every metric and no reason")
+            if self.precedence_code != "ACTIVE":
+                raise ValueError("an active row uses the ACTIVE rule")
+        elif (
+            self.rank is not None
+            or self.trend_state is not None
+            or any(value is not None for value in metrics)
+            or not self.reason_codes
+        ):
+            raise ValueError("an abstention publishes reasons and no metrics")
+        return self
+
+
+class MoversSnapshot(CeresBaseModel):
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    snapshot_id: str = Field(min_length=1)
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}\z")
+    config_sha256: str = Field(pattern=r"^[0-9a-f]{64}\z")
+    atr_period: int = Field(strict=True, ge=1)
+    rvol_median_sessions: int = Field(strict=True, ge=1)
+    as_of_utc: NanosecondTimestamp
+    correlation_id: str = Field(min_length=1)
+    universe: tuple[str, ...]
+    rows: tuple[MoverRow, ...]
+    registry_revisions: tuple[str, ...] = ()
+    skipped_reasons: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_snapshot(self) -> MoversSnapshot:
+        if self.universe != MOVERS_UNIVERSE:
+            raise ValueError("the movers universe is QQQ and SPY")
+        symbols = tuple(row.canonical_symbol for row in self.rows)
+        if symbols != tuple(sorted(symbols)) or len(symbols) != len(set(symbols)):
+            raise ValueError("rows must be unique and sorted by symbol")
+        if symbols != self.universe:
+            raise ValueError("the snapshot must contain each universe symbol once")
+        if self.registry_revisions != tuple(sorted(set(self.registry_revisions))):
+            raise ValueError("registry revisions must be sorted and unique")
+        if self.skipped_reasons != tuple(sorted(set(self.skipped_reasons))):
+            raise ValueError("skipped reasons must be sorted and unique")
+        active = [row for row in self.rows if row.tradability == "active"]
+        if any(row.rank is None for row in active):
+            raise ValueError("an active row needs a rank")
+        ranks = tuple(sorted(row.rank for row in active))
+        if ranks != tuple(range(1, len(active) + 1)):
+            raise ValueError("active ranks must be contiguous from 1")
+        return self
