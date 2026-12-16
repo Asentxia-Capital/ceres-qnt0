@@ -35,8 +35,10 @@ def registry():
 @pytest.mark.parametrize("symbol", ["SPY", "QQQ"])
 def test_core_session_binding_and_revision_boundary(registry, symbol) -> None:
     before = at("2026-12-14", "12:00")
-    with pytest.raises(UnverifiedFactError, match=f"{symbol.lower()}.session"):
-        registry.session_at(symbol, before)
+    prior = registry.select_instrument(symbol, before)
+    assert prior.document.revision_id == f"{symbol.lower()}:2026-12-11"
+    assert prior.document.session.status == "verified"
+    assert registry.is_session_open(symbol, "rth", before)
     resolved = registry.select_instrument(symbol, at("2026-12-15", "12:00"))
     assert resolved.document.session.status == "verified"
     assert resolved.document.revision_id == f"{symbol.lower()}:2026-12-15"
@@ -250,13 +252,16 @@ def test_invalid_exception_documents_are_rejected(tmp_path, fault) -> None:
     shutil.copytree(DATA, tmp_path / "data")
     path = tmp_path / "data/calendars/nyse-arca-core.json"
     data = json.loads(path.read_text())
-    item = data["session_exceptions"][0]
+    item = next(row for row in data["session_exceptions"] if row["early_close"])
     if fault == "duplicate":
         data["session_exceptions"].append(item)
     elif fault == "outside-coverage":
         item["date"] = "2028-01-01"
     elif fault == "outside-day":
-        item["overrides"]["rth"]["windows"][0]["end_date"] = "2026-12-25"
+        civil = dt.date.fromisoformat(item["date"])
+        item["overrides"]["rth"]["windows"][0]["end_date"] = (
+            civil + dt.timedelta(days=1)
+        ).isoformat()
     elif fault == "missing-citation":
         item["citations"] = []
     elif fault == "absent-kind":

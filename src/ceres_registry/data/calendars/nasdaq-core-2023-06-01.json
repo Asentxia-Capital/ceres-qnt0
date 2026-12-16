@@ -1,0 +1,997 @@
+{
+  "registry_version": "1",
+  "calendar_id": "nasdaq-core:2023-06-01",
+  "series_id": "nasdaq-core",
+  "revision_id": "nasdaq-core:2023-06-01",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2023-06-01",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "coverage_start": "2023-06-01",
+  "coverage_end": "2026-12-15",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "nasdaq-core.holidays",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "nasdaq-core.session.rth",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "09:30",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "09:30",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "09:30",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "09:30",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "09:30",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "The Nasdaq Stock Market opens at 9:30 am Eastern Time Zone and closes at 4:00 pm Eastern Time Zone."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nasdaq-core.session.gth",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "gth"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nasdaq-core.session.curb",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "curb"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nasdaq-core.session.overnight",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "overnight"
+    }
+  ],
+  "holidays": [],
+  "session_exceptions": [
+    {
+      "date": "2023-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2023-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2023-07-03",
+              "start_local": "09:30",
+              "end_date": "2023-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1pm ET"
+        }
+      ],
+      "source_text": "Independence Day early close 2023-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2023-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Independence Day 2023-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-09-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-09-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Labor Day 2023-09-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-11-23",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-11-23.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2023-11-23 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-11-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-11-24.rth",
+          "windows": [
+            {
+              "start_date": "2023-11-24",
+              "start_local": "09:30",
+              "end_date": "2023-11-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1pm ET"
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2023-11-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2023-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2023-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://nasdaqtrader.com/content/technicalsupport/2023tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Christmas Day 2023-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "New Year's Day 2024-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-01-15",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-01-15.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2024-01-15 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-02-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-02-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Washington's Birthday 2024-02-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-03-29",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-03-29.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Good Friday 2024-03-29 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-05-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-05-27.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Memorial Day 2024-05-27 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2024-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2024-07-03",
+              "start_local": "09:30",
+              "end_date": "2024-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Independence Day early close 2024-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Independence Day 2024-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-09-02",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-09-02.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Labor Day 2024-09-02 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-11-28",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-11-28.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2024-11-28 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-11-29",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-11-29.rth",
+          "windows": [
+            {
+              "start_date": "2024-11-29",
+              "start_local": "09:30",
+              "end_date": "2024-11-29",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2024-11-29 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2024-12-24",
+              "start_local": "09:30",
+              "end_date": "2024-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Christmas Eve early close 2024-12-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2024-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2024tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Christmas Day 2024-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "New Year's Day 2025-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-09",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-01-09.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/press-release/nasdaq-announces-closure-its-us-markets-honor-national-day-mourning-former-president",
+          "accessed": "2026-12-16",
+          "quote": "Nasdaq announces that it will observe the passing of President Jimmy Carter by closing all Nasdaq U.S. equities and options markets on Thursday, January 9, 2025."
+        }
+      ],
+      "source_text": "National Day of Mourning for President Jimmy Carter 2025-01-09 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-20",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-01-20.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2025-01-20 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-02-17",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-02-17.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Washington's Birthday 2025-02-17 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-04-18",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-04-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Good Friday 2025-04-18 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-05-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-05-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Memorial Day 2025-05-26 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2025-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2025-07-03",
+              "start_local": "09:30",
+              "end_date": "2025-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Independence Day early close 2025-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Independence Day 2025-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-09-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-09-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Labor Day 2025-09-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-11-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-11-27.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2025-11-27 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-11-28",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-11-28.rth",
+          "windows": [
+            {
+              "start_date": "2025-11-28",
+              "start_local": "09:30",
+              "end_date": "2025-11-28",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2025-11-28 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2025-12-24",
+              "start_local": "09:30",
+              "end_date": "2025-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Market Close at 1PM ET"
+        }
+      ],
+      "source_text": "Christmas Eve early close 2025-12-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2025-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaqtrader.com/content/technicalsupport/2025tradingcalendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday"
+        }
+      ],
+      "source_text": "Christmas Day 2025-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "New Year's Day | January 1, 2026 | Closed"
+        }
+      ],
+      "source_text": "New Year's Day 2026-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-01-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-01-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "MLK, Jr. Day | January 19, 2026 | Closed"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2026-01-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-02-16",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-02-16.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Presidents Day | February 16, 2026 | Closed"
+        }
+      ],
+      "source_text": "Washington's Birthday 2026-02-16 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-04-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-04-03.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Good Friday | April 3, 2026 | Closed"
+        }
+      ],
+      "source_text": "Good Friday 2026-04-03 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-05-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-05-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Memorial Day | May 25, 2026 | Closed"
+        }
+      ],
+      "source_text": "Memorial Day 2026-05-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Juneteenth | June 19, 2026 | Closed"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2026-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-07-03.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Independence Day (Observed) | July 3, 2026 | Closed"
+        }
+      ],
+      "source_text": "Independence Day observed 2026-07-03 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-09-07",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-09-07.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Labor Day | September 7, 2026 | Closed"
+        }
+      ],
+      "source_text": "Labor Day 2026-09-07 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-11-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-11-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Thanksgiving Day | November 26, 2026 | Closed"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2026-11-26 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-11-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nasdaq-core.2026-11-27.rth",
+          "windows": [
+            {
+              "start_date": "2026-11-27",
+              "start_local": "09:30",
+              "end_date": "2026-11-27",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+          "accessed": "2026-12-16",
+          "quote": "Early Close | November 27, 2026 | 1:00 p.m."
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2026-11-27 early close 13:00",
+      "early_close": true
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+      "accessed": "2026-12-16",
+      "quote": "The Nasdaq Stock Market opens at 9:30 am Eastern Time Zone and closes at 4:00 pm Eastern Time Zone."
+    }
+  ],
+  "evidence_note": "Historical core-session revision from 2023-06-01 through 2026-12-15, when nasdaq-core:2026-12-15 begins. 2023-2025 closures and 1:00 p.m. early closes are the Exchange Holiday cells and Market Close at 1pm outlines on the Nasdaq yearly trading calendars. 2026 dates through 2026-11-27 are the Nasdaq holiday schedule. January 9, 2025 is the Nasdaq mourning closure and is not on the 2025 calendar PDF. Extended sessions remain TODO: verify."
+}

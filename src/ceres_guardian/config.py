@@ -263,10 +263,10 @@ def resolve_session_schedule(
     Half-day and holiday clocks are not invented here. Pass ``clock_overrides``
     or build ``InjectedSessionSchedule`` directly from the registry.
 
-    The packaged Cboe calendar covers 2026 through 2027 only. A session
-    before that coverage, including a 2025 replay of a real early close
-    such as 2025-12-24, keeps the regular profile clocks. The calendar
-    cannot confirm that early close, and the session still resolves.
+    A session before the earliest packaged Cboe coverage start keeps the
+    regular profile clocks. A session inside a revision whose holiday
+    calendar is not verified raises UnverifiedFactError instead of
+    inventing a half-day.
     """
     zone = exchange_zone()
     rule = config.rule_for(profile)

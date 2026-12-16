@@ -41,7 +41,11 @@ from ceres_guardian.models import (
     UnderlyingQuote,
     UpcomingExDividend,
 )
-from ceres_registry.errors import DefinitionNotEffective, RegistryError
+from ceres_registry.errors import (
+    DefinitionNotEffective,
+    RegistryError,
+    UnverifiedFactError,
+)
 from ceres_registry.registry import load_registry
 from ceres_registry.timeutil import local_to_utc_ns
 from ceres_sentinel.models import SentinelGate
@@ -1400,27 +1404,24 @@ def test_pre_coverage_physical_and_pm_profiles_still_resolve(profile: str) -> No
     schedule = resolve_session_schedule(
         config,
         profile,  # type: ignore[arg-type]
-        date(2025, 12, 30),
+        date(2023, 5, 31),
         is_expiration_session=True,
     )
     assert schedule.calendar_coverage_missing is False
-    assert schedule.session_date == "2025-12-30"
+    assert schedule.session_date == "2023-05-31"
 
 
 @P2_GUARDIAN_05
-def test_2025_physical_replay_date_still_resolves() -> None:
+def test_unverified_cboe_history_does_not_invent_a_half_day() -> None:
     config = default_schedule_config()
     for profile in ("PHYSICAL_STANDARD", "PHYSICAL_LATE_CLOSE"):
-        schedule = resolve_session_schedule(
-            config,
-            profile,  # type: ignore[arg-type]
-            date(2025, 12, 24),
-            is_expiration_session=True,
-        )
-        assert schedule.calendar_coverage_missing is False
-        assert schedule.session_date == "2025-12-24"
-        assert schedule.is_half_day is False
-        assert schedule.half_day_flag_mismatch is False
+        with pytest.raises(UnverifiedFactError, match="cboe-us-options.holidays"):
+            resolve_session_schedule(
+                config,
+                profile,  # type: ignore[arg-type]
+                date(2025, 12, 24),
+                is_expiration_session=True,
+            )
 
 
 @P2_GUARDIAN_06
@@ -1429,8 +1430,8 @@ def test_pre_coverage_am_profile_is_confirmation() -> None:
     schedule = resolve_session_schedule(
         config,
         "CASH_INDEX_AM",
-        date(2025, 12, 30),
-        settlement_date=date(2026, 1, 2),
+        date(2023, 5, 31),
+        settlement_date=date(2023, 6, 1),
     )
     assert schedule.calendar_coverage_missing is True
 
@@ -2000,7 +2001,7 @@ def test_loaded_revisions_classify_a_select_miss(
     before = resolve_session_schedule(
         config,
         "PHYSICAL_STANDARD",
-        date(2025, 12, 24),
+        date(2023, 5, 31),
     )
     assert before.calendar_coverage_missing is False
     assert before.is_half_day is False
@@ -2022,8 +2023,8 @@ def test_loaded_revisions_classify_a_select_miss(
     assert "_calendars" not in (SOURCE / "config.py").read_text(encoding="utf-8")
     starts = load_registry().calendar_coverage_starts("cboe-us-options")
     assert starts
-    assert date(2025, 12, 24) < min(starts)
-    assert date(2026, 12, 15) >= min(starts)
+    assert date(2023, 5, 31) < min(starts)
+    assert date(2023, 6, 1) >= min(starts)
 
 
 def _schedule_clocks(source: InjectedSessionSchedule) -> dict[str, object]:
@@ -2083,12 +2084,17 @@ def test_injected_schedule_cross_checks_half_day() -> None:
             }
         )
     before = InjectedSessionSchedule(
-        session_date="2025-12-24",
+        session_date="2023-05-31",
         is_half_day=False,
     )
     assert before.is_half_day is False
     assert before.half_day_flag_mismatch is False
     assert before.calendar_coverage_missing is False
+    with pytest.raises(UnverifiedFactError, match="cboe-us-options.holidays"):
+        InjectedSessionSchedule(
+            session_date="2025-12-24",
+            is_half_day=False,
+        )
     after = InjectedSessionSchedule(
         session_date="2028-01-03",
         is_half_day=True,

@@ -135,6 +135,12 @@ def _load_one(session: dt.date, symbol: str, canonical: str, asset: str = "optio
         if previous.document.session_calendar_series != "nasdaq-core":
             assert previous.effective_to_utc is not None
             as_of = previous.effective_to_utc
+        # December 24 lives on nasdaq-core:2026-12-15. An earlier as_of
+        # selects the 2023 revision, whose coverage ends at that seam.
+        calendar = registry.select_calendar("nasdaq-core", as_of)
+        coverage_end = dt.date.fromisoformat(calendar.document.coverage_end)
+        if session >= coverage_end and calendar.effective_to_utc is not None:
+            as_of = calendar.effective_to_utc
     bounds = registry.rth_bounds_utc(canonical, session, as_of)
     assert bounds is not None
     received = bounds[1]

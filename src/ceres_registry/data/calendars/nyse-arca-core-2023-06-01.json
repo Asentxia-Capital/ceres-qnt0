@@ -1,0 +1,1002 @@
+{
+  "registry_version": "1",
+  "calendar_id": "nyse-arca-core:2023-06-01",
+  "series_id": "nyse-arca-core",
+  "revision_id": "nyse-arca-core:2023-06-01",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2023-06-01",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "coverage_start": "2023-06-01",
+  "coverage_end": "2026-12-15",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "nyse-arca-core.holidays",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "nyse-arca-core.session.rth",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "09:30",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "09:30",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "09:30",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "09:30",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "09:30",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "NYSE Arca Equities Core Trading Session: 9:30 a.m. to 4:00 p.m. ET."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.gth",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "gth"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.curb",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "curb"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.overnight",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "overnight"
+    }
+  ],
+  "holidays": [],
+  "session_exceptions": [
+    {
+      "date": "2023-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2023_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2023-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2023-07-03",
+              "start_local": "09:30",
+              "end_date": "2023-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Monday, July 3, 2023, Wednesday, July 3, 2024, and Thursday, July 3, 2025."
+        }
+      ],
+      "source_text": "Independence Day early close 2023-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2023-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2023_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Independence Day 2023-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-09-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-09-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2023_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Labor Day 2023-09-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-11-23",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-11-23.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2023_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2023-11-23 closed",
+      "early_close": false
+    },
+    {
+      "date": "2023-11-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-11-24.rth",
+          "windows": [
+            {
+              "start_date": "2023-11-24",
+              "start_local": "09:30",
+              "end_date": "2023-11-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Friday, November 24, 2023, Friday, November 29, 2024, and Friday, November 28, 2025 (the day after Thanksgiving)."
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2023-11-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2023-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2023-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2023_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Christmas Day 2023-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "New Year's Day 2024-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-01-15",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-01-15.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2024-01-15 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-02-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-02-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Washington's Birthday 2024-02-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-03-29",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-03-29.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Good Friday 2024-03-29 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-05-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-05-27.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Memorial Day 2024-05-27 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2024-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2024-07-03",
+              "start_local": "09:30",
+              "end_date": "2024-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Monday, July 3, 2023, Wednesday, July 3, 2024, and Thursday, July 3, 2025."
+        }
+      ],
+      "source_text": "Independence Day early close 2024-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Independence Day 2024-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-09-02",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-09-02.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Labor Day 2024-09-02 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-11-28",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-11-28.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2024-11-28 closed",
+      "early_close": false
+    },
+    {
+      "date": "2024-11-29",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-11-29.rth",
+          "windows": [
+            {
+              "start_date": "2024-11-29",
+              "start_local": "09:30",
+              "end_date": "2024-11-29",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Friday, November 24, 2023, Friday, November 29, 2024, and Friday, November 28, 2025 (the day after Thanksgiving)."
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2024-11-29 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2024-12-24",
+              "start_local": "09:30",
+              "end_date": "2024-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Tuesday, December 24, 2024, and Wednesday, December 24, 2025."
+        }
+      ],
+      "source_text": "Christmas Eve early close 2024-12-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2024-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2024-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2024_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Christmas Day 2024-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "New Year's Day 2025-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-09",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-01-09.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2024/The-New-York-Stock-Exchange-Will-Close-Markets-on-January-9-to-Honor-the-Passing-of-Former-President-Jimmy-Carter-on-National-Day-of-Mourning/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "The New York Stock Exchange will close all NYSE Group equity and options markets on Thursday, January 9, 2025, in observance of the National Day of Mourning."
+        },
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "National Day of Mourning for President Jimmy Carter 2025-01-09 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-01-20",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-01-20.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2025-01-20 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-02-17",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-02-17.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Washington's Birthday 2025-02-17 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-04-18",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-04-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Good Friday 2025-04-18 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-05-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-05-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Memorial Day 2025-05-26 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2025-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-07-03.rth",
+          "windows": [
+            {
+              "start_date": "2025-07-03",
+              "start_local": "09:30",
+              "end_date": "2025-07-03",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Monday, July 3, 2023, Wednesday, July 3, 2024, and Thursday, July 3, 2025."
+        }
+      ],
+      "source_text": "Independence Day early close 2025-07-03 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-07-04",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-07-04.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Independence Day 2025-07-04 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-09-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-09-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Labor Day 2025-09-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-11-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-11-27.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2025-11-27 closed",
+      "early_close": false
+    },
+    {
+      "date": "2025-11-28",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-11-28.rth",
+          "windows": [
+            {
+              "start_date": "2025-11-28",
+              "start_local": "09:30",
+              "end_date": "2025-11-28",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Friday, November 24, 2023, Friday, November 29, 2024, and Friday, November 28, 2025 (the day after Thanksgiving)."
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2025-11-28 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2025-12-24",
+              "start_local": "09:30",
+              "end_date": "2025-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Tuesday, December 24, 2024, and Wednesday, December 24, 2025."
+        }
+      ],
+      "source_text": "Christmas Eve early close 2025-12-24 early close 13:00",
+      "early_close": true
+    },
+    {
+      "date": "2025-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2025-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/publicdocs/ICE_NYSE_2025_Yearly_Trading_Calendar.pdf",
+          "accessed": "2026-12-16",
+          "quote": "Exchange Holiday - Market Closed"
+        }
+      ],
+      "source_text": "Christmas Day 2025-12-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "New Year's Day | Thursday, January 1"
+        }
+      ],
+      "source_text": "New Year's Day 2026-01-01 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-01-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-01-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Martin Luther King, Jr. Day | Monday, January 19"
+        }
+      ],
+      "source_text": "Martin Luther King, Jr. Day 2026-01-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-02-16",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-02-16.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Washington's Birthday | Monday, February 16"
+        }
+      ],
+      "source_text": "Washington's Birthday 2026-02-16 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-04-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-04-03.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Good Friday | Friday, April 3"
+        }
+      ],
+      "source_text": "Good Friday 2026-04-03 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-05-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-05-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Memorial Day | Monday, May 25"
+        }
+      ],
+      "source_text": "Memorial Day 2026-05-25 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-06-19",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-06-19.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Juneteenth National Independence Day | Friday, June 19"
+        }
+      ],
+      "source_text": "Juneteenth National Independence Day 2026-06-19 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-07-03",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-07-03.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Independence Day | Friday, July 3 (Independence Day observed)"
+        }
+      ],
+      "source_text": "Independence Day observed 2026-07-03 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-09-07",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-09-07.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Labor Day | Monday, September 7"
+        }
+      ],
+      "source_text": "Labor Day 2026-09-07 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-11-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-11-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Thanksgiving Day | Thursday, November 26"
+        }
+      ],
+      "source_text": "Thanksgiving Day 2026-11-26 closed",
+      "early_close": false
+    },
+    {
+      "date": "2026-11-27",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-11-27.rth",
+          "windows": [
+            {
+              "start_date": "2026-11-27",
+              "start_local": "09:30",
+              "end_date": "2026-11-27",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-16",
+          "quote": "Each market will close early at 1:00 p.m. (1:15 p.m. for eligible options) on Friday, November 27, 2026, November 26, 2027, and November 24, 2028, respectively (the day after Thanksgiving)."
+        }
+      ],
+      "source_text": "Day after Thanksgiving early close 2026-11-27 early close 13:00",
+      "early_close": true
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.nyse.com/trade/hours-calendars",
+      "accessed": "2026-12-16",
+      "quote": "NYSE Arca Equities Core Trading Session: 9:30 a.m. to 4:00 p.m. ET."
+    }
+  ],
+  "evidence_note": "Historical core-session revision from 2023-06-01 through 2026-12-15, when nyse-arca-core:2026-12-15 begins. Full closes for 2023-2025 are the Exchange Holiday cells on the NYSE yearly trading-calendar PDFs. Early closes are the NYSE Group holiday announcements. 2026 dates through 2026-11-27 are the NYSE hours page. Extended sessions remain TODO: verify."
+}
