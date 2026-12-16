@@ -689,6 +689,58 @@ def test_numeric_context_and_old_inputs_do_not_make_a_rolling_value_stale(bindin
     assert values(expired)["price.atr_3"].status == "STALE_INPUT"
 
 
+@pytest.mark.parametrize("removed", [(3,), (4,), (4, 5, 6, 7)])
+def test_missing_session_edges_and_whole_sessions_refuse(short_bindings, removed):
+    entries = session_history(days(3))
+    entries = [entry for i, entry in enumerate(entries) if i not in removed]
+    result = values(evaluate_price_structure(request(entries), short_bindings))
+    assert result["price.atr_3"].status == "SEQUENCE_GAP"
+    assert result["price.swing_high_last"].value is None
+
+
+def test_truncated_initial_history_can_join_a_complete_later_session(short_bindings):
+    entries = session_history(days(2))[2:]
+    result = values(evaluate_price_structure(request(entries), short_bindings))
+    assert result["price.atr_3"].value is not None
+
+
+@pytest.mark.parametrize("field", ["open", "low", "close", "previous"])
+def test_zero_log_prices_refuse_yz_without_crashing_other_features(
+    short_bindings, field
+):
+    entries = session_history(days(4))[:13]
+    indices = range(4) if field == "previous" else range(4, 8)
+    for i in indices:
+        original = entries[i]
+        prices = [
+            original.body.open.value,
+            original.body.high.value,
+            original.body.low.value,
+            original.body.close.value,
+        ]
+        if field == "previous":
+            prices[2] = prices[3] = Decimal(0)
+        elif field == "open":
+            prices[0] = prices[2] = Decimal(0)
+        elif field == "close":
+            prices[2] = prices[3] = Decimal(0)
+        else:
+            prices[2] = Decimal(0)
+        entries[i] = obs(i, bar(i, original.body.start_time_utc, prices=prices))
+    result = values(evaluate_price_structure(request(entries), short_bindings))
+    assert result["price.yz_sigma_ann"].status == "INSUFFICIENT_DATA"
+    assert result["price.true_range"].value is not None
+
+
+def test_zero_noise_open_refuses_without_division_error(short_bindings):
+    entries = session_history(days(15))[:57]
+    original = entries[0]
+    entries[0] = obs(0, bar(0, original.body.start_time_utc, prices=(0, 102, 0, 101)))
+    result = values(evaluate_price_structure(request(entries), short_bindings))
+    assert result["price.noise_upper"].status == "INSUFFICIENT_DATA"
+    assert result["price.atr_3"].value is not None
+
+
 def test_noise_refuses_missing_matching_half_day_bar(short_bindings, tmp_path):
     entries = session_history(days(15))
     # Reuse the temporary synthetic calendar, with one synthetic early close.

@@ -217,6 +217,45 @@ def _bounds(bindings: FeatureBindings, symbol: str, timestamp: int, kind: str):
     return left, right, _local_date(left, zone).isoformat(), doc.revision_id
 
 
+def _intervening_session(bindings, symbol, kind, left_end, right_start):
+    resolved = bindings.calendar(symbol, right_start).value
+    if resolved is None:
+        return "SESSION_UNKNOWN"
+    doc = resolved.document
+    zone = ZoneInfo(doc.timezone)
+    day = _local_date(left_end, zone) - dt.timedelta(days=1)
+    final = _local_date(right_start, zone)
+    candidates = set()
+    while day <= final:
+        for spec in doc.sessions:
+            if spec.kind == kind:
+                for window in spec.windows:
+                    if window.start_weekday == day.weekday():
+                        candidates.add(_local_stamp(day, window.start_local, zone))
+        day += dt.timedelta(days=1)
+    overrides = [
+        getattr(h, kind) for h in doc.holidays if kind in {"rth", "gth", "curb"}
+    ]
+    overrides += [
+        e.overrides[kind] for e in doc.session_exceptions if kind in e.overrides
+    ]
+    for override in overrides:
+        for window in override.windows:
+            candidates.add(
+                _local_stamp(
+                    dt.date.fromisoformat(window.start_date), window.start_local, zone
+                )
+            )
+    for point in sorted(candidates):
+        if left_end <= point < right_start:
+            opened = bindings.is_session_open(symbol, kind, point).value
+            if opened is None:
+                return "SESSION_UNKNOWN"
+            if opened:
+                return "INGEST_GAP"
+    return None
+
+
 def segment_bars(inputs: PriceInputs, bindings: FeatureBindings) -> SegmentedBars:
     """One already-admitted stream at an explicit clock; no bar synthesis."""
     key = inputs.capability.stream
@@ -335,6 +374,32 @@ def segment_bars(inputs: PriceInputs, bindings: FeatureBindings) -> SegmentedBar
             return SegmentedBars(
                 **base, blocked_status="SEQUENCE_GAP", reason_codes=("INGEST_GAP",)
             )
+    for kind in sorted({b.session for b in bars}):
+        groups = _groups(tuple(b for b in bars if b.session == kind))
+        for left, right in zip(groups, groups[1:], strict=False):
+            if (
+                left[-1].observation.body.end_time_utc != left[-1].session_end_utc
+                or right[0].observation.body.start_time_utc
+                != right[0].session_start_utc
+            ):
+                return SegmentedBars(
+                    **base, blocked_status="SEQUENCE_GAP", reason_codes=("INGEST_GAP",)
+                )
+            gap = _intervening_session(
+                bindings,
+                key.canonical_symbol,
+                kind,
+                left[-1].session_end_utc,
+                right[0].session_start_utc,
+            )
+            if gap:
+                return SegmentedBars(
+                    **base,
+                    blocked_status="SEQUENCE_GAP"
+                    if gap == "INGEST_GAP"
+                    else "INSUFFICIENT_DATA",
+                    reason_codes=(gap,),
+                )
     prior_dates: list[str] = []
     day = today
     # Walk only the bounded calendar coverage, never an arbitrary history length.
@@ -565,17 +630,17 @@ def price_volatility(seg: SegmentedBars) -> PriceFeatures:
     if len(recent) == config.yz_sessions + 1 and all(
         _continuous(g, complete=True) for g in recent
     ):
-        sessions = [
-            SessionOHLC(
-                open=g[0].observation.body.open.value,
-                high=max(b.observation.body.high.value for b in g),
-                low=min(b.observation.body.low.value for b in g),
-                close=g[-1].observation.body.close.value,
-                previous_close=prev[-1].observation.body.close.value,
-            )
-            for prev, g in zip(recent, recent[1:], strict=False)
-        ]
         try:
+            sessions = [
+                SessionOHLC(
+                    open=g[0].observation.body.open.value,
+                    high=max(b.observation.body.high.value for b in g),
+                    low=min(b.observation.body.low.value for b in g),
+                    close=g[-1].observation.body.close.value,
+                    previous_close=prev[-1].observation.body.close.value,
+                )
+                for prev, g in zip(recent, recent[1:], strict=False)
+            ]
             sigma, share = yang_zhang(sessions, config.periods_per_year)
         except (ValueError, OverflowError):
             pass
@@ -623,6 +688,8 @@ def orb_noise_area(seg: SegmentedBars) -> PriceFeatures:
         and _continuous(today)
         and len(prior) == 14
         and all(_continuous(g, complete=True) and len(g) > m for g in prior)
+        and today[0].observation.body.open.value > 0
+        and all(g[0].observation.body.open.value > 0 for g in prior)
     ):
         sigma = (
             sum(
