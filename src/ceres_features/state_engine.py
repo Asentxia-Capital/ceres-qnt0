@@ -1,9 +1,8 @@
-"""MarketState and FeatureSet assembly for admitted feature values.
+"""MarketState and FeatureSet assembly.
 
-PROPOSAL: the precedence table is first-match. FeatureSet values omit any
-feature without a number. Mixed input entitlements publish nothing until the
-caller supplies a derived-data entitlement row. Freshness uses each feature's
-fresh_until, which producers set from the newest contributing bar.
+Precedence is the six-rule table in blueprint section 9. FeatureSet fields
+follow blueprint section 3.2. A caller-supplied derived-data row cannot
+authorize mixed entitlements; no derived row is registered in this package.
 """
 
 from __future__ import annotations
@@ -29,8 +28,10 @@ from ceres_contracts.contracts import (
 from ceres_contracts.storage_contracts import Sha256Checksum
 from ceres_features.bindings import FeatureBindings, sentinel_permits_analysis
 from ceres_features.canonical import inputs_sha256, model_sha256
-from ceres_features.config import StreamCapability
+from ceres_features.catalog import FEATURE_CATALOG
+from ceres_features.config import StreamCapability, fresh_until
 from ceres_features.models import (
+    STREAM_REASON_CODES,
     AdmittedObservation,
     FeatureIntegrityError,
     FeatureStatus,
@@ -70,29 +71,23 @@ MissingDataState = Literal["none", "missing", "partial", "unknown"]
 QualityState = Literal["green", "amber", "red", "unknown"]
 Tradability = Literal["active", "degraded", "abstain"]
 
-INTEGRITY_STATUSES = (
-    "SENTINEL_ABSTAIN",
-    "SEQUENCE_GAP",
-    "STALE_INPUT",
-    "UNSUPPORTED_INSTRUMENT",
-    "ARBITRAGE_VIOLATION",
-    "OOD_ABSTAIN",
-)
-UNKNOWN_ASSESSMENT = (
-    "SENTINEL_UNKNOWN",
-    "NOVELTY_UNKNOWN",
-    "MIXED_ENTITLEMENT",
-    "ENTITLEMENT_ABSENT",
-    "SYMBOL_MISMATCH",
-    "STREAM_MISMATCH",
-)
-REFUSAL_CODES = (
-    "SYMBOL_MISMATCH",
-    "STREAM_MISMATCH",
-    "MIXED_ENTITLEMENT",
-    "ENTITLEMENT_ABSENT",
-)
+CORE_FEATURES = ("price.true_range", "price.atr_14")
 NOVELTY_FEATURE = "ood.modified_z"
+CATALOG_NAMES = tuple(spec.name for spec in FEATURE_CATALOG)
+DEGRADED_REASONS = (
+    "ARBITRAGE_VIOLATION",
+    "BODY_MISSING",
+    "CORRECTION_BEYOND_RETENTION",
+    "CORRECTION_TARGET_NEVER_ADMITTED",
+    "DELAYED_SOURCE",
+    "INGEST_GAP",
+)
+INPUT_GATES = (
+    "ENTITLEMENT_ABSENT",
+    "ENTITLEMENT_MIXED",
+    "STREAM_MISMATCH",
+    "SYMBOL_MISMATCH",
+)
 
 
 class PrecedenceRule(CeresBaseModel):
@@ -100,42 +95,32 @@ class PrecedenceRule(CeresBaseModel):
     rank: int = Field(strict=True, ge=1)
     code: str = Field(min_length=1)
     tradability: Tradability
-    quality_state: QualityState
 
 
-def _rule(
-    rank: int, code: str, tradability: Tradability, quality: QualityState
-) -> PrecedenceRule:
-    return PrecedenceRule(
-        rank=rank, code=code, tradability=tradability, quality_state=quality
-    )
+def _rule(rank: int, code: str, tradability: Tradability) -> PrecedenceRule:
+    return PrecedenceRule(rank=rank, code=code, tradability=tradability)
 
 
-# First matching code wins. ACTIVE is the fallback when nothing else matched.
+# Blueprint section 9. First matching code wins. ACTIVE is the fallback.
 PRECEDENCE_TABLE: tuple[PrecedenceRule, ...] = (
-    _rule(1, "SENTINEL_RED", "abstain", "red"),
-    _rule(2, "SENTINEL_UNKNOWN", "abstain", "unknown"),
-    _rule(3, "SENTINEL_ABSTAIN", "abstain", "red"),
-    _rule(4, "SYMBOL_MISMATCH", "abstain", "unknown"),
-    _rule(5, "STREAM_MISMATCH", "abstain", "unknown"),
-    _rule(6, "NOVELTY_UNKNOWN", "abstain", "unknown"),
-    _rule(7, "OOD_ABSTAIN", "abstain", "unknown"),
-    _rule(8, "MIXED_ENTITLEMENT", "abstain", "unknown"),
-    _rule(9, "ENTITLEMENT_ABSENT", "abstain", "unknown"),
-    _rule(10, "SEQUENCE_GAP", "abstain", "red"),
-    _rule(11, "STALE_INPUT", "abstain", "red"),
-    _rule(12, "UNSUPPORTED_INSTRUMENT", "abstain", "red"),
-    _rule(13, "ARBITRAGE_VIOLATION", "abstain", "red"),
-    _rule(14, "INSUFFICIENT_DATA", "abstain", "unknown"),
-    _rule(15, "DEGRADED", "degraded", "amber"),
-    _rule(16, "SENTINEL_AMBER", "degraded", "amber"),
-    _rule(17, "ACTIVE", "active", "green"),
+    _rule(1, "SENTINEL_RED_OR_UNKNOWN", "abstain"),
+    _rule(2, "STALE_PRIMARY", "abstain"),
+    _rule(3, "CORE_INPUT_UNAVAILABLE", "abstain"),
+    _rule(4, "OOD_ABSTAIN", "abstain"),
+    _rule(5, "DEGRADED", "degraded"),
+    _rule(6, "ACTIVE", "active"),
 )
-_KNOWN_CODES = {rule.code for rule in PRECEDENCE_TABLE}
+_TABLE_CODES = {rule.code for rule in PRECEDENCE_TABLE}
+_GATE_TRADABILITY: dict[str, Tradability] = {
+    "ENTITLEMENT_ABSENT": "abstain",
+    "ENTITLEMENT_MIXED": "abstain",
+    "STREAM_MISMATCH": "abstain",
+    "SYMBOL_MISMATCH": "abstain",
+}
 
 
 class DerivedDataEntitlement(CeresBaseModel):
-    """Caller-supplied derived-data row. This package does not add one."""
+    """Caller row. Ignored until the owner registers a derived-data policy."""
 
     schema_version: Literal["1.0.0"] = "1.0.0"
     entitlement_policy: EntitlementPolicy
@@ -148,12 +133,33 @@ class DerivedDataEntitlement(CeresBaseModel):
     ]
 
 
+class StreamAdmissionFacts(CeresBaseModel):
+    """StreamLog counters the admission layer already computed."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    stream: StreamKey
+    log_revision: int = Field(default=0, strict=True, ge=0)
+    degraded_reasons: tuple[str, ...] = ()
+    missing_body_count: int = Field(default=0, strict=True, ge=0)
+    dropped_correction_count: int = Field(default=0, strict=True, ge=0)
+    dropped_unadmitted_correction_count: int = Field(default=0, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def validate_facts(self) -> StreamAdmissionFacts:
+        if self.degraded_reasons != tuple(sorted(set(self.degraded_reasons))):
+            raise ValueError("degraded reasons must be sorted and unique")
+        for reason in self.degraded_reasons:
+            if reason not in STREAM_REASON_CODES:
+                raise ValueError(f"unknown degraded reason: {reason}")
+        if ("BODY_MISSING" in self.degraded_reasons) != (self.missing_body_count > 0):
+            raise ValueError("BODY_MISSING must match missing_body_count > 0")
+        return self
+
+
 class PreparedFeature(CeresBaseModel):
     schema_version: Literal["1.0.0"] = "1.0.0"
     feature: FeatureValue
     entitlement_policies: tuple[EntitlementPolicy, ...] = ()
-    required: bool = False
-    oldest_input_event_time_utc: NanosecondTimestamp | None = None
 
 
 class PreparedState(CeresBaseModel):
@@ -165,9 +171,8 @@ class PreparedState(CeresBaseModel):
     session: SessionName
     watermark: FeatureWatermark
     sentinel_status: SentinelStatus
-    analysis_permitted: bool = True
+    analysis_permitted: bool = Field(strict=True)
     certainty_multiplier: ExactDecimal
-    uncertainty: ExactDecimal
     features: tuple[PreparedFeature, ...] = ()
     novelty: NoveltyDecision
     inputs_sha256: Sha256Checksum
@@ -175,12 +180,11 @@ class PreparedState(CeresBaseModel):
     snapshot_id: VersionedIdentifier
     correlation_id: str = Field(min_length=1)
     derived_entitlement: DerivedDataEntitlement | None = None
+    primary_fresh_until_utc: NanosecondTimestamp | None = None
     blocking_codes: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def validate_prepared(self) -> PreparedState:
-        if not (Decimal(0) <= self.uncertainty <= Decimal(1)):
-            raise ValueError("uncertainty must be between zero and one")
         if not (Decimal(0) <= self.certainty_multiplier <= Decimal(1)):
             raise ValueError("certainty multiplier must be in range [0, 1]")
         return self
@@ -207,21 +211,24 @@ class StateRequest(CeresBaseModel):
     config: StateEngineConfig
     capability: StreamCapability
     observations: tuple[AdmittedObservation, ...] = ()
-    sentinel_status: SentinelStatus = "GREEN"
-    analysis_permitted: bool = True
+    sentinel_status: SentinelStatus
+    analysis_permitted: bool = Field(strict=True)
     certainty_multiplier: ExactDecimal
-    uncertainty: ExactDecimal
     snapshot_id: VersionedIdentifier
     correlation_id: str = Field(min_length=1)
     registry_revisions: tuple[str, ...] = ()
+    admission_facts: tuple[StreamAdmissionFacts, ...] = ()
     derived_entitlement: DerivedDataEntitlement | None = None
 
     @model_validator(mode="after")
     def validate_request(self) -> StateRequest:
-        if not (Decimal(0) <= self.uncertainty <= Decimal(1)):
-            raise ValueError("uncertainty must be between zero and one")
         if not (Decimal(0) <= self.certainty_multiplier <= Decimal(1)):
             raise ValueError("certainty multiplier must be in range [0, 1]")
+        fact_streams = [item.stream for item in self.admission_facts]
+        if fact_streams != sorted(fact_streams) or len(fact_streams) != len(
+            set(fact_streams)
+        ):
+            raise ValueError("admission facts must be sorted by stream and unique")
         return self
 
 
@@ -234,28 +241,41 @@ class StateAssembly(CeresBaseModel):
     precedence_code: str = Field(min_length=1)
     snapshot_id: VersionedIdentifier
     correlation_id: str = Field(min_length=1)
+    analysis_permitted: bool = Field(strict=True)
+    certainty_multiplier: ExactDecimal
 
     @model_validator(mode="after")
     def validate_assembly(self) -> StateAssembly:
         if self.refusal_reasons != _unique(self.refusal_reasons):
             raise ValueError("refusal reasons must be sorted and unique")
-        rule = select_precedence((self.precedence_code,))
-        if rule.code != self.precedence_code:
-            raise ValueError("precedence code is not a table rule")
-        if self.market_state.tradability != rule.tradability:
+        if tradability_for(self.precedence_code) != self.market_state.tradability:
             raise ValueError("tradability does not match the winning rule")
         if (self.feature_set is None) != bool(self.refusal_reasons):
             raise ValueError("a missing feature set requires refusal reasons")
         if self.feature_set is None:
             return self
+        expected_id = f"feature-set:{self.market_state.state_sha256}"
+        if self.feature_set.feature_set_id != expected_id:
+            raise ValueError("feature_set_id must be the market-state checksum")
         if self.feature_set.snapshot_id != self.snapshot_id:
             raise ValueError("feature set snapshot_id drifted")
         if self.feature_set.correlation_id != self.correlation_id:
             raise ValueError("feature set correlation_id drifted")
         if self.feature_set.missing_data_state != self.missing_data_state:
             raise ValueError("feature set missing_data_state drifted")
-        if self.feature_set.quality_state != rule.quality_state:
-            raise ValueError("feature set quality does not match the winning rule")
+        expected_quality = quality_for(
+            self.market_state.sentinel_status,
+            self.analysis_permitted,
+            self.market_state.tradability,
+            self.market_state.features,
+        )
+        if self.feature_set.quality_state != expected_quality:
+            raise ValueError("feature set quality does not match section 3.2")
+        expected_uncertainty = _published_uncertainty(
+            self.market_state.tradability, self.certainty_multiplier
+        )
+        if self.feature_set.uncertainty != expected_uncertainty:
+            raise ValueError("feature set uncertainty does not match section 3.2")
         return self
 
 
@@ -263,15 +283,60 @@ def _unique(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(sorted(items)))
 
 
+def tradability_for(code: str) -> Tradability:
+    """Tradability of one section 9 rule or one input gate."""
+    if code in _GATE_TRADABILITY:
+        return _GATE_TRADABILITY[code]
+    return select_precedence((code,)).tradability
+
+
 def select_precedence(active_codes: Sequence[str]) -> PrecedenceRule:
-    """Return the earliest table rule whose code is active."""
-    unknown = [code for code in sorted(active_codes) if code not in _KNOWN_CODES]
+    """Return the earliest section 9 rule whose code is active."""
+    unknown = [code for code in sorted(active_codes) if code not in _TABLE_CODES]
     if unknown:
         raise FeatureIntegrityError("unknown precedence codes: " + ", ".join(unknown))
     for rule in PRECEDENCE_TABLE:
         if rule.code == "ACTIVE" or rule.code in active_codes:
             return rule
     raise FeatureIntegrityError("precedence table has no fallback")
+
+
+def quality_for(
+    sentinel: SentinelStatus,
+    analysis_permitted: bool,
+    tradability: Tradability,
+    features: Sequence[FeatureValue],
+) -> QualityState:
+    """Section 3.2 quality. RED abstain is red; unknown or missing is unknown."""
+    if sentinel == "RED" and tradability == "abstain":
+        return "red"
+    if sentinel == "UNKNOWN" or not analysis_permitted:
+        return "unknown"
+    delayed = any("DELAYED_SOURCE" in feature.reason_codes for feature in features)
+    degraded = sentinel == "AMBER" or any(
+        feature.status == "DEGRADED" for feature in features
+    )
+    if delayed or degraded:
+        return "amber"
+    return "green"
+
+
+def missing_for(
+    sentinel: SentinelStatus,
+    analysis_permitted: bool,
+    features: Sequence[FeatureValue],
+) -> MissingDataState:
+    """Blueprint section 3.2 missing-data state, measured against the catalog."""
+    if sentinel == "UNKNOWN" or not analysis_permitted:
+        return "unknown"
+    if not any(feature.value is not None for feature in features):
+        return "missing"
+    valued = {feature.name for feature in features if feature.value is not None}
+    catalog_complete = all(name in valued for name in CATALOG_NAMES)
+    omitted = any(feature.value is None for feature in features)
+    if catalog_complete and not omitted:
+        return "none"
+    return "partial"
 
 
 def engine_sha256(config: StateEngineConfig, capability: StreamCapability) -> str:
@@ -284,19 +349,42 @@ def bound_inputs_sha256(
     snapshot_id: str,
     correlation_id: str,
 ) -> str:
-    """Bind observation bytes to the snapshot and correlation being propagated."""
-    payload = [inputs_sha256(tuple(observations)), snapshot_id, correlation_id]
+    """Bind observation bytes to lineage that the body hash does not cover."""
+    ranked = tuple(
+        sorted(
+            observations,
+            key=lambda item: (item.stream, item.slot, item.revision, item.record_id),
+        )
+    )
+    lineage = [
+        [
+            item.stream.source,
+            item.stream.canonical_symbol,
+            item.stream.record_type,
+            item.slot,
+            item.revision,
+            item.entitlement_policy,
+            item.sequence_number,
+            str(item.certainty_multiplier),
+            item.available_time_utc,
+        ]
+        for item in ranked
+    ]
+    payload = [
+        inputs_sha256(ranked),
+        snapshot_id,
+        correlation_id,
+        lineage,
+    ]
     return hashlib.sha256(canonical_payload_bytes(payload)).hexdigest()
 
 
-def _at_clock(feature: FeatureValue, as_of: int, oldest: int | None) -> FeatureValue:
+def _at_clock(feature: FeatureValue, as_of: int) -> FeatureValue:
     """Keep a valued feature while its own fresh_until still covers as_of.
 
-    N2: ``oldest`` is the earliest bar in a rolling window. It is not a
-    staleness input. ATR stays accepted while newer bars keep fresh_until
-    at or after the injected clock.
+    N2: staleness uses that fresh_until, which producers set from the newest
+    contributing bar. An older bar in the same window does not stale ATR.
     """
-    del oldest
     if feature.value is None:
         return feature
     fresh = feature.fresh_until_utc
@@ -307,189 +395,202 @@ def _at_clock(feature: FeatureValue, as_of: int, oldest: int | None) -> FeatureV
             "status": "STALE_INPUT",
             "value": None,
             "reason_codes": _unique((*feature.reason_codes, "STALE_INPUT")),
-        }
-    )
-
-
-def _blank(feature: FeatureValue, reason: str) -> FeatureValue:
-    return feature.model_copy(
-        update={
-            "status": "INSUFFICIENT_DATA",
-            "value": None,
-            "reason_codes": _unique((*feature.reason_codes, reason)),
             "fresh_until_utc": None,
         }
     )
 
 
-def _sentinel_code(spec: PreparedState) -> str | None:
-    status = spec.sentinel_status
-    if status == "RED":
-        return "SENTINEL_RED"
-    permitted = spec.analysis_permitted and sentinel_permits_analysis(
-        status, spec.certainty_multiplier
+def _blank_sentinel(feature: FeatureValue) -> FeatureValue:
+    return feature.model_copy(
+        update={
+            "status": "SENTINEL_ABSTAIN",
+            "value": None,
+            "reason_codes": ("SENTINEL_RED_OR_UNKNOWN",),
+            "fresh_until_utc": None,
+        }
     )
-    if status == "UNKNOWN" or not permitted:
-        return "SENTINEL_UNKNOWN"
-    if status == "AMBER":
-        return "SENTINEL_AMBER"
-    return None
 
 
-def _novelty_code(decision: NoveltyDecision) -> str | None:
-    reasons = decision.reason_codes
-    if "NOVELTY_UNKNOWN" in reasons or "BAR_INDEX_GAP" in reasons:
-        return "NOVELTY_UNKNOWN"
+def _annotate_mixed(feature: FeatureValue) -> FeatureValue:
+    return feature.model_copy(
+        update={"reason_codes": _unique((*feature.reason_codes, "ENTITLEMENT_MIXED"))}
+    )
+
+
+def _sentinel_block(spec: PreparedState) -> bool:
+    if not spec.analysis_permitted or spec.sentinel_status in {"RED", "UNKNOWN"}:
+        return True
+    return not sentinel_permits_analysis(
+        spec.sentinel_status, spec.certainty_multiplier
+    )
+
+
+def _novelty_agrees(decision: NoveltyDecision, feature: FeatureValue | None) -> bool:
+    if decision.status == "OK":
+        return (
+            feature is not None
+            and feature.value == decision.modified_z
+            and feature.status in {"OK", "DEGRADED"}
+        )
+    if feature is None:
+        return True
     if decision.status == "OOD_ABSTAIN":
-        return "OOD_ABSTAIN"
-    return None
+        return feature.status == "OOD_ABSTAIN" and feature.value is None
+    return feature.value is None and feature.status == decision.status
 
 
-def _policy_codes(
-    features: Sequence[PreparedFeature], derived: DerivedDataEntitlement | None
-) -> tuple[tuple[str, ...], EntitlementPolicy | None]:
-    groups = tuple(
-        tuple(dict.fromkeys(sorted(item.entitlement_policies))) for item in features
-    )
-    flat = tuple(dict.fromkeys(sorted(policy for group in groups for policy in group)))
-    mixed = len(flat) > 1 or any(len(group) > 1 for group in groups)
-    absent = not features or not flat or any(not group for group in groups)
-    if absent:
-        return ("ENTITLEMENT_ABSENT",), None
-    if mixed and (derived is None or derived.data_classification != "derived"):
-        return ("MIXED_ENTITLEMENT",), None
-    if mixed and derived is not None:
-        return (), derived.entitlement_policy
-    return (), flat[0]
+def _core_available(spec: PreparedState, features: Sequence[FeatureValue]) -> bool:
+    if spec.session in {"unknown", "closed"}:
+        return False
+    by_name = {feature.name: feature for feature in features}
+    for name in CORE_FEATURES:
+        feature = by_name.get(name)
+        if feature is None or feature.status != "OK":
+            return False
+    return _novelty_agrees(spec.novelty, by_name.get(NOVELTY_FEATURE))
 
 
-def _feature_codes(features: Sequence[PreparedFeature]) -> tuple[str, ...]:
+def _degraded(spec: PreparedState, features: Sequence[FeatureValue]) -> bool:
+    if spec.sentinel_status == "AMBER" and not _sentinel_block(spec):
+        return True
+    for stream in spec.watermark.streams:
+        if any(reason in DEGRADED_REASONS for reason in stream.degraded_reasons):
+            return True
+    for feature in features:
+        if feature.status == "DEGRADED":
+            return True
+        if any(reason in DEGRADED_REASONS for reason in feature.reason_codes):
+            return True
+        if feature.name not in CORE_FEATURES and feature.status not in {
+            "OK",
+            "OOD_ABSTAIN",
+        }:
+            return True
+    return False
+
+
+def _rule_codes(
+    spec: PreparedState, features: Sequence[FeatureValue]
+) -> tuple[str, ...]:
     codes: list[str] = []
-    for item in features:
-        status: FeatureStatus = item.feature.status
-        if status in INTEGRITY_STATUSES:
-            codes.append(status)
-        elif status == "INSUFFICIENT_DATA" and item.required:
-            codes.append("INSUFFICIENT_DATA")
-        elif status == "DEGRADED":
-            codes.append("DEGRADED")
+    if _sentinel_block(spec):
+        codes.append("SENTINEL_RED_OR_UNKNOWN")
+    fresh = spec.primary_fresh_until_utc
+    if fresh is not None and fresh < spec.as_of_utc:
+        codes.append("STALE_PRIMARY")
+    if not _core_available(spec, features):
+        codes.append("CORE_INPUT_UNAVAILABLE")
+    if spec.novelty.status == "OOD_ABSTAIN":
+        codes.append("OOD_ABSTAIN")
+    if _degraded(spec, features):
+        codes.append("DEGRADED")
     return tuple(codes)
 
 
-def _missing_data(
-    codes: Sequence[str], features: Sequence[FeatureValue]
-) -> MissingDataState:
-    if any(code in UNKNOWN_ASSESSMENT for code in codes):
-        return "unknown"
-    valued = [feature for feature in features if feature.value is not None]
-    if not valued:
-        return "missing"
-    omitted = any(feature.value is None for feature in features)
-    degraded = any(feature.status == "DEGRADED" for feature in features)
-    if omitted or degraded:
-        return "partial"
-    return "none"
+def _entitlement(
+    features: Sequence[PreparedFeature],
+) -> tuple[str | None, EntitlementPolicy | None]:
+    if not features:
+        return None, None
+    groups = tuple(
+        tuple(dict.fromkeys(sorted(item.entitlement_policies))) for item in features
+    )
+    if any(not group for group in groups):
+        return "ENTITLEMENT_ABSENT", None
+    flat = tuple(dict.fromkeys(sorted(policy for group in groups for policy in group)))
+    if len(flat) != 1 or any(len(group) != 1 for group in groups):
+        return "ENTITLEMENT_MIXED", None
+    return None, flat[0]
 
 
-def _feature_set_id(body: dict[str, object]) -> str:
-    digest = hashlib.sha256(canonical_payload_bytes(body)).hexdigest()
-    return f"feature-set:{digest}"
-
-
-def _build_feature_set(
+def _feature_set(
     spec: PreparedState,
-    features: Sequence[FeatureValue],
+    state: MarketState,
     *,
     policy: EntitlementPolicy,
     missing: MissingDataState,
     quality: QualityState,
-    valid_until: int,
+    uncertainty: Decimal,
 ) -> FeatureSet:
     values = {
         feature.name: feature.value
-        for feature in sorted(features, key=lambda item: item.name)
-        if feature.value is not None
-    }
-    body: dict[str, object] = {
-        "schema_version": "1.0.0",
-        "correlation_id": spec.correlation_id,
-        "snapshot_id": spec.snapshot_id,
-        "feature_version": spec.feature_version,
-        "feature_values": {key: str(values[key]) for key in sorted(values)},
-        "created_time_utc": spec.as_of_utc,
-        "valid_from_utc": spec.as_of_utc,
-        "valid_until_utc": valid_until,
-        "missing_data_state": missing,
-        "quality_state": quality,
-        "entitlement_policy": policy,
-        "uncertainty": str(spec.uncertainty),
+        for feature in state.features
+        if feature.value is not None and "ENTITLEMENT_MIXED" not in feature.reason_codes
     }
     return FeatureSet(
         schema_version="1.0.0",
-        feature_set_id=_feature_set_id(body),
+        feature_set_id=f"feature-set:{state.state_sha256}",
         correlation_id=spec.correlation_id,
         snapshot_id=spec.snapshot_id,
         feature_version=spec.feature_version,
         feature_values=values,
         created_time_utc=spec.as_of_utc,
         valid_from_utc=spec.as_of_utc,
-        valid_until_utc=valid_until,
+        valid_until_utc=state.valid_until_utc,
         missing_data_state=missing,
         quality_state=quality,
         entitlement_policy=policy,
-        uncertainty=spec.uncertainty,
+        uncertainty=uncertainty,
     )
 
 
+def _published_uncertainty(tradability: Tradability, certainty: Decimal) -> Decimal:
+    if tradability == "abstain":
+        return Decimal("1")
+    return Decimal("1") - certainty
+
+
 def assemble_prepared(spec: PreparedState) -> StateAssembly:
-    """Apply freshness, precedence, and FeatureSet mapping to prepared features."""
+    """Apply freshness, section 9 precedence, and the section 3.2 FeatureSet map.
+
+    ``derived_entitlement`` is not read. Mixed policies never publish.
+    """
     adjusted = tuple(
-        item.model_copy(
-            update={
-                "feature": _at_clock(
-                    item.feature, spec.as_of_utc, item.oldest_input_event_time_utc
-                )
-            }
-        )
+        item.model_copy(update={"feature": _at_clock(item.feature, spec.as_of_utc)})
         for item in spec.features
     )
     names = sorted(item.feature.name for item in adjusted)
     if any(left == right for left, right in zip(names, names[1:], strict=False)):
         raise FeatureIntegrityError("feature names must be unique")
-    policy_codes, policy = _policy_codes(adjusted, spec.derived_entitlement)
-    codes = _unique(
-        (
-            *(
-                code
-                for code in (
-                    _sentinel_code(spec),
-                    _novelty_code(spec.novelty),
-                    *spec.blocking_codes,
-                    *policy_codes,
-                    *_feature_codes(adjusted),
-                )
-                if code is not None
-            ),
+    entitlement_code, policy = _entitlement(adjusted)
+    blocked = _sentinel_block(spec)
+    if spec.blocking_codes:
+        published = adjusted
+        precedence = spec.blocking_codes[0]
+        tradability = tradability_for(precedence)
+    else:
+        if blocked:
+            published = tuple(
+                item.model_copy(update={"feature": _blank_sentinel(item.feature)})
+                for item in adjusted
+            )
+        elif entitlement_code == "ENTITLEMENT_MIXED":
+            published = tuple(
+                item.model_copy(update={"feature": _annotate_mixed(item.feature)})
+                for item in adjusted
+            )
+        else:
+            published = adjusted
+        rule = select_precedence(
+            _rule_codes(spec, tuple(item.feature for item in published))
         )
-    )
-    rule = select_precedence(codes)
-    refusal = _unique(code for code in codes if code in REFUSAL_CODES)
-    published = adjusted
-    if refusal:
-        published = tuple(
-            item.model_copy(update={"feature": _blank(item.feature, refusal[0])})
-            for item in adjusted
-        )
-    features = tuple(item.feature for item in published)
-    stored = tuple(sorted(features, key=lambda feature: feature.name))
+        precedence = rule.code
+        tradability = rule.tradability
+        if entitlement_code is not None and not blocked:
+            precedence = entitlement_code
+            tradability = tradability_for(entitlement_code)
+    features = tuple(sorted((item.feature for item in published), key=lambda f: f.name))
     valued_fresh = [
         feature.fresh_until_utc
-        for feature in stored
+        for feature in features
         if feature.value is not None and feature.fresh_until_utc is not None
     ]
     valid_until = min(valued_fresh) if valued_fresh else spec.as_of_utc
-    missing = _missing_data(codes, stored)
-    abstain_reasons = codes if rule.tradability == "abstain" else ()
+    missing = missing_for(spec.sentinel_status, spec.analysis_permitted, features)
+    uncertainty = _published_uncertainty(tradability, spec.certainty_multiplier)
+    quality = quality_for(
+        spec.sentinel_status, spec.analysis_permitted, tradability, features
+    )
     state = build_market_state(
         feature_version=spec.feature_version,
         config_sha256=spec.config_sha256,
@@ -498,31 +599,39 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
         session=spec.session,
         watermark=spec.watermark,
         sentinel_status=spec.sentinel_status,
-        tradability=rule.tradability,
-        abstain_reasons=abstain_reasons,
-        features=stored,
+        tradability=tradability,
+        abstain_reasons=(precedence,) if tradability == "abstain" else (),
+        features=features,
         valid_until_utc=valid_until,
         registry_revisions=_unique(spec.registry_revisions),
         inputs_sha256=spec.inputs_sha256,
     )
+    publish = (
+        policy is not None and entitlement_code is None and not spec.blocking_codes
+    )
     feature_set = None
-    if policy is not None and not refusal:
-        feature_set = _build_feature_set(
+    if publish:
+        feature_set = _feature_set(
             spec,
-            stored,
+            state,
             policy=policy,
             missing=missing,
-            quality=rule.quality_state,
-            valid_until=valid_until,
+            quality=quality,
+            uncertainty=uncertainty,
         )
+        refusal: tuple[str, ...] = ()
+    else:
+        refusal = _unique((entitlement_code or precedence,))
     return StateAssembly(
         market_state=state,
         feature_set=feature_set,
         missing_data_state=missing,
         refusal_reasons=refusal,
-        precedence_code=rule.code,
+        precedence_code=precedence,
         snapshot_id=spec.snapshot_id,
         correlation_id=spec.correlation_id,
+        analysis_permitted=spec.analysis_permitted,
+        certainty_multiplier=spec.certainty_multiplier,
     )
 
 
@@ -534,13 +643,54 @@ def _visible(request: StateRequest) -> tuple[AdmittedObservation, ...]:
         and observation.event_time_utc <= request.as_of_utc
     )
     return tuple(
-        sorted(visible, key=lambda item: (item.slot, item.record_id, item.revision))
+        sorted(
+            visible,
+            key=lambda item: (item.slot, item.revision, item.record_id),
+        )
     )
+
+
+def _live(
+    observations: Sequence[AdmittedObservation],
+) -> tuple[AdmittedObservation, ...]:
+    """Keep one body per slot. A later revision replaces the earlier body."""
+    grouped: dict[tuple[StreamKey, int], list[AdmittedObservation]] = {}
+    for observation in observations:
+        grouped.setdefault((observation.stream, observation.slot), []).append(
+            observation
+        )
+    chosen: list[AdmittedObservation] = []
+    for key in sorted(grouped):
+        group = grouped[key]
+        if len(group) == 1:
+            chosen.append(group[0])
+            continue
+        bars = [item.body for item in group if isinstance(item.body, Bar)]
+        if len(bars) == len(group):
+            intervals = {(bar.start_time_utc, bar.end_time_utc) for bar in bars}
+            if len(intervals) != 1:
+                raise FeatureIntegrityError(
+                    "corrected bar must preserve start/end interval"
+                )
+        ranked = sorted(
+            group,
+            key=lambda item: (
+                item.revision,
+                item.available_time_utc,
+                item.sequence_number,
+                item.record_id,
+            ),
+        )
+        winner = ranked[-1]
+        if "correction" not in winner.classifications:
+            raise FeatureIntegrityError("duplicate slot without a correction")
+        chosen.append(winner)
+    return tuple(chosen)
 
 
 def _dominant_sentinel(
     request: StateRequest, observations: Sequence[AdmittedObservation]
-) -> tuple[SentinelStatus, bool]:
+) -> tuple[SentinelStatus, bool, Decimal]:
     statuses = (
         request.sentinel_status,
         *(item.sentinel_status for item in observations),
@@ -553,15 +703,22 @@ def _dominant_sentinel(
     permitted = request.analysis_permitted and all(
         item.analysis_permitted for item in observations
     )
-    return status, permitted
+    certainties = [
+        request.certainty_multiplier,
+        *(item.certainty_multiplier for item in observations),
+    ]
+    return status, permitted, min(certainties)
 
 
 def _watermark(
-    observations: Sequence[AdmittedObservation], as_of: int
+    observations: Sequence[AdmittedObservation],
+    as_of: int,
+    facts: Sequence[StreamAdmissionFacts],
 ) -> FeatureWatermark:
     grouped: dict[StreamKey, list[AdmittedObservation]] = {}
     for observation in observations:
         grouped.setdefault(observation.stream, []).append(observation)
+    known = {item.stream: item for item in facts}
     streams: list[StreamWatermark] = []
     for stream in sorted(grouped):
         items = grouped[stream]
@@ -569,18 +726,25 @@ def _watermark(
             items,
             key=lambda item: (item.available_time_utc, item.sequence_number, item.slot),
         )
-        reasons = ("INGEST_GAP",) if any(item.ingest_gap for item in items) else ()
+        fact = known.get(stream)
+        reasons = list(fact.degraded_reasons) if fact is not None else []
+        if any(item.ingest_gap for item in items) and "INGEST_GAP" not in reasons:
+            reasons.append("INGEST_GAP")
         streams.append(
             StreamWatermark(
                 stream=stream,
                 last_available_time_utc=last.available_time_utc,
                 last_sequence_number=last.sequence_number,
                 observation_count=len(items),
-                log_revision=0,
-                degraded_reasons=reasons,
-                missing_body_count=0,
-                dropped_correction_count=0,
-                dropped_unadmitted_correction_count=0,
+                log_revision=0 if fact is None else fact.log_revision,
+                degraded_reasons=_unique(reasons),
+                missing_body_count=0 if fact is None else fact.missing_body_count,
+                dropped_correction_count=(
+                    0 if fact is None else fact.dropped_correction_count
+                ),
+                dropped_unadmitted_correction_count=(
+                    0 if fact is None else fact.dropped_unadmitted_correction_count
+                ),
             )
         )
     sources = tuple(dict.fromkeys(sorted(item.stream.source for item in observations)))
@@ -599,17 +763,21 @@ def _watermark(
 
 def _blocking(
     request: StateRequest, visible: Sequence[AdmittedObservation]
-) -> tuple[str, ...]:
+) -> str | None:
     if not visible:
-        return ()
+        return None
     if any(item.stream != request.capability.stream for item in visible):
-        return ("STREAM_MISMATCH",)
+        return "STREAM_MISMATCH"
+    if request.capability.stream.record_type != "bar" or any(
+        not isinstance(item.body, Bar) for item in visible
+    ):
+        return "STREAM_MISMATCH"
     symbol = request.config.primary_symbol
     if request.capability.stream.canonical_symbol != symbol or any(
         item.stream.canonical_symbol != symbol for item in visible
     ):
-        return ("SYMBOL_MISMATCH",)
-    return ()
+        return "SYMBOL_MISMATCH"
+    return None
 
 
 def _not_scored(reason: str) -> NoveltyDecision:
@@ -628,11 +796,9 @@ def _novelty_feature(
     capability: StreamCapability,
 ) -> FeatureValue:
     newest = max((item.event_time_utc for item in observations), default=None)
-    fresh = None
-    if newest is not None:
-        fresh = newest + capability.declared_delay_ns + capability.max_age_ns
+    fresh = None if newest is None else fresh_until(newest, capability)
     reasons = list(decision.reason_codes)
-    status = decision.status
+    status: FeatureStatus = decision.status
     value = decision.modified_z if status == "OK" else None
     if status == "OK" and (
         capability.declared_delay_ns
@@ -663,16 +829,35 @@ def _policies(observations: Sequence[AdmittedObservation]) -> tuple[str, ...]:
     )
 
 
+def _newest(observations: Sequence[AdmittedObservation]) -> AdmittedObservation | None:
+    if not observations:
+        return None
+    return max(
+        observations,
+        key=lambda item: (
+            item.available_time_utc,
+            item.event_time_utc,
+            item.sequence_number,
+            item.slot,
+            item.revision,
+            item.record_id,
+        ),
+    )
+
+
 def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAssembly:
     """Replay visible bars through price structure, novelty, and assembly.
 
-    Observations later than ``as_of_utc`` are ignored. The same visible prefix
-    produces the same state whether it arrives alone or inside a longer tuple.
+    Observations later than ``as_of_utc`` are ignored. A correction replaces
+    its slot once its availability is reached. The same visible prefix matches
+    whether it arrives alone or inside a longer tuple.
     """
-    visible = _visible(request)
-    status, permitted = _dominant_sentinel(request, visible)
-    blocking = _blocking(request, visible)
-    watermark = _watermark(visible, request.as_of_utc)
+    visible = _live(_visible(request))
+    status, permitted, certainty = _dominant_sentinel(request, visible)
+    watermark = _watermark(visible, request.as_of_utc, request.admission_facts)
+    newest = _newest(visible)
+    snapshot_id = request.snapshot_id if newest is None else newest.snapshot_id
+    correlation_id = request.correlation_id if newest is None else newest.correlation_id
     identity = dict(
         feature_version=request.config.feature_version,
         config_sha256=engine_sha256(request.config, request.capability),
@@ -682,25 +867,33 @@ def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAs
         watermark=watermark,
         sentinel_status=status,
         analysis_permitted=permitted,
-        certainty_multiplier=request.certainty_multiplier,
-        uncertainty=request.uncertainty,
-        inputs_sha256=bound_inputs_sha256(
-            visible, request.snapshot_id, request.correlation_id
-        ),
+        certainty_multiplier=certainty,
+        inputs_sha256=bound_inputs_sha256(visible, snapshot_id, correlation_id),
         registry_revisions=request.registry_revisions,
-        snapshot_id=request.snapshot_id,
-        correlation_id=request.correlation_id,
+        snapshot_id=snapshot_id,
+        correlation_id=correlation_id,
         derived_entitlement=request.derived_entitlement,
-        blocking_codes=blocking,
     )
-    if blocking or not visible:
+    blocking = _blocking(request, visible)
+    if blocking is not None or not visible:
         decision = (
             evaluate_novelty((), request.config.novelty)
             if not visible
             else _not_scored("NOT_EVALUATED")
         )
+        primary_fresh = None
+        if visible:
+            primary_fresh = fresh_until(
+                max(item.event_time_utc for item in visible), request.capability
+            )
         return assemble_prepared(
-            PreparedState(features=(), novelty=decision, **identity)
+            PreparedState(
+                features=(),
+                novelty=decision,
+                primary_fresh_until_utc=primary_fresh,
+                blocking_codes=() if blocking is None else (blocking,),
+                **identity,
+            )
         )
     price = evaluate_price_structure(
         PriceInputs(
@@ -718,17 +911,8 @@ def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAs
     )
     decision = evaluate_novelty(points, request.config.novelty)
     policies = _policies(visible)
-    oldest = min(item.event_time_utc for item in visible)
-    required_name = f"price.atr_{request.config.price.atr_period}"
     prepared = tuple(
-        PreparedFeature(
-            feature=feature,
-            entitlement_policies=policies,
-            required=feature.name == required_name,
-            oldest_input_event_time_utc=oldest
-            if feature.name == required_name
-            else None,
-        )
+        PreparedFeature(feature=feature, entitlement_policies=policies)
         for feature in price.features
     )
     prepared = (
@@ -736,12 +920,18 @@ def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAs
         PreparedFeature(
             feature=_novelty_feature(decision, visible, request.capability),
             entitlement_policies=policies,
-            required=False,
-            oldest_input_event_time_utc=oldest,
         ),
     )
+    primary_fresh = fresh_until(
+        max(item.event_time_utc for item in visible), request.capability
+    )
     return assemble_prepared(
-        PreparedState(features=prepared, novelty=decision, **identity)
+        PreparedState(
+            features=prepared,
+            novelty=decision,
+            primary_fresh_until_utc=primary_fresh,
+            **identity,
+        )
     )
 
 
