@@ -45,7 +45,80 @@ class FeatureSpec(CeresBaseModel):
         return self
 
 
-FEATURE_CATALOG: tuple[FeatureSpec, ...] = ()
+def flow_feature_specs(
+    symbols: tuple[str, ...] = ("es", "nq", "spy", "qqq"),
+) -> tuple[FeatureSpec, ...]:
+    """PROPOSAL: blueprint 8.2 related-market families, with explicit limitations."""
+    if any(not re.fullmatch(r"[a-z][a-z0-9_]*", s) for s in symbols):
+        raise ValueError("flow catalog symbols must be lowercase identifiers")
+    definitions = (
+        (
+            "bar_vwap_approx",
+            "Sum of typical bar price times volume divided by volume.",
+            "Continuous completed bars from the registry session anchor; "
+            "positive volume.",
+            "Nonnegative; explicitly approximate",
+        ),
+        (
+            "ofi_cks",
+            "Sum of CKS equation 1 bid/ask queue contributions.",
+            "Seed quote plus a new quote; explicitly contiguous quote capability.",
+            "Signed finite queue units",
+        ),
+        (
+            "ofi_cks_norm",
+            "CKS OFI divided by mean new-quote bid/ask depth.",
+            "OFI warm-up and positive mean depth.",
+            "Signed finite ratio",
+        ),
+        (
+            "cvd",
+            "Synthetic signed size: side flag, then causal quote rule "
+            "and mid tick test.",
+            "A classified synthetic trade; side-aware or contiguous quote capability.",
+            "Signed finite size units",
+        ),
+        (
+            "cvd_unclassified_ratio",
+            "Unclassified synthetic trade count divided by count.",
+            "At least one synthetic trade and CVD capability.",
+            "Zero through one",
+        ),
+    )
+    return tuple(
+        FeatureSpec(
+            name=f"flow.{family}.{symbol}",
+            group="flow",
+            definition=definition,
+            inputs=(
+                "admitted bars/quotes or local synthetic trades",
+                "stream capabilities",
+                "registry session",
+                "explicit clock/anchor",
+            ),
+            event_time_rule="Available records only; causal quote event time "
+            "and strict "
+            "quote availability before trade availability; corrections retain slots.",
+            warm_up=warm,
+            missing_data_behavior="Refuse unavailable capabilities, index "
+            "streams, gaps and invalid quotes. Report unclassified counts explicitly.",
+            cadence="Each visible input or explicit clock change.",
+            version="feature:1",
+            tests=("P2-FEATURES-08", "tests/test_p2_features_flow.py"),
+            owner="CERES",
+            rationale="PROPOSAL: descriptive related-market context; no causal claim.",
+            limitations="Bar VWAP is approximate. CVD accepts local synthetic inputs "
+            "only: canonical trade admission is TODO: verify separately. VERIFIED OFI "
+            "transcription: https://arxiv.org/pdf/1011.6402 equation 1. Declared quote "
+            "capability alone does not establish feed continuity or live readiness.",
+            expected_range=expected,
+        )
+        for symbol in sorted(set(symbols))
+        for family, definition, warm, expected in definitions
+    )
+
+
+FEATURE_CATALOG: tuple[FeatureSpec, ...] = flow_feature_specs()
 
 
 def validate_catalog(catalog: Sequence[FeatureSpec]) -> None:
