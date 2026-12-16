@@ -38,6 +38,8 @@ class NoveltyConfig(CeresBaseModel):
     def validate_limit(self) -> NoveltyConfig:
         if self.abs_modified_z_limit <= 0:
             raise ValueError("abs_modified_z_limit must be positive")
+        if self.minimum_samples > self.window:
+            raise ValueError("minimum_samples cannot exceed window")
         return self
 
 
@@ -207,14 +209,14 @@ def evaluate_novelty(
             reference_count=len(prior),
             current_bar_index=current.bar_index,
         )
-    if len(prior) < config.minimum_samples:
+    history = prior[-config.window :]
+    if len(history) < config.minimum_samples:
         return _decision(
             status="INSUFFICIENT_DATA",
             reasons=("INSUFFICIENT_HISTORY",),
-            reference_count=len(prior),
+            reference_count=len(history),
             current_bar_index=current.bar_index,
         )
-    history = prior[-config.window :]
     reference = tuple(point.value for point in history)
     if _zero_width(reference):
         if current.value == sample_median(reference):

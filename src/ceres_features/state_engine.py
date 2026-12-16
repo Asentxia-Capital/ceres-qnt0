@@ -187,6 +187,7 @@ class PreparedState(CeresBaseModel):
     def validate_prepared(self) -> PreparedState:
         if not (Decimal(0) <= self.certainty_multiplier <= Decimal(1)):
             raise ValueError("certainty multiplier must be in range [0, 1]")
+        _reject_blocking(self.blocking_codes)
         return self
 
 
@@ -281,6 +282,14 @@ class StateAssembly(CeresBaseModel):
 
 def _unique(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(sorted(items)))
+
+
+def _reject_blocking(codes: tuple[str, ...]) -> None:
+    sorted_unique = codes == tuple(sorted(codes)) and len(codes) == len(
+        dict.fromkeys(codes)
+    )
+    if not sorted_unique or any(code not in INPUT_GATES for code in codes):
+        raise FeatureIntegrityError("blocking codes must be sorted input gates")
 
 
 def tradability_for(code: str) -> Tradability:
@@ -426,17 +435,17 @@ def _sentinel_block(spec: PreparedState) -> bool:
 
 
 def _novelty_agrees(decision: NoveltyDecision, feature: FeatureValue | None) -> bool:
-    if decision.status == "OK":
-        return (
-            feature is not None
-            and feature.value == decision.modified_z
-            and feature.status in {"OK", "DEGRADED"}
-        )
+    """A missing score abstains. OOD may be recorded without a feature row."""
     if feature is None:
-        return True
+        return decision.status == "OOD_ABSTAIN"
+    if decision.status == "OK":
+        return feature.value == decision.modified_z and feature.status in {
+            "OK",
+            "DEGRADED",
+        }
     if decision.status == "OOD_ABSTAIN":
         return feature.status == "OOD_ABSTAIN" and feature.value is None
-    return feature.value is None and feature.status == decision.status
+    return False
 
 
 def _core_available(spec: PreparedState, features: Sequence[FeatureValue]) -> bool:
@@ -445,9 +454,16 @@ def _core_available(spec: PreparedState, features: Sequence[FeatureValue]) -> bo
     by_name = {feature.name: feature for feature in features}
     for name in CORE_FEATURES:
         feature = by_name.get(name)
-        if feature is None or feature.status != "OK":
+        if feature is None or not _delayed_core_ok(feature):
             return False
     return _novelty_agrees(spec.novelty, by_name.get(NOVELTY_FEATURE))
+
+
+def _delayed_core_ok(feature: FeatureValue) -> bool:
+    """Rule 3 accepts OK, or DEGRADED whose only reason is a delayed source."""
+    if feature.status == "OK":
+        return True
+    return feature.status == "DEGRADED" and feature.reason_codes == ("DELAYED_SOURCE",)
 
 
 def _degraded(spec: PreparedState, features: Sequence[FeatureValue]) -> bool:
@@ -476,7 +492,7 @@ def _rule_codes(
     if _sentinel_block(spec):
         codes.append("SENTINEL_RED_OR_UNKNOWN")
     fresh = spec.primary_fresh_until_utc
-    if fresh is not None and fresh < spec.as_of_utc:
+    if fresh is None or fresh < spec.as_of_utc:
         codes.append("STALE_PRIMARY")
     if not _core_available(spec, features):
         codes.append("CORE_INPUT_UNAVAILABLE")
@@ -545,6 +561,7 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
 
     ``derived_entitlement`` is not read. Mixed policies never publish.
     """
+    _reject_blocking(spec.blocking_codes)
     adjusted = tuple(
         item.model_copy(update={"feature": _at_clock(item.feature, spec.as_of_utc)})
         for item in spec.features
@@ -554,23 +571,22 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
         raise FeatureIntegrityError("feature names must be unique")
     entitlement_code, policy = _entitlement(adjusted)
     blocked = _sentinel_block(spec)
-    if spec.blocking_codes:
+    if blocked:
+        published = tuple(
+            item.model_copy(update={"feature": _blank_sentinel(item.feature)})
+            for item in adjusted
+        )
+    elif entitlement_code == "ENTITLEMENT_MIXED":
+        published = tuple(
+            item.model_copy(update={"feature": _annotate_mixed(item.feature)})
+            for item in adjusted
+        )
+    else:
         published = adjusted
+    if spec.blocking_codes and not blocked:
         precedence = spec.blocking_codes[0]
         tradability = tradability_for(precedence)
     else:
-        if blocked:
-            published = tuple(
-                item.model_copy(update={"feature": _blank_sentinel(item.feature)})
-                for item in adjusted
-            )
-        elif entitlement_code == "ENTITLEMENT_MIXED":
-            published = tuple(
-                item.model_copy(update={"feature": _annotate_mixed(item.feature)})
-                for item in adjusted
-            )
-        else:
-            published = adjusted
         rule = select_precedence(
             _rule_codes(spec, tuple(item.feature for item in published))
         )
@@ -720,22 +736,35 @@ def _watermark(
         grouped.setdefault(observation.stream, []).append(observation)
     known = {item.stream: item for item in facts}
     streams: list[StreamWatermark] = []
-    for stream in sorted(grouped):
-        items = grouped[stream]
-        last = max(
-            items,
-            key=lambda item: (item.available_time_utc, item.sequence_number, item.slot),
-        )
+    stream_keys = tuple(dict.fromkeys(sorted((*grouped, *known))))
+    for stream in stream_keys:
+        items = grouped.get(stream, [])
         fact = known.get(stream)
         reasons = list(fact.degraded_reasons) if fact is not None else []
         if any(item.ingest_gap for item in items) and "INGEST_GAP" not in reasons:
             reasons.append("INGEST_GAP")
+        if items:
+            last = max(
+                items,
+                key=lambda item: (
+                    item.available_time_utc,
+                    item.sequence_number,
+                    item.slot,
+                ),
+            )
+            last_available: int | None = last.available_time_utc
+            last_sequence: int | None = last.sequence_number
+            count = len(items)
+        else:
+            last_available = None
+            last_sequence = None
+            count = 0
         streams.append(
             StreamWatermark(
                 stream=stream,
-                last_available_time_utc=last.available_time_utc,
-                last_sequence_number=last.sequence_number,
-                observation_count=len(items),
+                last_available_time_utc=last_available,
+                last_sequence_number=last_sequence,
+                observation_count=count,
                 log_revision=0 if fact is None else fact.log_revision,
                 degraded_reasons=_unique(reasons),
                 missing_body_count=0 if fact is None else fact.missing_body_count,
@@ -764,13 +793,13 @@ def _watermark(
 def _blocking(
     request: StateRequest, visible: Sequence[AdmittedObservation]
 ) -> str | None:
+    if request.capability.stream.record_type != "bar":
+        return "STREAM_MISMATCH"
     if not visible:
         return None
     if any(item.stream != request.capability.stream for item in visible):
         return "STREAM_MISMATCH"
-    if request.capability.stream.record_type != "bar" or any(
-        not isinstance(item.body, Bar) for item in visible
-    ):
+    if any(not isinstance(item.body, Bar) for item in visible):
         return "STREAM_MISMATCH"
     symbol = request.config.primary_symbol
     if request.capability.stream.canonical_symbol != symbol or any(

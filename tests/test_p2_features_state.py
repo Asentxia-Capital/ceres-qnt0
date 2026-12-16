@@ -264,6 +264,7 @@ def prepared(**updates: object) -> PreparedState:
         registry_revisions=("calendar:b",),
         snapshot_id="snapshot:test",
         correlation_id="corr:test",
+        primary_fresh_until_utc=1_000,
     )
     if not updates:
         return spec
@@ -344,6 +345,7 @@ def test_atr_stays_accepted_when_only_the_oldest_bar_is_old() -> None:
         prepared(
             as_of_utc=as_of,
             watermark=watermark(as_of),
+            primary_fresh_until_utc=as_of + 5,
             features=(fresh, score, span),
         )
     )
@@ -392,8 +394,8 @@ def test_unknown_and_extreme_novelty_abstain_without_dropping_other_values() -> 
             ),
         )
     )
-    assert unknown.precedence_code == "DEGRADED"
-    assert unknown.market_state.tradability == "degraded"
+    assert unknown.precedence_code == "CORE_INPUT_UNAVAILABLE"
+    assert unknown.market_state.tradability == "abstain"
     assert unknown.missing_data_state == "partial"
     assert unknown.feature_set is not None
     assert unknown.feature_set.feature_values["price.atr_14"] == Decimal("1.5")
@@ -499,7 +501,7 @@ def test_required_warm_up_abstains_and_optional_warm_up_does_not() -> None:
     )
 
 
-def test_mixed_entitlements_fail_closed_until_a_derived_row_is_supplied() -> None:
+def test_mixed_entitlements_stay_refused_when_a_derived_row_is_supplied() -> None:
     mixed = prepared(
         features=(
             carried("ood.modified_z", "0", policies=(POLICY, OTHER)),
@@ -1169,7 +1171,11 @@ def test_delayed_source_and_lineage_hash(bindings: FeatureBindings) -> None:
     )
     assert "DELAYED_SOURCE" in delayed_atr.reason_codes
     assert delayed_atr.status == "DEGRADED"
-    assert delayed.precedence_code == "CORE_INPUT_UNAVAILABLE"
+    assert delayed.precedence_code == "DEGRADED"
+    assert delayed.market_state.tradability == "degraded"
+    assert delayed.feature_set is not None
+    assert delayed.feature_set.quality_state == "amber"
+    assert delayed_atr.value is not None
     original = assemble_replay(base, bindings)
     renumbered = observed[:-1] + (
         observed[-1].model_copy(update={"sequence_number": 90}),
@@ -1246,6 +1252,113 @@ def with_high(index: int, start: int, high: str) -> Bar:
     return body.model_copy(
         update={"high": body.high.model_copy(update={"value": Decimal(high)})}
     )
+
+
+def test_blocking_codes_cannot_hide_a_red_sentinel() -> None:
+    active = prepared().model_dump()
+    active["blocking_codes"] = ["ACTIVE"]
+    with pytest.raises(ValidationError):
+        PreparedState.model_validate(active)
+    unsorted = prepared().model_dump()
+    unsorted["blocking_codes"] = ["SYMBOL_MISMATCH", "STREAM_MISMATCH"]
+    with pytest.raises(ValidationError):
+        PreparedState.model_validate(unsorted)
+    smuggled = prepared().model_copy(update={"blocking_codes": ("ACTIVE",)})
+    with pytest.raises(FeatureIntegrityError):
+        assemble_prepared(smuggled)
+    red = assemble_prepared(
+        prepared(
+            sentinel_status="RED",
+            certainty_multiplier=Decimal("0"),
+            blocking_codes=("STREAM_MISMATCH",),
+        )
+    )
+    assert red.precedence_code == "SENTINEL_RED_OR_UNKNOWN"
+    assert red.market_state.tradability == "abstain"
+    assert all(
+        item.status == "SENTINEL_ABSTAIN" and item.value is None
+        for item in red.market_state.features
+    )
+
+
+def test_missing_novelty_feature_abstains_when_the_score_is_unknown() -> None:
+    result = assemble_prepared(
+        prepared(
+            novelty=NoveltyDecision(
+                status="INSUFFICIENT_DATA",
+                reason_codes=("INSUFFICIENT_HISTORY",),
+                reference_count=0,
+                current_bar_index=None,
+                current_excluded=False,
+            ),
+            features=(
+                carried("price.atr_14", "1.5"),
+                carried("price.true_range", "1"),
+            ),
+        )
+    )
+    assert result.precedence_code == "CORE_INPUT_UNAVAILABLE"
+    assert result.market_state.tradability == "abstain"
+    assert result.feature_set is not None
+    assert result.feature_set.feature_values["price.atr_14"] == Decimal("1.5")
+
+
+def test_missing_primary_freshness_is_stale() -> None:
+    result = assemble_prepared(prepared(primary_fresh_until_utc=None))
+    assert result.precedence_code == "STALE_PRIMARY"
+    assert result.market_state.tradability == "abstain"
+
+
+def test_minimum_sample_cannot_exceed_the_window() -> None:
+    with pytest.raises(ValidationError):
+        NoveltyConfig(minimum_samples=10, window=5, abs_modified_z_limit=Decimal("3.5"))
+
+
+def test_empty_stream_log_stays_in_the_watermark(bindings: FeatureBindings) -> None:
+    observed = entries()
+    moment = observed[-1].available_time_utc
+    quiet_key = StreamKey(
+        source="synthetic", canonical_symbol="SPY", record_type="quote"
+    )
+    facts = StreamAdmissionFacts(
+        stream=quiet_key,
+        log_revision=2,
+        degraded_reasons=("BODY_MISSING",),
+        missing_body_count=1,
+    )
+    result = assemble_replay(
+        request_for(observed, moment, bindings, max_age_ns=16 * STEP).model_copy(
+            update={"admission_facts": (facts,)}
+        ),
+        bindings,
+    )
+    streams = result.market_state.watermark.streams
+    assert [item.stream.record_type for item in streams] == ["bar", "quote"]
+    quiet = streams[1]
+    assert quiet.observation_count == 0
+    assert quiet.last_available_time_utc is None
+    assert quiet.last_sequence_number is None
+    assert quiet.log_revision == 2
+    assert quiet.missing_body_count == 1
+    assert result.precedence_code == "DEGRADED"
+
+
+def test_empty_non_bar_capability_is_a_stream_mismatch(
+    bindings: FeatureBindings,
+) -> None:
+    moment = at("2027-03-08", "09:30")
+    quote_key = StreamKey(
+        source="synthetic", canonical_symbol="SPY", record_type="quote"
+    )
+    result = assemble_replay(
+        request_for((), moment, bindings).model_copy(
+            update={"capability": StreamCapability(stream=quote_key, max_age_ns=STEP)}
+        ),
+        bindings,
+    )
+    assert result.precedence_code == "STREAM_MISMATCH"
+    assert result.feature_set is None
+    assert result.market_state.tradability == "abstain"
 
 
 def test_deterministic_modules_do_not_read_the_wall_clock() -> None:
