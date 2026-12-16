@@ -5,8 +5,13 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import shutil
+import subprocess
 import sys
+import tomllib
+import zipfile
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -584,7 +589,45 @@ def test_unrecognized_record_is_counted() -> None:
     assert all(row.tradability == "active" for row in snapshot.rows)
 
 
+def test_ranking_defaults_ship_in_the_wheel(tmp_path: Path) -> None:
+    root = _SRC.parent
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    packages = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert "src/ceres_ranking" in packages
+    config_source = (_SRC / "ceres_ranking" / "config.py").read_text(encoding="utf-8")
+    assert "importlib.resources" in config_source
+    assert "__file__" not in config_source
+    loaded = load_ranking_config()
+    packaged = json.loads(
+        (files("ceres_ranking") / "data" / "defaults.json").read_text(encoding="utf-8")
+    )
+    assert loaded.atr_period == packaged["atr_period"]
+    assert loaded.rvol_median_sessions == packaged["rvol_median_sessions"]
+    uv = shutil.which("uv")
+    assert uv is not None
+    subprocess.run(
+        [uv, "build", "--wheel", "--out-dir", str(tmp_path)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheels = sorted(tmp_path.glob("*.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as archive:
+        names = set(archive.namelist())
+    assert "ceres_ranking/__init__.py" in names
+    assert "ceres_ranking/data/defaults.json" in names
+
+
 def test_ranking_package_has_no_network_imports() -> None:
+    root = _SRC.parent
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    packages = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert "src/ceres_ranking" in packages
+    auth = (root / "tests" / "test_p1_auth.py").read_text(encoding="utf-8")
+    block = auth.split("SCANNED_SOURCE_DIRS", 1)[1].split("FORBIDDEN", 1)[0]
+    assert '"ceres_ranking"' in block
     modules: set[str] = set()
     for path in sorted(_SOURCE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))

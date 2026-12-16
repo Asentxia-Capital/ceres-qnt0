@@ -39,6 +39,7 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_features",
         "ceres_feed_thetadata",
         "ceres_feed_unusual_whales",
+        "ceres_ranking",
     )
 )
 # Exact transport imports. One extra urllib import in either client fails.
