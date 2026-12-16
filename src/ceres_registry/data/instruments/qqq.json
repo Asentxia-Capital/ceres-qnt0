@@ -68,7 +68,11 @@
     "time": "00:00",
     "timezone": "America/New_York"
   },
-  "effective_to_local": null,
+  "effective_to_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
   "source": null,
   "citations": []
 }

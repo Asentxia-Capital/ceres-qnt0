@@ -112,6 +112,14 @@ def exchange_open(calendar: CalendarDocument, day: dt.date) -> bool:
     if spec.status != "verified":
         raise UnverifiedFactError(spec.fact_id, spec.note or "RTH is not verified")
     holiday = _holiday_on(calendar, day)
+    for exception in calendar.session_exceptions:
+        if exception.date == day.isoformat() and "rth" in exception.overrides:
+            override = exception.overrides["rth"]
+            if override.status == "todo-verify":
+                raise UnverifiedFactError(
+                    override.fact_id, override.note or "unverified"
+                )
+            return bool(override.windows)
     if holiday is not None:
         if holiday.rth.status == "todo-verify":
             if holiday.early_close:
@@ -131,7 +139,10 @@ def is_early_close(calendar: CalendarDocument, day: dt.date) -> bool:
     _require_coverage(calendar, day)
     _require_holiday_calendar(calendar)
     holiday = _holiday_on(calendar, day)
-    return holiday is not None and holiday.early_close
+    return (holiday is not None and holiday.early_close) or any(
+        item.date == day.isoformat() and item.early_close
+        for item in calendar.session_exceptions
+    )
 
 
 def is_expiration_date(
@@ -321,6 +332,41 @@ def _intervals_near(
                 for interval in intervals
             ):
                 unresolved.discard(kind)
+    for exception in calendar.session_exceptions:
+        day = parse_iso_date(exception.date)
+        if abs((day - local_date).days) > 8:
+            continue
+        day_start, day_end = local_day_bounds(day, zone)
+        for kind, override in sorted(exception.overrides.items()):
+            remaining: list[Interval] = []
+            for interval in intervals:
+                if (
+                    interval.kind != kind
+                    or interval.end_ns <= day_start
+                    or interval.start_ns >= day_end
+                ):
+                    remaining.append(interval)
+                    continue
+                if interval.start_ns < day_start:
+                    remaining.append(Interval(kind, interval.start_ns, day_start))
+                if interval.end_ns > day_end:
+                    remaining.append(Interval(kind, day_end, interval.end_ns))
+            intervals = remaining
+            if override.status == "todo-verify" and day == local_date:
+                unresolved.add(kind)
+            for window in override.windows:
+                _add_interval(
+                    intervals,
+                    Interval(
+                        kind,
+                        local_to_utc_ns(
+                            parse_iso_date(window.start_date), window.start_local, zone
+                        ),
+                        local_to_utc_ns(
+                            parse_iso_date(window.end_date), window.end_local, zone
+                        ),
+                    ),
+                )
     return intervals, unresolved
 
 
@@ -371,6 +417,11 @@ def _override_fact_id(
     kinds: set[str],
 ) -> str:
     local_date = utc_ns_to_local(timestamp_ns, zone_of(calendar)).date()
+    for exception in calendar.session_exceptions:
+        if exception.date == local_date.isoformat():
+            for kind, override in sorted(exception.overrides.items()):
+                if kind in kinds and override.status == "todo-verify":
+                    return override.fact_id
     holiday = _holiday_on(calendar, local_date)
     if holiday is not None:
         for kind, override in (

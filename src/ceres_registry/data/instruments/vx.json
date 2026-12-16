@@ -1,0 +1,83 @@
+{
+  "registry_version": "1",
+  "evidence_note": "VERIFIED: product identity. Generic series, not a dated contract or a continuous-series roll rule. Unencoded facts remain TODO: verify. Session calendar applies to non-expiring contracts only; dated expiry/cutoff resolution remains TODO: verify. Tick terms differ by transaction category and are withheld.",
+  "series_id": "vx",
+  "revision_id": "vx:2026-12-15",
+  "instrument_id": "vx:2026-12-15",
+  "canonical_symbol": "VX",
+  "source_symbol": "VX",
+  "product_type": "future",
+  "role": "context",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "vx.currency",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "multiplier": {
+    "status": "verified",
+    "fact_id": "vx.multiplier",
+    "value": "1000",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+        "accessed": "2026-12-15",
+        "quote": "VERIFIED: VX futures identity, contract multiplier and regular/extended sessions. Expiring contracts have a separate cutoff."
+      }
+    ]
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "vx.tick",
+    "note": "TODO: verify. No applicable official fact is encoded.",
+    "tiers": []
+  },
+  "settlement_style": {
+    "status": "todo-verify",
+    "fact_id": "vx.settlement-style",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "settlement": {
+    "status": "todo-verify",
+    "fact_id": "vx.settlement",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "expiration": {
+    "status": "todo-verify",
+    "fact_id": "vx.expiration",
+    "note": "TODO: verify. No applicable official fact is encoded.",
+    "listing_type": "explicit-dates",
+    "dates": []
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "vx.last-trading",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "session_calendar_series": "cfe-vx",
+  "session": {
+    "status": "verified",
+    "fact_id": "vx.session",
+    "value": "cfe-vx",
+    "citations": [
+      {
+        "url": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+        "accessed": "2026-12-15",
+        "quote": "VERIFIED: VX futures identity, contract multiplier and regular/extended sessions. Expiring contracts have a separate cutoff."
+      }
+    ]
+  },
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+  "citations": [
+    {
+      "url": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: VX futures identity, contract multiplier and regular/extended sessions. Expiring contracts have a separate cutoff."
+    }
+  ]
+}
