@@ -52,18 +52,22 @@ session, not at midnight UTC. Paid-only endpoints are refused.
 of day, with no intraday. Availability stays 08:00 America/New_York on the
 next business day.
 
-**Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales is
-a planned flow source and is not yet wired. Benzinga is human-use only and is
+**Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales was
+recorded that day as a planned flow source. Benzinga is human-use only and is
 never scraped.
 
 **VERIFIED (implementation, Dec 16, 2026)** — U1 adds `ceres_feed_unusual_whales`
-outside the scanned packages. It scores synthetic flow fixtures and contains a
-read-only REST client for `GET /api/option-trades/flow-alerts`. The committed
-registry row stays disabled, so the client refuses before it opens a socket.
-Direction output is fill-side evidence with veto fixed false. It does not infer
-an open or a close from volume and open interest, and it does not infer dealer
-intent. No canonical event is emitted. Package limits and the owner decision
-required before any live read are in
+outside the scanned packages. The read client is present and stays fail-closed:
+the registry row is still disabled, so the Dec 14 planned-source note is not
+the current client status. It scores synthetic flow fixtures and can build
+`GET /api/option-trades/flow-alerts` only after admission. Admission requires
+an explicit delivery mode, explicit live/history schema consistency, a
+timestamp contract that maps availability to `created_at` plus
+`availability_delay_seconds`, a feed that matches that use, and display rights
+before a score can be returned. Direction output is fill-side evidence with
+veto fixed false. It does not infer an open or a close from volume and open
+interest, and it does not infer dealer intent. No canonical event is emitted.
+Package limits and the owner decision required before any live read are in
 [the package note](../src/ceres_feed_unusual_whales/README.md).
 
 **TODO: verify** — Enabling Unusual Whales needs an owner decision for

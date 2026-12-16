@@ -7,18 +7,29 @@ import json
 from collections.abc import Mapping
 from decimal import Decimal
 
+from pydantic import ValidationError
+
 from ceres_contracts.contracts import parse_exact_decimal
 
 from .errors import FlowError
 from .models import AlertTag, DirectionScore
 from .timeutil import require_ns, vendor_time_ns
 
+_MAX_NS = 2**63 - 1
+
 _ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 
 
-def score_flow_payload(payload: object, *, as_of_utc: int) -> DirectionScore:
-    """Score one vendor page. `as_of_utc` is injected by the caller."""
+def score_flow_payload(
+    payload: object,
+    *,
+    as_of_utc: int,
+    availability_delay_ns: int,
+    requested_ticker: str,
+) -> DirectionScore:
+    """Score one vendor page. Availability delay and `as_of_utc` are injected."""
     as_of = require_ns(as_of_utc)
+    delay = require_ns(availability_delay_ns)
     if not isinstance(payload, Mapping):
         raise FlowError("invalid-payload")
     rows = payload.get("data")
@@ -27,16 +38,28 @@ def score_flow_payload(payload: object, *, as_of_utc: int) -> DirectionScore:
     scored: list[AlertTag] = []
     malformed = 0
     excluded = 0
+    excluded_ticker = 0
     for row in rows:
         try:
-            scored.append(classify_alert(row, as_of_utc=as_of))
+            scored.append(
+                classify_alert(
+                    row,
+                    as_of_utc=as_of,
+                    availability_delay_ns=delay,
+                    requested_ticker=requested_ticker,
+                )
+            )
         except FlowError as error:
             if error.code == "malformed":
                 malformed += 1
             elif error.code == "excluded":
                 excluded += 1
+            elif error.code == "excluded-ticker":
+                excluded_ticker += 1
             else:
                 raise
+        except ValidationError:
+            malformed += 1
     _reject_duplicate_ids(scored)
     bullish = sum(1 for tag in scored if tag.sign == 1)
     bearish = sum(1 for tag in scored if tag.sign == -1)
@@ -58,19 +81,27 @@ def score_flow_payload(payload: object, *, as_of_utc: int) -> DirectionScore:
         bearish_count=bearish,
         unclassified_count=unclassified,
         excluded_after_as_of_count=excluded,
+        excluded_ticker_count=excluded_ticker,
         malformed_count=malformed,
         net_sign=bullish - bearish,
         input_sha256=_inputs_sha256(scored),
     )
 
 
-def classify_alert(alert: object, *, as_of_utc: int) -> AlertTag:
-    """Tag one alert. Later instants are excluded. Bad fields are malformed."""
+def classify_alert(
+    alert: object,
+    *,
+    as_of_utc: int,
+    availability_delay_ns: int,
+    requested_ticker: str | None = None,
+) -> AlertTag:
+    """Tag one alert. It votes only after the injected availability delay."""
     as_of = require_ns(as_of_utc)
+    delay = require_ns(availability_delay_ns)
     if not isinstance(alert, Mapping):
         raise FlowError("malformed")
     vendor_time = _vendor_time(alert.get("created_at"))
-    if vendor_time > as_of:
+    if delay > _MAX_NS - vendor_time or vendor_time + delay > as_of:
         raise FlowError("excluded")
     right = alert.get("type")
     if right not in ("call", "put"):
@@ -79,6 +110,8 @@ def classify_alert(alert: object, *, as_of_utc: int) -> AlertTag:
     if type(multileg) is not bool:
         raise FlowError("malformed")
     ticker = _symbol(alert.get("ticker"), 6)
+    if requested_ticker is not None and ticker != requested_ticker:
+        raise FlowError("excluded-ticker")
     chain = _token(alert.get("option_chain"), 64)
     ask = _premium(alert.get("total_ask_side_prem"))
     bid = _premium(alert.get("total_bid_side_prem"))
@@ -125,6 +158,8 @@ def _sign(
 
 
 def _premium(value: object) -> Decimal:
+    # The flow-alert example quotes side premiums. An untyped schema ref is
+    # not evidence that a JSON number is exact, so only decimal strings count.
     if type(value) is not str:
         raise FlowError("malformed")
     try:

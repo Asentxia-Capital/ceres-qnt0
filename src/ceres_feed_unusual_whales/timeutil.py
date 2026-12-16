@@ -39,11 +39,14 @@ def vendor_time_ns(value: str) -> int:
     fraction_ns = int(fraction.ljust(9, "0")) if fraction else 0
     epoch = datetime(1970, 1, 1)
     days = datetime(year, month, day).toordinal() - epoch.toordinal()
-    return (
+    nanoseconds = (
         days * _SECONDS_PER_DAY * _NS_PER_SECOND
         + (hour * 3600 + minute * 60 + second) * _NS_PER_SECOND
         + fraction_ns
     )
+    if nanoseconds < 0 or nanoseconds > _MAX_NS:
+        raise FlowError("vendor-time")
+    return nanoseconds
 
 
 def format_unix_ms(nanoseconds: int) -> int:

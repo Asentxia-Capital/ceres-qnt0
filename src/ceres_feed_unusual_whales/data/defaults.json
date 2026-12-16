@@ -11,7 +11,7 @@
   "timeout_seconds": 10,
   "max_response_bytes": 1048576,
   "history_max_window_ns": null,
-  "api_key_env": "UNUSUAL_WHALES_API_TOKEN",
+  "api_key_env": "UNUSUAL_WHALES_API_KEY",
   "tickers": ["SPX", "SPY"],
   "websocket_enabled": false
 }

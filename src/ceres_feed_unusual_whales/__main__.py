@@ -10,6 +10,7 @@ from pathlib import Path
 from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     SourceCapabilityMatrix,
+    TimestampContractRegistry,
     load_yaml_model,
 )
 
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.fixture and args.read:
         return _fail("invalid-request")
     if args.fixture is not None:
-        return _score_fixture(args.fixture, args.as_of_utc)
+        return _score_fixture(args.fixture, args.as_of_utc, args.ticker)
     try:
         config = load_config(args.config)
         root = args.governance_dir
@@ -46,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
             ),
             entitlements=load_yaml_model(
                 root / "entitlements.yaml", EntitlementRegistry
+            ),
+            timestamps=load_yaml_model(
+                root / "timestamp-contracts.yaml", TimestampContractRegistry
             ),
         )
         if not args.read:
@@ -62,10 +66,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _score_fixture(path: Path, as_of_utc: int) -> int:
+def _score_fixture(path: Path, as_of_utc: int, ticker: str) -> int:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        score = score_flow_payload(payload, as_of_utc=as_of_utc)
+        # The fixture injects a zero delay. That is not a timestamp contract.
+        score = score_flow_payload(
+            payload,
+            as_of_utc=as_of_utc,
+            availability_delay_ns=0,
+            requested_ticker=ticker,
+        )
     except FlowError as error:
         return _fail(str(error))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):

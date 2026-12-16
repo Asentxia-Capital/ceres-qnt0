@@ -92,6 +92,7 @@ class DirectionScore(CeresBaseModel):
     bearish_count: int = Field(strict=True, ge=0)
     unclassified_count: int = Field(strict=True, ge=0)
     excluded_after_as_of_count: int = Field(strict=True, ge=0)
+    excluded_ticker_count: int = Field(strict=True, ge=0)
     malformed_count: int = Field(strict=True, ge=0)
     net_sign: int = Field(strict=True)
     evidence_only: Literal[True] = True

@@ -1,4 +1,8 @@
-"""In-process caps. The limits come from configuration, not from a clock."""
+"""In-process caps. The limits come from configuration, not from a clock.
+
+Every FlowClient in this process shares PROCESS_IN_FLIGHT. A lock that
+also covers other processes is an owner follow-up.
+"""
 
 from __future__ import annotations
 
@@ -42,3 +46,6 @@ class RequestBudget:
             if self._used >= self._limit:
                 raise FlowError("request-cap")
             self._used += 1
+
+
+PROCESS_IN_FLIGHT = InFlightGate(_MAX_CAP)
