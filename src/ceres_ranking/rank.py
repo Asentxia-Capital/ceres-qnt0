@@ -7,6 +7,7 @@ import hashlib
 from collections import defaultdict
 from collections.abc import Sequence
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from pathlib import Path
 
 from ceres_features.ood import BarPoint, evaluate_novelty, publish_score, sample_median
 from ceres_features.price_structure import wilder_atr
@@ -75,6 +76,7 @@ def _completed_days(
     symbol: str,
     as_of_utc: int,
     count: int,
+    governance_dir: Path | None = None,
 ) -> tuple[tuple[tuple[dt.date, int, int], ...], str | None, str]:
     """Newest-last sessions whose free end-of-day availability is at or before as_of."""
     found: list[tuple[dt.date, int, int]] = []
@@ -97,7 +99,7 @@ def _completed_days(
             saw_closed = True
         elif bounds[1] > as_of_utc:
             saw_unfinished = True
-        elif _feed_ready(registry, symbol, day, as_of_utc, bounds[1]):
+        elif _feed_ready(registry, symbol, day, as_of_utc, bounds[1], governance_dir):
             found.append((day, bounds[0], bounds[1]))
         day -= dt.timedelta(days=1)
     found.reverse()
@@ -120,6 +122,7 @@ def _feed_ready(
     day: dt.date,
     as_of_utc: int,
     close_utc: int,
+    governance_dir: Path | None = None,
 ) -> bool:
     """True when the free end-of-day rule releases this session at or before as_of."""
     try:
@@ -129,6 +132,7 @@ def _feed_ready(
             day,
             as_of_utc=as_of_utc,
             received_time_utc=close_utc,
+            governance_dir=governance_dir,
         )
     except (
         LoaderError,
@@ -297,6 +301,7 @@ def _rank_symbol(
     registry: Registry,
     as_of_utc: int,
     config: RankingConfig,
+    governance_dir: Path | None = None,
 ) -> MoverRow:
     revision: str | None = None
     source_symbol: str | None = None
@@ -332,6 +337,7 @@ def _rank_symbol(
         symbol,
         as_of_utc,
         _target_sessions(config),
+        governance_dir,
     )
     minimum = _minimum_sessions(config)
     if len(days) < minimum:
@@ -371,6 +377,7 @@ def _rank_symbol(
                 as_of_utc=as_of_utc,
                 received_time_utc=bar.received_time_utc,
                 caller_available_utc=bar.available_time_utc,
+                governance_dir=governance_dir,
             )
         except (
             LoaderError,
@@ -483,8 +490,15 @@ def rank_daily_movers(
     as_of_utc: int,
     correlation_id: str,
     config: RankingConfig | None = None,
+    governance_dir: Path | None = None,
 ) -> MoversSnapshot:
-    """Rank the SPY and QQQ universe. Missing data stays missing."""
+    """Rank the SPY and QQQ universe. Missing data stays missing.
+
+    ``governance_dir`` is the directory that holds the versioned capability
+    and timestamp contracts. An installed wheel has no checkout ``config/``
+    beside it, so the caller supplies that directory. A missing contract
+    raises ``RankingError`` and is not replaced with a built-in clock.
+    """
     if type(as_of_utc) is not int or as_of_utc < 0:
         raise RankingError("as_of_utc must be a nonnegative nanosecond count")
     if not isinstance(correlation_id, str) or not correlation_id.strip():
@@ -505,6 +519,7 @@ def rank_daily_movers(
             registry=registry,
             as_of_utc=as_of_utc,
             config=ranking,
+            governance_dir=governance_dir,
         )
         for symbol in MOVERS_UNIVERSE
     )

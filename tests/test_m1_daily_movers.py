@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -618,6 +619,184 @@ def test_ranking_defaults_ship_in_the_wheel(tmp_path: Path) -> None:
         names = set(archive.namelist())
     assert "ceres_ranking/__init__.py" in names
     assert "ceres_ranking/data/defaults.json" in names
+
+
+_INSTALLED_RANK = """\
+import datetime as dt
+import inspect
+import os
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import ceres_ranking.availability as availability
+from ceres_ranking import RankingError, rank_daily_movers
+from ceres_ranking.availability import (
+    effective_available_utc,
+    repo_governance_dir,
+)
+from ceres_ranking.models import SessionBar
+from ceres_registry import load_registry
+from ceres_registry.timeutil import local_day_bounds
+
+location = Path(inspect.getfile(availability)).resolve()
+repo = Path(os.environ["CERES_REPO"]).resolve()
+if repo in location.parents or "site-packages" not in location.parts:
+    raise SystemExit(f"not installed: {location}")
+checkout = repo_governance_dir()
+if (checkout / "source-capabilities.yaml").is_file():
+    raise SystemExit(f"checkout config leaked: {checkout}")
+
+registry = load_registry()
+zone = ZoneInfo("America/New_York")
+as_of = local_day_bounds(dt.date(2027, 3, 2), zone)[0]
+try:
+    rank_daily_movers(
+        [],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="installed",
+    )
+except RankingError as exc:
+    if str(exc) != "free-eod-clock-missing":
+        raise
+else:
+    raise SystemExit("missing contracts ranked")
+
+governance = Path(os.environ["CERES_GOVERNANCE"])
+
+
+def sessions(symbol: str, moment: int) -> list[tuple[dt.date, tuple[int, int]]]:
+    found = []
+    day = dt.date(2026, 12, 15)
+    while day <= dt.date(2027, 3, 2):
+        bounds = registry.rth_bounds_utc(symbol, day, moment)
+        if bounds is not None and bounds[1] <= moment:
+            found.append((day, bounds))
+        day += dt.timedelta(days=1)
+    return found
+
+
+def bars(symbol: str, days: list[tuple[dt.date, tuple[int, int]]]) -> list[SessionBar]:
+    built: list[SessionBar] = []
+    price = Decimal("400")
+    previous = None
+    for index, (day, bounds) in enumerate(days):
+        prior = price if previous is None else previous
+        end = bounds[1]
+        built.append(
+            SessionBar(
+                canonical_symbol=symbol,
+                source_symbol=symbol,
+                session_date=day,
+                open=prior,
+                high=max(prior, price),
+                low=min(prior, price),
+                close=price,
+                volume=Decimal(1000 + index),
+                event_time_utc=end,
+                provider_time_utc=end,
+                received_time_utc=end,
+                available_time_utc=end,
+                sequence_number=0,
+                source="synthetic",
+            )
+        )
+        previous = price
+        price += Decimal("1")
+    return built
+
+
+spy_days = sessions("SPY", as_of)
+qqq_days = sessions("QQQ", as_of)
+close_day, close_bounds = spy_days[-1]
+ranked_at = close_bounds[1]
+snapshot = rank_daily_movers(
+    [*bars("SPY", spy_days), *bars("QQQ", qqq_days)],
+    registry=registry,
+    as_of_utc=ranked_at,
+    correlation_id="installed",
+    governance_dir=governance,
+)
+spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+if spy.tradability != "active" or spy.session_date == close_day:
+    raise SystemExit(f"{spy.tradability} {spy.session_date} {spy.reason_codes}")
+expected = None
+day = dt.datetime.fromtimestamp(ranked_at // 1_000_000_000, tz=dt.UTC).date()
+while expected is None:
+    bounds = registry.rth_bounds_utc("SPY", day, ranked_at)
+    if bounds is not None and bounds[1] <= ranked_at:
+        ready = effective_available_utc(
+            registry,
+            "SPY",
+            day,
+            as_of_utc=ranked_at,
+            received_time_utc=bounds[1],
+            governance_dir=governance,
+        )
+        if ready <= ranked_at:
+            expected = day
+    day -= dt.timedelta(days=1)
+if spy.session_date != expected:
+    raise SystemExit(f"{spy.session_date} != {expected}")
+"""
+
+
+def _venv_python(venv: Path) -> Path:
+    python = venv / "bin" / "python"
+    if python.exists():
+        return python
+    return venv / "Scripts" / "python.exe"
+
+
+def test_installed_wheel_enforces_free_eod_availability(tmp_path: Path) -> None:
+    root = _SRC.parent
+    uv = shutil.which("uv")
+    assert uv is not None
+    wheel_dir = tmp_path / "dist"
+    wheel_dir.mkdir()
+    subprocess.run(
+        [uv, "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("*.whl"))
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [uv, "venv", str(venv), "--python", "3.12"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    python = _venv_python(venv)
+    subprocess.run(
+        [uv, "pip", "install", "--python", str(python), str(wheel)],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    script = work / "rank_installed.py"
+    script.write_text(_INSTALLED_RANK, encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("VIRTUAL_ENV", None)
+    env["CERES_GOVERNANCE"] = str(root / "config")
+    env["CERES_REPO"] = str(root)
+    completed = subprocess.run(
+        [str(python), str(script)],
+        cwd=work,
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
 
 
 def test_ranking_package_has_no_network_imports() -> None:
