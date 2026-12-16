@@ -1,0 +1,697 @@
+{
+  "registry_version": "1",
+  "calendar_id": "cfe-vx:2026-12-15",
+  "series_id": "cfe-vx",
+  "revision_id": "cfe-vx:2026-12-15",
+  "timezone": "America/Chicago",
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/Chicago"
+  },
+  "effective_to_local": null,
+  "coverage_start": "2026-12-15",
+  "coverage_end": "2028-01-01",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "cfe-vx.holidays",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "cfe.session.rth",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "08:30",
+          "end_weekday": 0,
+          "end_local": "15:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "08:30",
+          "end_weekday": 1,
+          "end_local": "15:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "08:30",
+          "end_weekday": 2,
+          "end_local": "15:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "08:30",
+          "end_weekday": 3,
+          "end_local": "15:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "08:30",
+          "end_weekday": 4,
+          "end_local": "15:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: VX futures identity, contract multiplier and regular/extended sessions. Expiring contracts have a separate cutoff."
+        }
+      ]
+    },
+    {
+      "kind": "gth",
+      "status": "verified",
+      "fact_id": "cfe.session.gth",
+      "windows": [
+        {
+          "start_weekday": 6,
+          "start_local": "17:00",
+          "end_weekday": 0,
+          "end_local": "08:30"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "15:00",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "17:00",
+          "end_weekday": 1,
+          "end_local": "08:30"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "15:00",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "17:00",
+          "end_weekday": 2,
+          "end_local": "08:30"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "15:00",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "17:00",
+          "end_weekday": 3,
+          "end_local": "08:30"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "15:00",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "17:00",
+          "end_weekday": 4,
+          "end_local": "08:30"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "15:00",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cboe.com/tradable_products/vix/vix_futures/specifications",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: VX futures identity, contract multiplier and regular/extended sessions. Expiring contracts have a separate cutoff."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "cfe.session.curb",
+      "note": "TODO: verify. Not represented as a separate CFE session.",
+      "kind": "curb"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "cfe.session.overnight",
+      "note": "TODO: verify. Not represented as a separate CFE session.",
+      "kind": "overnight"
+    }
+  ],
+  "holidays": [],
+  "session_exceptions": [
+    {
+      "date": "2026-12-23",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2026-12-23.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2026-12-24",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2026-12-24.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2026-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2026-12-24",
+              "start_local": "08:30",
+              "end_date": "2026-12-24",
+              "end_local": "12:15"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": true
+    },
+    {
+      "date": "2026-12-25",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2026-12-25.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2026-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2026-12-31",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2026-12-31.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-01",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-01-01.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-17",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-01-17.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-18",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-01-18.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-01-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-14",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-02-14.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-15",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-02-15.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-02-15.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-25",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-03-25.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-26",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-03-26.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-03-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-05-30",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-05-30.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-05-31",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-05-31.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-05-31.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-17",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-06-17.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-18",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-06-18.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-06-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-04",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-07-04.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-05",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-07-05.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-07-05.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-05",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-09-05.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-06",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-09-06.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-09-06.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-24",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-11-24.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-25",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-11-25.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-11-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-26",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-11-26.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-11-26.rth",
+          "windows": [
+            {
+              "start_date": "2027-11-26",
+              "start_local": "08:30",
+              "end_date": "2027-11-26",
+              "end_local": "12:15"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": true
+    },
+    {
+      "date": "2027-12-23",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-12-23.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    },
+    {
+      "date": "2027-12-24",
+      "overrides": {
+        "gth": {
+          "status": "todo-verify",
+          "fact_id": "cfe.2027-12-24.gth",
+          "note": "TODO: verify. Holiday extended-session civil-date boundaries are withheld pending product-specific notice verification."
+        },
+        "rth": {
+          "status": "verified",
+          "fact_id": "cfe.2027-12-24.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cboe.com/about/hours/us-futures/",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+        }
+      ],
+      "source_text": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct.",
+      "early_close": false
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.cboe.com/about/hours/us-futures/",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: CFE 2026/2027 holiday table, Central Time. RTH and extended hours are distinct."
+    }
+  ],
+  "evidence_note": "VERIFIED as of 2026-12-15; publication-date revision, not a historical start date. Coverage is bounded; unscheduled closures need a new revision."
+}

@@ -37,10 +37,18 @@ from .resolve import (
     is_session_open,
     last_trading_end_utc,
 )
-from .timeutil import _require_ns, local_to_utc_ns, parse_iso_date
+from .timeutil import _require_ns, local_day_bounds, local_to_utc_ns, parse_iso_date
 
 _DATA_DIR = Path(__file__).resolve().parent / "data"
-_ALLOWED_HOSTS = frozenset({"www.cboe.com", "cdn.cboe.com", "www.cmegroup.com"})
+_ALLOWED_HOSTS = frozenset(
+    {
+        "www.cboe.com",
+        "cdn.cboe.com",
+        "www.cmegroup.com",
+        "www.nyse.com",
+        "www.nasdaq.com",
+    }
+)
 
 
 class ResolvedCalendar(RegistryModel):
@@ -371,6 +379,53 @@ def _validate_calendar_document(document: CalendarDocument) -> None:
         holiday_day = parse_iso_date(holiday.date)
         if holiday_day < start or holiday_day >= end:
             raise RegistryError("holiday falls outside coverage")
+    kinds = {session.kind for session in document.sessions}
+    for exception in document.session_exceptions:
+        day = parse_iso_date(exception.date)
+        if exception.date in seen or not start <= day < end:
+            raise RegistryError(
+                "session exception date is repeated or outside coverage"
+            )
+        seen.add(exception.date)
+        if not set(exception.overrides) <= kinds:
+            raise RegistryError("session exception references an absent session")
+        day_start, day_end = local_day_bounds(day, ZoneInfo(document.timezone))
+        for override in exception.overrides.values():
+            for window in override.windows:
+                left = local_to_utc_ns(
+                    parse_iso_date(window.start_date),
+                    window.start_local,
+                    ZoneInfo(document.timezone),
+                )
+                right = local_to_utc_ns(
+                    parse_iso_date(window.end_date),
+                    window.end_local,
+                    ZoneInfo(document.timezone),
+                )
+                if not day_start <= left < right <= day_end:
+                    raise RegistryError(
+                        "exception window must stay within its civil date"
+                    )
+        rth = exception.overrides.get("rth")
+        if rth is not None and rth.status == "verified" and rth.windows:
+            defaults = [
+                window
+                for session in document.sessions
+                if session.kind == "rth" and session.status == "verified"
+                for window in session.windows
+                if window.start_weekday == day.weekday()
+                and window.end_weekday == day.weekday()
+            ]
+            if not defaults:
+                raise RegistryError("RTH exception needs a verified same-day default")
+            zone = ZoneInfo(document.timezone)
+            regular_end = max(local_to_utc_ns(day, w.end_local, zone) for w in defaults)
+            actual_end = max(
+                local_to_utc_ns(parse_iso_date(w.end_date), w.end_local, zone)
+                for w in rth.windows
+            )
+            if exception.early_close != (actual_end < regular_end):
+                raise RegistryError("early-close flag must match the RTH end")
     assert_default_partition(document)
 
 
@@ -378,7 +433,7 @@ def _validate_instrument_document(document: InstrumentDocument) -> None:
     if document.source is not None:
         host = urlparse(document.source).hostname
         if urlparse(document.source).scheme != "https" or host not in _ALLOWED_HOSTS:
-            raise RegistryError("instrument source must be an official Cboe or CME URL")
+            raise RegistryError("instrument source must be an allowlisted exchange URL")
     schedule = document.tick_schedule
     if schedule.status != "verified":
         return
@@ -473,6 +528,9 @@ def _collect_unverified(value: object, found: list[str]) -> None:
             found.append(holiday_id)
         for name in type(value).model_fields:
             _collect_unverified(getattr(value, name), found)
+    elif isinstance(value, dict):
+        for key in sorted(value):
+            _collect_unverified(value[key], found)
     elif isinstance(value, (list, tuple)):
         for item in value:
             _collect_unverified(item, found)

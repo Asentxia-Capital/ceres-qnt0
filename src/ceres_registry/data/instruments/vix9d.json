@@ -1,0 +1,69 @@
+{
+  "registry_version": "1",
+  "evidence_note": "VERIFIED: product identity. Generic series, not a dated contract or a continuous-series roll rule. Unencoded facts remain TODO: verify.",
+  "series_id": "vix9d",
+  "revision_id": "vix9d:2026-12-15",
+  "instrument_id": "vix9d:2026-12-15",
+  "canonical_symbol": "VIX9D",
+  "source_symbol": "VIX9D",
+  "product_type": "index",
+  "role": "context",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.currency",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "multiplier": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.multiplier",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.tick",
+    "note": "TODO: verify. No applicable official fact is encoded.",
+    "tiers": []
+  },
+  "settlement_style": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.settlement-style",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "settlement": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.settlement",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "expiration": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.expiration",
+    "note": "TODO: verify. No applicable official fact is encoded.",
+    "listing_type": "explicit-dates",
+    "dates": []
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.last-trading",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "session_calendar_series": null,
+  "session": {
+    "status": "todo-verify",
+    "fact_id": "vix9d.session",
+    "note": "TODO: verify. No applicable official fact is encoded."
+  },
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": "https://www.cboe.com/insights/posts/what-the-vix-and-vix-1-d-indices-attempt-to-measure-and-how-they-differ",
+  "citations": [
+    {
+      "url": "https://www.cboe.com/insights/posts/what-the-vix-and-vix-1-d-indices-attempt-to-measure-and-how-they-differ",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: VIX, VIX1D, VIX9D and VIX3M identify distinct Cboe volatility indices."
+    }
+  ]
+}
