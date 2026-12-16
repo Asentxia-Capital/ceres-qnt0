@@ -1,0 +1,454 @@
+"""Synthetic daily movers. No network."""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import json
+import sys
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from pydantic import ValidationError
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.append(str(_SRC))
+
+from ceres_contracts.storage_contracts import (  # noqa: E402
+    StorageRecord,
+    value_body_digest,
+)
+from ceres_feed_thetadata.models import EodBar  # noqa: E402
+from ceres_ranking import (  # noqa: E402
+    MOVER_FEATURE_SPECS,
+    load_ranking_config,
+    rank_daily_movers,
+)
+from ceres_ranking.models import SessionBar  # noqa: E402
+from ceres_registry import load_registry  # noqa: E402
+from ceres_registry.timeutil import local_day_bounds  # noqa: E402
+
+_ZONE = ZoneInfo("America/New_York")
+_SOURCE = _SRC / "ceres_ranking"
+_FORBIDDEN = {
+    "aiohttp",
+    "http",
+    "httpx",
+    "requests",
+    "socket",
+    "subprocess",
+    "urllib",
+    "websockets",
+}
+
+
+def _as_of(day: dt.date) -> int:
+    return local_day_bounds(day, _ZONE)[0]
+
+
+def _sessions(
+    symbol: str, as_of: int, first: dt.date
+) -> list[tuple[dt.date, tuple[int, int]]]:
+    registry = load_registry()
+    found: list[tuple[dt.date, tuple[int, int]]] = []
+    day = first
+    while True:
+        bounds = registry.rth_bounds_utc(symbol, day, as_of)
+        if bounds is not None and bounds[1] <= as_of:
+            found.append((day, bounds))
+        if day >= dt.datetime.fromtimestamp(as_of // 1_000_000_000, tz=dt.UTC).date():
+            break
+        day += dt.timedelta(days=1)
+    return found
+
+
+def _bar(
+    symbol: str,
+    day: dt.date,
+    bounds: tuple[int, int],
+    close: Decimal,
+    *,
+    previous: Decimal | None = None,
+    volume: int = 1000,
+    available_time_utc: int | None = None,
+) -> SessionBar:
+    prior = close if previous is None else previous
+    open_ = prior
+    high = max(open_, close)
+    low = min(open_, close)
+    end = bounds[1]
+    visible = end if available_time_utc is None else available_time_utc
+    return SessionBar(
+        canonical_symbol=symbol,
+        source_symbol=symbol,
+        session_date=day,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=Decimal(volume),
+        event_time_utc=end,
+        provider_time_utc=end,
+        received_time_utc=end,
+        available_time_utc=visible,
+        sequence_number=0,
+        source="synthetic",
+    )
+
+
+def _series(
+    symbol: str,
+    sessions: list[tuple[dt.date, tuple[int, int]]],
+    *,
+    start: str,
+    step: str,
+    last_close: str | None = None,
+    drop: dt.date | None = None,
+    hide_last: bool = False,
+    as_of: int = 0,
+) -> list[SessionBar]:
+    bars: list[SessionBar] = []
+    previous: Decimal | None = None
+    price = Decimal(start)
+    for index, (day, bounds) in enumerate(sessions):
+        if drop == day:
+            previous = price
+            price += Decimal(step)
+            continue
+        close = (
+            Decimal(last_close) if last_close and index == len(sessions) - 1 else price
+        )
+        available = as_of + 1 if hide_last and index == len(sessions) - 1 else None
+        bars.append(
+            _bar(
+                symbol,
+                day,
+                bounds,
+                close,
+                previous=previous,
+                volume=1000 + index,
+                available_time_utc=available,
+            )
+        )
+        previous = close
+        price += Decimal(step)
+    return bars
+
+
+def test_ranking_config_records_the_versioned_thresholds() -> None:
+    config = load_ranking_config()
+    assert config.atr_period == 14
+    assert config.rvol_median_sessions == 20
+    names = tuple(spec.name for spec in MOVER_FEATURE_SPECS)
+    assert names == (
+        "rank.session_return",
+        "rank.gap",
+        "rank.move_vs_atr",
+        "rank.relative_volume",
+        "rank.trend_state",
+    )
+    assert all(
+        "abstain" in spec.missing_data_behavior.lower()
+        or "not" in spec.missing_data_behavior.lower()
+        for spec in MOVER_FEATURE_SPECS
+    )
+
+
+def test_synthetic_spy_and_qqq_rank_without_filling_missing_data() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    assert len(spy_days) > 32
+    assert len(qqq_days) > 32
+    records = [
+        *_series("SPY", spy_days, start="400", step="1"),
+        *_series("QQQ", qqq_days, start="500", step="0.10"),
+    ]
+    first = rank_daily_movers(
+        records,
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    second = rank_daily_movers(
+        records,
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    assert first.model_dump() == second.model_dump()
+    assert first.snapshot_id == f"movers:{first.snapshot_sha256}"
+    assert first.atr_period == 14
+    assert first.rvol_median_sessions == 20
+    assert first.universe == ("QQQ", "SPY")
+    by_symbol = {row.canonical_symbol: row for row in first.rows}
+    assert by_symbol["SPY"].rank == 1
+    assert by_symbol["QQQ"].rank == 2
+    assert by_symbol["SPY"].tradability == "active"
+    assert by_symbol["SPY"].trend_state == "up"
+    assert by_symbol["SPY"].session_return is not None
+    assert by_symbol["SPY"].session_return > by_symbol["QQQ"].session_return
+    assert "spy:2026-12-15" in first.registry_revisions
+    assert "qqq:2026-12-15" in first.registry_revisions
+    with pytest.raises(ValidationError):
+        first.rows[0].rank = 9
+
+
+def test_a_missing_session_abstains_and_does_not_become_zero() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    dropped = qqq_days[-10][0]
+    snapshot = rank_daily_movers(
+        [
+            *_series("SPY", spy_days, start="400", step="1"),
+            *_series("QQQ", qqq_days, start="500", step="0.10", drop=dropped),
+        ],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    qqq = next(row for row in snapshot.rows if row.canonical_symbol == "QQQ")
+    spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+    assert qqq.tradability == "abstain"
+    assert qqq.precedence_code == "CORE_INPUT_UNAVAILABLE"
+    assert "INSUFFICIENT_HISTORY" in qqq.reason_codes
+    assert qqq.rank is None
+    assert qqq.session_return is None
+    assert qqq.relative_volume is None
+    assert qqq.move_vs_atr is None
+    assert spy.rank == 1
+
+
+def test_extreme_move_uses_the_novelty_gate() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    snapshot = rank_daily_movers(
+        [
+            *_series("SPY", spy_days, start="400", step="1"),
+            *_series("QQQ", qqq_days, start="100", step="0.01", last_close="1000"),
+        ],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    qqq = next(row for row in snapshot.rows if row.canonical_symbol == "QQQ")
+    assert qqq.precedence_code == "OOD_ABSTAIN"
+    assert "OUT_OF_DISTRIBUTION" in qqq.reason_codes
+    assert qqq.session_return is None
+    assert qqq.rank is None
+
+
+def test_stale_primary_and_unverified_session_abstain() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    stale = rank_daily_movers(
+        [
+            *_series(
+                "SPY", spy_days, start="400", step="1", hide_last=True, as_of=as_of
+            ),
+            *_series("QQQ", qqq_days, start="500", step="0.10"),
+        ],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in stale.rows if row.canonical_symbol == "SPY")
+    assert spy.precedence_code == "STALE_PRIMARY"
+    assert spy.session_return is None
+
+    early = _as_of(dt.date(2026, 12, 12))
+    unknown = rank_daily_movers(
+        [],
+        registry=registry,
+        as_of_utc=early,
+        correlation_id="correlation-m1",
+    )
+    assert {row.precedence_code for row in unknown.rows} == {"CORE_INPUT_UNAVAILABLE"}
+    assert {row.reason_codes for row in unknown.rows} == {("SESSION_UNKNOWN",)}
+
+    later = _as_of(dt.date(2026, 12, 16))
+    opening = registry.rth_bounds_utc("SPY", dt.date(2026, 12, 15), later)
+    assert opening is not None
+    incomplete = rank_daily_movers(
+        [],
+        registry=registry,
+        as_of_utc=opening[0],
+        correlation_id="correlation-m1",
+    )
+    assert {row.reason_codes for row in incomplete.rows} == {("SESSION_NOT_COMPLETE",)}
+
+
+def test_holiday_bar_is_not_a_session_and_storage_matches_the_bar() -> None:
+    registry = load_registry()
+    holiday = dt.date(2026, 12, 25)
+    as_of = _as_of(dt.date(2026, 12, 26))
+    assert registry.rth_bounds_utc("SPY", holiday, as_of) is None
+    bounds = registry.rth_bounds_utc("SPY", holiday, as_of)
+    assert bounds is None
+    holiday_bar = _bar("SPY", holiday, (as_of, as_of + 1), Decimal("401"))
+    snapshot = rank_daily_movers(
+        [holiday_bar],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+    assert spy.session_date != holiday
+    assert spy.tradability == "abstain"
+    assert spy.session_return is None
+    assert "INSUFFICIENT_HISTORY" in spy.reason_codes
+
+    ranked_as_of = _as_of(dt.date(2027, 3, 2))
+    days = _sessions("SPY", ranked_as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", ranked_as_of, dt.date(2026, 12, 15))
+    direct = [
+        *_series("SPY", days, start="400", step="1"),
+        *_series("QQQ", qqq_days, start="500", step="0.10"),
+    ]
+    stored = [_storage(bar) for bar in direct]
+    left = rank_daily_movers(
+        direct,
+        registry=registry,
+        as_of_utc=ranked_as_of,
+        correlation_id="correlation-m1",
+    )
+    right = rank_daily_movers(
+        stored,
+        registry=registry,
+        as_of_utc=ranked_as_of,
+        correlation_id="correlation-m1",
+    )
+    assert left.model_dump() == right.model_dump()
+
+
+def test_option_bar_and_missing_volume_are_not_scored() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    option = EodBar(
+        asset="option",
+        session_date=dt.date(2027, 1, 4),
+        canonical_symbol="SPY",
+        source_symbol="SPY",
+        expiration=dt.date(2027, 1, 8),
+        strike=Decimal("123.45"),
+        right="call",
+        open=Decimal("1"),
+        high=Decimal("1"),
+        low=Decimal("1"),
+        close=Decimal("1"),
+        volume=1,
+        vendor_count=1,
+        close_utc=1,
+        next_rth_open_utc=2,
+        formula_time_utc=3,
+        event_time_utc=4,
+        provider_time_utc=4,
+        received_time_utc=4,
+        available_time_utc=4,
+        sequence_number=0,
+    )
+    body = json.dumps({"canonical_symbol": "QQQ", "asset": "stock"})
+    incomplete = StorageRecord(
+        schema_version="1.0.0",
+        storage_layer="silver",
+        data_classification="normalized",
+        source="synthetic",
+        record_type="free-plan",
+        record_id="bar:qqq-incomplete",
+        correlation_id="correlation-m1",
+        source_symbol="QQQ",
+        canonical_symbol="QQQ",
+        sequence_number=0,
+        revision=0,
+        event_time_utc=1,
+        provider_time_utc=1,
+        received_time_utc=1,
+        available_time_utc=1,
+        entitlement_policy="entitlement:synthetic",
+        payload_json='{"kind":"envelope"}',
+        value_body_json=body,
+        value_body_sha256=value_body_digest(body),
+    )
+    snapshot = rank_daily_movers(
+        [option, incomplete],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    rendered = snapshot.model_dump_json()
+    assert "123.45" not in rendered
+    assert "call" not in rendered
+    by_symbol = {row.canonical_symbol: row for row in snapshot.rows}
+    assert by_symbol["SPY"].reason_codes == ("OPTION_INPUT_REFUSED",)
+    assert by_symbol["QQQ"].reason_codes == ("VALUE_BODY_INCOMPLETE",)
+    assert by_symbol["SPY"].relative_volume is None
+    assert by_symbol["QQQ"].relative_volume is None
+
+
+def test_ranking_package_has_no_network_imports() -> None:
+    modules: set[str] = set()
+    for path in sorted(_SOURCE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module.split(".")[0])
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id not in {"urlopen", "socket", "system"}
+    assert not modules & _FORBIDDEN
+    assert "ceres_feed_unusual_whales" not in modules
+
+
+def _storage(bar: SessionBar) -> StorageRecord:
+    body = json.dumps(
+        {
+            "asset": "stock",
+            "available_time_utc": bar.available_time_utc,
+            "canonical_symbol": bar.canonical_symbol,
+            "close": format(bar.close, "f"),
+            "event_time_utc": bar.event_time_utc,
+            "high": format(bar.high, "f"),
+            "low": format(bar.low, "f"),
+            "open": format(bar.open, "f"),
+            "provider_time_utc": bar.provider_time_utc,
+            "received_time_utc": bar.received_time_utc,
+            "sequence_number": bar.sequence_number,
+            "session_date": bar.session_date.isoformat(),
+            "source_symbol": bar.source_symbol,
+            "volume": format(bar.volume, "f"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return StorageRecord(
+        schema_version="1.0.0",
+        storage_layer="silver",
+        data_classification="normalized",
+        source="synthetic",
+        record_type="free-plan",
+        record_id=f"bar:{bar.canonical_symbol.lower()}-{bar.session_date.isoformat()}",
+        correlation_id="correlation-m1",
+        source_symbol=bar.source_symbol,
+        canonical_symbol=bar.canonical_symbol,
+        sequence_number=bar.sequence_number,
+        revision=0,
+        event_time_utc=bar.event_time_utc,
+        provider_time_utc=bar.provider_time_utc,
+        received_time_utc=bar.received_time_utc,
+        available_time_utc=bar.available_time_utc,
+        entitlement_policy="entitlement:synthetic",
+        payload_json='{"kind":"envelope"}',
+        value_body_json=body,
+        value_body_sha256=value_body_digest(body),
+    )

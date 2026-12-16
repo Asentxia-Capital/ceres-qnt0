@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0.0",
+  "atr_period": 14,
+  "rvol_median_sessions": 20,
+  "novelty": {
+    "schema_version": "1.0.0",
+    "minimum_samples": 10,
+    "window": 30,
+    "abs_modified_z_limit": "3.5"
+  }
+}
