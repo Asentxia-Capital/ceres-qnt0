@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import apsw
@@ -35,6 +36,14 @@ from ceres_contracts.storage_segments import (
     storage_arrow_schema,
 )
 from ceres_contracts.storage_sqlite import SqliteStorage
+from ceres_replay import ReplayCheckpointAuthenticator, ReplayCheckpointStore
+from ceres_replay.models import (
+    ReplayCheckpoint,
+    ReplayEventDisposition,
+    ReplayState,
+    build_checkpoint,
+    canonical_payload_bytes,
+)
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 P1_STORAGE_01 = pytest.mark.__getattr__("P1-STORAGE-01")
@@ -64,6 +73,14 @@ MAIN_SEGMENT_ID = (
     "segment:be97e6e26dd79ea6c5093e83315aa8c652ca23773665679b94f2268c101c1828"
 )
 MAIN_FINGERPRINT = "6813c80a93874b5c9efb1c54bb03ca1958a62d686102d6e52c71a7d1fbc4166d"
+# Pre-R4 canonical hashes of the bodyless disposition and checkpoint state
+# built by bodyless_checkpoint_state(). Computed with the value-body keys
+# absent, which is the wire main saved.
+PRE_R4_DISPOSITION_SHA256 = (
+    "00b469a47a220cdf9d812377ad643cd446aa7921626039160b8dff9316e773ba"
+)
+PRE_R4_STATE_SHA256 = "2dafa712f3517bc47a486ae5bd33c4e24595afe1335465fda8ea0d084a1df0d2"
+CHECKPOINT_CODE_VERSION = "1" * 40
 
 
 def entitlement_fixture(**updates: object) -> EntitlementRegistry:
@@ -379,8 +396,8 @@ def test_pre_value_body_segment_still_reads(tmp_path: Path) -> None:
             ]
         )
         row = legacy_record.model_dump(mode="json")
-        row.pop("value_body_json")
-        row.pop("value_body_sha256")
+        row.pop("value_body_json", None)
+        row.pop("value_body_sha256", None)
         rewrite_segment(
             tmp_path,
             storage,
@@ -658,3 +675,128 @@ def test_align_rejects_unknown_columns_and_type_changes() -> None:
     )
     with pytest.raises(StorageReadError, match="has type"):
         align_storage_table(mismatched)
+
+
+def bodyless_checkpoint_state() -> tuple[ReplayEventDisposition, ReplayState]:
+    record = storage_record_fixture()
+    disposition = ReplayEventDisposition(
+        schema_version="1.0.0",
+        arrival_index=0,
+        order_index=0,
+        storage_record=record,
+        event=None,
+        classifications=("invalid",),
+        source_watermark=0,
+        analysis_permitted=False,
+        certainty_multiplier=Decimal("0"),
+        reason_codes=("replay-invalid",),
+        evidence_refs=("record-sha256:" + "ab" * 32,),
+    )
+    state = ReplayState(
+        schema_version="1.0.0",
+        replay_id="replay:synthetic-bodyless",
+        run_input_sha256="11" * 32,
+        segment_manifest_sha256="22" * 32,
+        source=record.source,
+        record_type=record.record_type,
+        as_of_utc=STORE_TIME,
+        seed=0,
+        checkpoint_epoch=1,
+        event_time_gap_limit_ns=100,
+        processed_count=1,
+        source_watermarks={record.source: 0},
+        last_sequence_by_source={},
+        last_event_time_by_source={},
+        record_revisions={},
+        seen_record_sha256=(),
+        active_event_by_record={},
+        active_event_ids=(),
+        dispositions=(disposition,),
+        latest_dependency_health={},
+        latest_dependency_requirements={},
+    )
+    return disposition, state
+
+
+def canonical_sha256(payload: object) -> str:
+    return hashlib.sha256(canonical_payload_bytes(payload)).hexdigest()
+
+
+@P1_STORAGE_04
+def test_pre_r4_bodyless_checkpoint_loads_and_verifies(tmp_path: Path) -> None:
+    disposition, state = bodyless_checkpoint_state()
+    disposition_dump = disposition.model_dump(mode="json")
+    state_dump = state.model_dump(mode="json")
+    assert "value_body_json" not in disposition_dump["storage_record"]
+    assert "value_body_sha256" not in disposition_dump["storage_record"]
+    assert disposition_dump["storage_record"]["source_symbol"] == "SPXW-SYNTHETIC-001"
+    assert canonical_sha256(disposition_dump) == PRE_R4_DISPOSITION_SHA256
+    assert canonical_sha256(state_dump) == PRE_R4_STATE_SHA256
+
+    authenticator = ReplayCheckpointAuthenticator(
+        hashlib.sha256(b"ceres-synthetic-checkpoint-test-vector").digest()
+    )
+    checkpoint = build_checkpoint(
+        replay_id=state.replay_id,
+        code_version=CHECKPOINT_CODE_VERSION,
+        checkpoint_epoch=state.checkpoint_epoch,
+        source=state.source,
+        record_type=state.record_type,
+        as_of_utc=state.as_of_utc,
+        segment_manifest_sha256=state.segment_manifest_sha256,
+        state=state,
+        authenticate=authenticator.authenticate,
+    )
+    document = checkpoint.model_dump_json()
+    assert "value_body_json" not in document
+    assert "value_body_sha256" not in document
+    loaded = ReplayCheckpoint.model_validate_json(document)
+    assert loaded.model_dump_json() == document
+    assert loaded.state_sha256 == PRE_R4_STATE_SHA256
+
+    with SqliteStorage(tmp_path / "replay.sqlite3") as storage:
+        store = ReplayCheckpointStore(storage, authenticator)
+        store.save(checkpoint)
+        restored = store.load(
+            checkpoint.checkpoint_id,
+            replay_id=state.replay_id,
+            code_version=CHECKPOINT_CODE_VERSION,
+            checkpoint_epoch=state.checkpoint_epoch,
+            source=state.source,
+            record_type=state.record_type,
+            as_of_utc=state.as_of_utc,
+            run_input_sha256=state.run_input_sha256,
+            segment_manifest_sha256=state.segment_manifest_sha256,
+        )
+        stored = storage.ledger_record("scheduler-job", checkpoint.checkpoint_id)
+
+    assert restored.checkpoint_sha256 == checkpoint.checkpoint_sha256
+    assert stored is not None
+    assert stored.payload_json == document
+
+
+@P1_STORAGE_04
+def test_checkpoint_dump_keeps_a_present_value_body() -> None:
+    body = BODY_A
+    record = record_with_body(body)
+    disposition = ReplayEventDisposition(
+        schema_version="1.0.0",
+        arrival_index=0,
+        order_index=0,
+        storage_record=record,
+        event=None,
+        classifications=("invalid",),
+        source_watermark=0,
+        analysis_permitted=False,
+        certainty_multiplier=Decimal("0"),
+    )
+    dumped = disposition.model_dump(mode="json")["storage_record"]
+    rendered = disposition.model_dump_json()
+
+    assert dumped["value_body_json"] == body
+    assert dumped["value_body_sha256"] == value_body_digest(body)
+    assert '"value_body_json":' in rendered
+    assert '"value_body_sha256":' in rendered
+    null_symbol = storage_record_fixture(source_symbol=None)
+    assert '"source_symbol":null' in null_symbol.model_dump_json()
+    assert "value_body_json" not in null_symbol.model_dump_json()

@@ -1330,7 +1330,7 @@ class DuckDBHistoryReader:
         if not records:
             return pa.Table.from_pylist([], schema=storage_arrow_schema())
         return pa.Table.from_pylist(
-            [record.model_dump(mode="json") for record in records],
+            [storage_record_canonical_payload(record) for record in records],
             schema=storage_arrow_schema(),
         )
 

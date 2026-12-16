@@ -178,8 +178,9 @@ fields only with explicitly fictional values.
   quarantines an unlisted segment file, including one whose rows carry value
   bodies, and refuses a record whose file or body checksum does not match.
   The same write-time entitlement check covers the record and its body.
-  Bodyless canonical JSON omits both new fields, so a segment written before
-  this column keeps its segment id. SQLite `user_version` 3 adds a nullable
+  Bodyless canonical JSON omits both new fields, so a segment id, manifest
+  fingerprint, and checkpoint state hash written before this column stay
+  stable. SQLite `user_version` 3 adds a nullable
   `value_body_sha256` column. A read-only open of a version-2 manifest selects
   the legacy index columns and treats the missing checksum as null. A
   read-only open refuses a schema version newer than 3. Code from before this
