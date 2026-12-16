@@ -506,3 +506,57 @@ def _next_open(calendar: CalendarDocument, day: dt.date) -> dt.date:
             return cursor
         cursor += dt.timedelta(days=1)
     raise CalendarCoverageError("no following business day inside coverage")
+
+
+def verified_rth_bounds(
+    calendar: CalendarDocument,
+    day: dt.date,
+) -> tuple[int, int] | None:
+    """Return the verified same-day RTH window, or None when RTH is closed.
+
+    An unresolved RTH override fails closed. The window clocks come from the
+    calendar document.
+    """
+    _require_coverage(calendar, day)
+    _require_holiday_calendar(calendar)
+    spec = _spec(calendar, "rth")
+    if spec.status != "verified":
+        raise UnverifiedFactError(spec.fact_id, spec.note or "RTH is not verified")
+    zone = zone_of(calendar)
+    day_start, day_end = local_day_bounds(day, zone)
+    probe = day_start + (day_end - day_start) // 2
+    intervals, unresolved = _intervals_near(calendar, probe)
+    if "rth" in unresolved:
+        raise UnverifiedFactError(
+            _override_fact_id(calendar, probe, {"rth"}),
+            "RTH is not verified on this date",
+        )
+    windows = [
+        interval
+        for interval in intervals
+        if interval.kind == "rth"
+        and interval.start_ns < day_end
+        and interval.end_ns > day_start
+    ]
+    if not windows:
+        return None
+    if len(windows) != 1:
+        raise AmbiguousScheduleError("more than one RTH window on this date")
+    window = windows[0]
+    if window.start_ns < day_start or window.end_ns > day_end:
+        raise RegistryError("RTH window does not stay inside its civil date")
+    return window.start_ns, window.end_ns
+
+
+def next_verified_rth_open(calendar: CalendarDocument, after_ns: int) -> int:
+    """First verified RTH start strictly after `after_ns`."""
+    _require_ns(after_ns)
+    zone = zone_of(calendar)
+    cursor = utc_ns_to_local(after_ns, zone).date()
+    end = parse_iso_date(calendar.coverage_end)
+    while cursor < end:
+        bounds = verified_rth_bounds(calendar, cursor)
+        if bounds is not None and bounds[0] > after_ns:
+            return bounds[0]
+        cursor += dt.timedelta(days=1)
+    raise CalendarCoverageError("no following RTH open inside coverage")

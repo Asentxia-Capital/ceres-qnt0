@@ -318,15 +318,18 @@ contracts:
         canonical_field: "available_time_utc"
         mapping_kind: "next-session"
         source_field: null
-        meaning: "Available at the next America/New_York session after the session date, a one-day delay. This is not 00:00 UTC. Paid-only intraday endpoints are refused."
+        meaning: "Available at the later of the next America/New_York RTH open and the versioned report publication time plus the declared delay, and not earlier than receipt. This is not 00:00 UTC. Paid-only intraday endpoints are refused."
         precision: "second"
         timezone: "America/New_York"
     strict_replay_eligible: true
     availability_delay_seconds: 86400
+    report_publication_local: "17:15"
     unknown_intraday_availability: "exclude-from-strict-replay"
     verification_status: "owner-confirmed"
     evidence_refs:
       - "Owner-confirmed (Dec 14, 2026): ThetaData FREE plan has a one-day delay and no intraday."
+      - "Owner-directed (Dec 16, 2026): available time is the later of the next America/New_York RTH open and the versioned report publication time plus the declared delay, and not earlier than receipt."
+      - "VERIFIED (ThetaData option EOD docs, Dec 16, 2026): the terminal generates the national end-of-day report at 17:15 ET. https://www.thetadata.net/docs/operations/option_history_eod.html"
     reviewed_at_utc: 1797206400000000000
     expires_at_utc: 1828742400000000000
   - schema_version: "1.0.0"

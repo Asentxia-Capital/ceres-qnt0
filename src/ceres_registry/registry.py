@@ -36,6 +36,8 @@ from .resolve import (
     is_expiration_date,
     is_session_open,
     last_trading_end_utc,
+    next_verified_rth_open,
+    verified_rth_bounds,
 )
 from .timeutil import _require_ns, local_day_bounds, local_to_utc_ns, parse_iso_date
 
@@ -213,6 +215,30 @@ class Registry:
         instrument = self.select_instrument(symbol, as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)
         return last_trading_end_utc(instrument.document, calendar.document, expiration)
+
+    def rth_bounds_utc(
+        self,
+        symbol: str,
+        day: dt.date,
+        as_of_utc_ns: int,
+    ) -> tuple[int, int] | None:
+        """Verified RTH start and end for one civil date, or None if closed."""
+        _require_ns(as_of_utc_ns)
+        if not isinstance(day, dt.date):
+            raise RegistryError("RTH bounds require a date")
+        calendar = self._calendar_for(symbol, as_of_utc_ns)
+        return verified_rth_bounds(calendar.document, day)
+
+    def next_rth_open_utc(
+        self,
+        symbol: str,
+        after_utc_ns: int,
+        as_of_utc_ns: int,
+    ) -> int:
+        """Next verified RTH open strictly after `after_utc_ns`."""
+        _require_ns(as_of_utc_ns)
+        calendar = self._calendar_for(symbol, as_of_utc_ns)
+        return next_verified_rth_open(calendar.document, after_utc_ns)
 
     def to_instrument_definition(
         self,

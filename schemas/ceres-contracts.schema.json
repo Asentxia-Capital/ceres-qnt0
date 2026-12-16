@@ -3136,6 +3136,18 @@
           "title": "Record Type",
           "type": "string"
         },
+        "report_publication_local": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Report Publication Local"
+        },
         "reviewed_at_utc": {
           "maximum": 9223372036854775807,
           "minimum": 0,
@@ -5785,7 +5797,6 @@
             "next-business-day-0800-et",
             "receipt-minus-declared-delay",
             "session-date",
-            "session-date-plus-declared-delay",
             "next-session",
             "unavailable"
           ],
