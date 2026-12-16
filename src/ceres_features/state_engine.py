@@ -3,6 +3,10 @@
 Precedence is the six-rule table in blueprint section 9. FeatureSet fields
 follow blueprint section 3.2. A caller-supplied derived-data row cannot
 authorize mixed entitlements; no derived row is registered in this package.
+
+Two fail-closed defaults the owner can revisit: quality is amber, not green,
+when tradability is degraded, and a single entitlement that is not in
+``config/entitlements.yaml`` abstains instead of publishing.
 """
 
 from __future__ import annotations
@@ -11,6 +15,8 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -25,6 +31,7 @@ from ceres_contracts.contracts import (
     NanosecondTimestamp,
     VersionedIdentifier,
 )
+from ceres_contracts.provider_governance import EntitlementRegistry, load_yaml_model
 from ceres_contracts.storage_contracts import Sha256Checksum
 from ceres_features.bindings import FeatureBindings, sentinel_permits_analysis
 from ceres_features.canonical import inputs_sha256, model_sha256
@@ -85,6 +92,7 @@ DEGRADED_REASONS = (
 INPUT_GATES = (
     "ENTITLEMENT_ABSENT",
     "ENTITLEMENT_MIXED",
+    "ENTITLEMENT_UNREGISTERED",
     "STREAM_MISMATCH",
     "SYMBOL_MISMATCH",
 )
@@ -114,6 +122,7 @@ _TABLE_CODES = {rule.code for rule in PRECEDENCE_TABLE}
 _GATE_TRADABILITY: dict[str, Tradability] = {
     "ENTITLEMENT_ABSENT": "abstain",
     "ENTITLEMENT_MIXED": "abstain",
+    "ENTITLEMENT_UNREGISTERED": "abstain",
     "STREAM_MISMATCH": "abstain",
     "SYMBOL_MISMATCH": "abstain",
 }
@@ -321,6 +330,10 @@ def quality_for(
         return "red"
     if sentinel == "UNKNOWN" or not analysis_permitted:
         return "unknown"
+    # Degraded tradability is not green. Amber is the caution step. The
+    # owner can revisit this default.
+    if tradability == "degraded":
+        return "amber"
     delayed = any("DELAYED_SOURCE" in feature.reason_codes for feature in features)
     degraded = sentinel == "AMBER" or any(
         feature.status == "DEGRADED" for feature in features
@@ -420,10 +433,20 @@ def _blank_sentinel(feature: FeatureValue) -> FeatureValue:
     )
 
 
-def _annotate_mixed(feature: FeatureValue) -> FeatureValue:
+def _annotate(feature: FeatureValue, code: str) -> FeatureValue:
     return feature.model_copy(
-        update={"reason_codes": _unique((*feature.reason_codes, "ENTITLEMENT_MIXED"))}
+        update={"reason_codes": _unique((*feature.reason_codes, code))}
     )
+
+
+@lru_cache(maxsize=1)
+def registered_entitlement_policies() -> frozenset[str]:
+    """Policies in the committed registry. A missing file registers none."""
+    path = Path(__file__).resolve().parents[2] / "config" / "entitlements.yaml"
+    if not path.is_file():
+        return frozenset()
+    registry = load_yaml_model(path, EntitlementRegistry)
+    return frozenset(record.entitlement_policy for record in registry.records)
 
 
 def _sentinel_block(spec: PreparedState) -> bool:
@@ -516,7 +539,10 @@ def _entitlement(
     flat = tuple(dict.fromkeys(sorted(policy for group in groups for policy in group)))
     if len(flat) != 1 or any(len(group) != 1 for group in groups):
         return "ENTITLEMENT_MIXED", None
-    return None, flat[0]
+    policy = flat[0]
+    if policy not in registered_entitlement_policies():
+        return "ENTITLEMENT_UNREGISTERED", None
+    return None, policy
 
 
 def _feature_set(
@@ -560,6 +586,7 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
     """Apply freshness, section 9 precedence, and the section 3.2 FeatureSet map.
 
     ``derived_entitlement`` is not read. Mixed policies never publish.
+    One policy that is not in the committed registry abstains the same way.
     """
     _reject_blocking(spec.blocking_codes)
     adjusted = tuple(
@@ -576,9 +603,11 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
             item.model_copy(update={"feature": _blank_sentinel(item.feature)})
             for item in adjusted
         )
-    elif entitlement_code == "ENTITLEMENT_MIXED":
+    elif entitlement_code in {"ENTITLEMENT_MIXED", "ENTITLEMENT_UNREGISTERED"}:
         published = tuple(
-            item.model_copy(update={"feature": _annotate_mixed(item.feature)})
+            item.model_copy(
+                update={"feature": _annotate(item.feature, entitlement_code)}
+            )
             for item in adjusted
         )
     else:

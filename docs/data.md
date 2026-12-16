@@ -80,8 +80,9 @@ next business day.
 recorded that day as a planned flow source. Benzinga is human-use only and is
 never scraped.
 
-**VERIFIED (implementation, Dec 16, 2026)** — U1 adds `ceres_feed_unusual_whales`
-outside the scanned packages. The read client is present and stays fail-closed:
+**VERIFIED (implementation, Dec 16, 2026)** — U1 adds `ceres_feed_unusual_whales`.
+The package is in the wheel and in the authority source scan. Only its own
+client may import the flow-alert transport. The read client stays fail-closed:
 the registry row is still disabled, so the Dec 14 planned-source note is not
 the current client status. It scores synthetic flow fixtures and can build
 `GET /api/option-trades/flow-alerts` only after admission. Admission requires
@@ -340,6 +341,11 @@ baseline may substitute for that lineage.
 **PROPOSAL** — `GuardianEvaluation` and `WatchdogAlert` are subordinate read-only records in `ceres_guardian`. They do not alias `MarketEvent`, `MarketSnapshot`, `FeatureSet`, `EvidenceClaim`, `AnalysisResult`, or `TradeSuggestion`.
 
 ## Data quality
+
+**Owner-revisitable default (Dec 16, 2026)** — Market-state quality is amber,
+not green, when tradability is degraded. A single entitlement policy that is
+not in `config/entitlements.yaml` abstains and does not publish a FeatureSet,
+the same way mixed entitlements abstain. Both are safe-side defaults.
 
 **PROPOSAL** — Data Sentinel states apply per dependency:
 

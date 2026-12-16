@@ -1,9 +1,8 @@
 # Unusual Whales flow evidence
 
-**PROPOSAL** — This package is outside the scanned core. It is not registered
-in the wheel list. Import it with `PYTHONPATH=src` until a later change adds
-`src/ceres_feed_unusual_whales` to the hatch packages list. That edit is not
-part of this slice.
+**VERIFIED (implementation)** — This package is in the hatch wheel list and in
+the authority source scan. Only `client.py` may import the flow-alert
+transport.
 
 **VERIFIED (implementation)** — The committed registry row stays disabled
 (`enabled: false`, role `planned`, ingestion `not-wired`). Storage, display,
@@ -112,10 +111,9 @@ the environment or in `~/.ceres/unusual-whales.env`. It is never printed.
    Every reader in this process shares one gate of 3. A lock that also covers
    other processes is still an owner follow-up.
 7. Leave WebSocket, full-tape, and greek or exposure routes unused.
-8. Adding this package to the hatch wheel list is a separate decision. This
-   slice does not edit `pyproject.toml`.
-9. A feed-specific network scan, like the one used by the moomoo package, is
-   a separate decision. This slice does not edit `tests/test_p1_auth.py`.
+8. The package is in the hatch wheel list.
+9. The authority source scan covers this package. Only `client.py` may import
+   urllib, and only for the flow-alert GET.
 
 ## TODO: verify
 
@@ -126,4 +124,4 @@ the environment or in `~/.ceres/unusual-whales.env`. It is never printed.
   Basic has no daily cap, and this config cannot store a daily cap.
 - A cross-process in-flight lock. This process shares one gate of 3.
 - Non-Z vendor timestamps. They are refused.
-- Registering the package in the wheel list.
+- The registry row stays disabled until the owner turns it on.

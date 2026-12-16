@@ -136,9 +136,10 @@ class StreamLog(CeresBaseModel):
     # Hashes of retained superseded keys, following that key sequence.
     # Keys the retention cap drops are omitted: a later copy cannot be checked.
     superseded_body_sha256: tuple[tuple[BodyKey, Sha256Checksum], ...] = ()
-    # Highest revision admitted for each record_id, including slots the
-    # retention cap has retired. Sorted by record_id. One integer per id,
-    # not the retired observation.
+    # One integer per record_id whose revision advanced above zero, including
+    # slots the retention cap has retired. A zero mark cannot reject a later
+    # non-negative revision, so it is not stored. Duplicate identity stays on
+    # the live slots and the retained superseded keys. Sorted by record_id.
     highest_revisions: tuple[tuple[str, int], ...] = ()
     correction_reasons: tuple[
         tuple[
@@ -249,7 +250,15 @@ def _note_highest_revision(
     record_id: str,
     revision: int,
 ) -> None:
-    """Remember the highest revision, including after its slot is retired."""
+    """Remember a revision only when a later lower one could still be refused.
+
+    Revisions are non-negative, so a mark of zero never makes
+    ``revision < mark`` true. Duplicate identity is checked against live
+    slots and retained superseded keys, not this map. A mark above zero
+    stays after the retention cap retires the slot.
+    """
+    if revision <= 0:
+        return
     previous = highest_revisions.get(record_id)
     if previous is None or revision > previous:
         highest_revisions[record_id] = revision
@@ -354,6 +363,7 @@ def admit_next(
                 highest_revisions={
                     record_id: revision
                     for record_id, revision in prior_log.highest_revisions
+                    if revision > 0
                 },
                 log_revision=prior_log.log_revision,
                 next_slot=prior_log.next_slot,
@@ -784,7 +794,13 @@ def admit_next(
             superseded_body_sha256=tuple(
                 (key, slog.superseded_hashes[key]) for key in slog.superseded
             ),
-            highest_revisions=tuple(sorted(slog.highest_revisions.items())),
+            highest_revisions=tuple(
+                sorted(
+                    (record_id, revision)
+                    for record_id, revision in slog.highest_revisions.items()
+                    if revision > 0
+                )
+            ),
             log_revision=slog.log_revision,
             next_slot=slog.next_slot,
             dropped_count=slog.dropped_count,

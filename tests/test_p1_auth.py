@@ -37,8 +37,17 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_sentinel",
         "ceres_guardian",
         "ceres_features",
+        "ceres_feed_thetadata",
+        "ceres_feed_unusual_whales",
     )
 )
+# Each package's own read client may import urllib. No other file may.
+# ThetaData uses it for the loopback free end-of-day GET. Unusual Whales
+# uses it for the one flow-alert GET. socket, httpx, and requests stay banned.
+SANCTIONED_TRANSPORTS = {
+    "ceres_feed_thetadata/client.py": "urllib",
+    "ceres_feed_unusual_whales/client.py": "urllib",
+}
 FORBIDDEN_CAPABILITY_TOKENS = (
     "transmit",
     "stage",
@@ -203,15 +212,13 @@ def scan_source_tree(source_dir: Path) -> None:
             continue
         source = path.read_text(encoding="utf-8")
         allowlisted_lines: tuple[str, ...] = ()
+        relative_key = ""
         try:
-            relative_to_src = path.relative_to(SOURCE_ROOT)
+            relative_key = path.relative_to(SOURCE_ROOT).as_posix()
         except ValueError:
-            pass
+            relative_key = ""
         else:
-            allowlisted_lines = SOURCE_TOKEN_ALLOWLIST.get(
-                relative_to_src.as_posix(),
-                (),
-            )
+            allowlisted_lines = SOURCE_TOKEN_ALLOWLIST.get(relative_key, ())
         source_lines = source.splitlines()
         for allowed_line in allowlisted_lines:
             assert source_lines.count(allowed_line) == 1
@@ -270,7 +277,9 @@ def scan_source_tree(source_dir: Path) -> None:
                     assert_allowed_identifier(alias.name)
             else:
                 continue
-            assert not set(modules) & (
+            sanctioned = SANCTIONED_TRANSPORTS.get(relative_key)
+            allowed_modules = set() if sanctioned is None else {sanctioned}
+            assert not (set(modules) - allowed_modules) & (
                 set(FORBIDDEN_BROKER_MODULES) | set(FORBIDDEN_NETWORK_MODULES)
             )
 

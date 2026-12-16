@@ -63,9 +63,10 @@ ROOT = Path(__file__).parents[1]
 NS = 1_000_000_000
 STEP = 300 * NS
 KEY = StreamKey(source="synthetic", canonical_symbol="SPY", record_type="bar")
-POLICY = "entitlement:synthetic-price"
-OTHER = "entitlement:synthetic-other"
+POLICY = "entitlement:fred-risk-free"
+OTHER = "entitlement:benzinga-human-only"
 DERIVED = "entitlement:synthetic-derived"
+UNREGISTERED = "entitlement:does-not-exist"
 
 
 def at(day: str, clock: str) -> int:
@@ -304,6 +305,8 @@ def test_feature_set_propagates_ids_and_omits_valueless_features() -> None:
     assert partial.precedence_code == "DEGRADED"
     assert partial.missing_data_state == "partial"
     assert partial.feature_set is not None
+    assert partial.market_state.tradability == "degraded"
+    assert partial.feature_set.quality_state == "amber"
     assert "price.yz_sigma_ann" not in partial.feature_set.feature_values
     moved = assemble_prepared(
         prepared(snapshot_id="snapshot:other", correlation_id="corr:other")
@@ -546,6 +549,28 @@ def test_mixed_entitlements_stay_refused_when_a_derived_row_is_supplied() -> Non
     )
     assert single.feature_set is not None
     assert single.feature_set.entitlement_policy == POLICY
+
+
+def test_unregistered_entitlement_abstains_like_mixed() -> None:
+    refused = assemble_prepared(
+        prepared(
+            features=tuple(
+                carried(item.feature.name, _number(item), policies=(UNREGISTERED,))
+                for item in prepared().features
+            )
+        )
+    )
+    assert refused.feature_set is None
+    assert refused.precedence_code == "ENTITLEMENT_UNREGISTERED"
+    assert refused.refusal_reasons == ("ENTITLEMENT_UNREGISTERED",)
+    assert refused.market_state.tradability == "abstain"
+    assert "ENTITLEMENT_UNREGISTERED" in refused.market_state.features[0].reason_codes
+
+
+def _number(item: PreparedFeature) -> str | None:
+    if item.feature.value is None:
+        return None
+    return format(item.feature.value, "f")
 
 
 def test_absent_entitlement_and_duplicate_names_are_refused() -> None:

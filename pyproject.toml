@@ -35,6 +35,8 @@ packages = [
   "src/ceres_guardian",
   "src/ceres_features",
   "src/ceres_feed_moomoo",
+  "src/ceres_feed_thetadata",
+  "src/ceres_feed_unusual_whales",
 ]
 
 [tool.pytest.ini_options]

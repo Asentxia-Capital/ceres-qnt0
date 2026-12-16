@@ -68,10 +68,9 @@ fail closed. This package has no write path.
 
 ## Open item
 
-**TODO: verify** — `pyproject.toml` is unchanged, so the package is not in the
-hatch package list. Tests import it by adding `src` to `sys.path`. A locked
-`uv run python -m ceres_feed_thetadata` entry point needs a package-list edit
-that this change does not make.
+**VERIFIED (implementation)** — The package is in the hatch wheel list and in
+the authority source scan. Only `client.py` may import urllib, and only for
+the loopback free end-of-day GET.
 
 **TODO: verify** — Owner-run acceptance against a logged-in local Theta
 Terminal, the 20-versus-30 request prose, the "1 year" prose versus the

@@ -1671,6 +1671,29 @@ def test_first_seen_positive_revision_from_replay_is_admitted() -> None:
 
 
 @P2_FEATURES_02
+def test_zero_revision_marks_do_not_accumulate() -> None:
+    """A revision of zero cannot reject a later revision, so it is not stored.
+
+    The map therefore does not grow with every admitted record. A mark above
+    zero still survives eviction; that refusal is covered separately.
+    """
+    records = tuple(
+        storage_record(index, sequence=index, record_id=f"event:plain-{index}")
+        for index in range(1, 8)
+    )
+    result = run_records(records, as_of_utc=END)
+    batch = admit(
+        (result.state.dispositions,),
+        bodies_for(records),
+        as_of_utc=END,
+        config=config(limit=1),
+    )
+    assert len(batch.logs[0].observations) == 1
+    assert batch.logs[0].dropped_count == 6
+    assert batch.logs[0].highest_revisions == ()
+
+
+@P2_FEATURES_02
 def test_late_lower_revision_after_eviction_is_refused() -> None:
     """A retired higher revision still refuses an accepted lower copy.
 
