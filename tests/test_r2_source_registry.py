@@ -300,12 +300,27 @@ def test_thetadata_eod_is_available_at_the_next_session_not_midnight_utc() -> No
         for mapping in row["mappings"]
         if mapping["canonical_field"] == "available_time_utc"
     )
-    available_payload["mapping_kind"] = "session-date-plus-declared-delay"
+    available_payload["mapping_kind"] = "system-receipt"
     available_payload["timezone"] = "UTC"
     available_payload["meaning"] = "Available at midnight UTC plus one day."
 
     with pytest.raises(ValidationError, match="not midnight UTC"):
         TimestampContractRegistry.model_validate(payload)
+
+    removed = timestamps.model_dump(mode="json")
+    removed_row = next(
+        item for item in removed["contracts"] if item["source"] == "thetadata"
+    )
+    removed_available = next(
+        mapping
+        for mapping in removed_row["mappings"]
+        if mapping["canonical_field"] == "available_time_utc"
+    )
+    removed_available["mapping_kind"] = "session-date-plus-declared-delay"
+    removed_available["timezone"] = "UTC"
+    removed_available["meaning"] = "Available at midnight UTC plus one day."
+    with pytest.raises(ValidationError, match="session-date-plus-declared-delay"):
+        TimestampContractRegistry.model_validate(removed)
 
 
 @P1_CAPABILITIES
@@ -457,7 +472,7 @@ def test_received_time_cannot_take_a_delay_shift() -> None:
         for mapping in spxw["mappings"]
         if mapping["canonical_field"] == "received_time_utc"
     )
-    _set_delay_shift(received, "session-date-plus-declared-delay")
+    _set_delay_shift(received, "receipt-minus-declared-delay")
 
     with pytest.raises(ValidationError, match="cannot move received_time"):
         TimestampContractRegistry.model_validate(payload)
@@ -473,13 +488,6 @@ def test_thetadata_without_an_availability_rule_rejects_midnight_utc() -> None:
         if contract["source"] == "thetadata"
     )
     row["availability_rule"] = None
-    available = next(
-        mapping
-        for mapping in row["mappings"]
-        if mapping["canonical_field"] == "available_time_utc"
-    )
-    _set_delay_shift(available, "session-date-plus-declared-delay")
-    available["meaning"] = "Available at midnight UTC plus one day."
 
     with pytest.raises(ValidationError, match="require an availability rule"):
         TimestampContractRegistry.model_validate(payload)
@@ -543,7 +551,7 @@ def test_ibkr_intraday_cannot_use_session_date_plus_delay(record_type: str) -> N
     )
     _set_delay_shift(available, "session-date-plus-declared-delay")
 
-    with pytest.raises(ValidationError, match="session-dated event"):
+    with pytest.raises(ValidationError, match="session-date-plus-declared-delay"):
         TimestampContractRegistry.model_validate(payload)
 
 
@@ -570,7 +578,7 @@ def test_reclassified_backup_cannot_use_midnight_utc(source: str) -> None:
     _set_delay_shift(available, "session-date-plus-declared-delay")
     available["meaning"] = "Available at midnight UTC plus one hour."
 
-    with pytest.raises(ValidationError, match="session-dated event"):
+    with pytest.raises(ValidationError, match="session-date-plus-declared-delay"):
         mutated_timestamps = TimestampContractRegistry.model_validate(ts_payload)
         mutated_capabilities = SourceCapabilityMatrix.model_validate(cap_payload)
         validate_data_source_registry(

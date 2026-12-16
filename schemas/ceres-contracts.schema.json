@@ -5760,7 +5760,6 @@
             "next-business-day-0800-et",
             "receipt-minus-declared-delay",
             "session-date",
-            "session-date-plus-declared-delay",
             "next-session",
             "unavailable"
           ],

@@ -307,7 +307,7 @@ rows:
         instrument: "free-plan"
         freshness: "end-of-day"
         delay_seconds: 86400
-        notes: "FREE plan, end of day only, one-day delay, no intraday. History starts 2023-06-01. Paid-only endpoints are refused."
+        notes: "FREE plan, end of day only, no intraday. History starts 2023-06-01. Paid-only endpoints are refused. Availability is the later of the next America/New_York RTH open and the session close plus the declared delay."
     assessments:
       - schema_version: "1.0.0"
         dimension: "live-index-nbbo"

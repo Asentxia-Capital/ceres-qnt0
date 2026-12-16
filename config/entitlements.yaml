@@ -63,6 +63,7 @@ records:
     retention_days: null
     rate_limits:
       - "Paid-only endpoints are refused."
+      - "In-flight requests are capped at 4."
     live_history_schema_consistent: "unknown"
     verification_status: "owner-confirmed"
     evidence_refs:

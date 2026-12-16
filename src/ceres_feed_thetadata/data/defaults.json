@@ -1,0 +1,5 @@
+{
+  "max_in_flight": 4,
+  "terminal_host": "127.0.0.1",
+  "terminal_port": 25503
+}

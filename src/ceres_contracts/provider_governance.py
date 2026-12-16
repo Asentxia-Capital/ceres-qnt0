@@ -227,7 +227,6 @@ DELAY_WARNING_DELIVERY_MODES = frozenset({"delayed", "mixed"})
 DECLARED_DELAY_MAPPINGS = frozenset(
     {
         "receipt-minus-declared-delay",
-        "session-date-plus-declared-delay",
         "next-business-day-0800-et",
         "next-session",
     }
@@ -444,7 +443,6 @@ TimestampMappingKind = Literal[
     "next-business-day-0800-et",
     "receipt-minus-declared-delay",
     "session-date",
-    "session-date-plus-declared-delay",
     "next-session",
     "unavailable",
 ]
@@ -464,35 +462,18 @@ class TimestampMapping(CeresBaseModel):
             raise ValueError("source-field mappings require source_field")
         if self.mapping_kind != "source-field" and self.source_field is not None:
             raise ValueError("non-source mappings cannot declare source_field")
-        if self.mapping_kind == "receipt-minus-declared-delay" and (
-            self.precision != "second" or self.timezone != "UTC"
-        ):
-            raise ValueError(
-                "receipt-minus-declared-delay requires UTC second precision"
-            )
         if self.mapping_kind == "session-date" and self.precision != "date-only":
             raise ValueError("session-date requires date-only precision")
-        if self.mapping_kind == "session-date-plus-declared-delay" and (
-            self.precision != "second" or self.timezone != "UTC"
-        ):
-            raise ValueError(
-                "session-date-plus-declared-delay requires UTC second precision"
-            )
-        if self.mapping_kind in {
-            "receipt-minus-declared-delay",
-            "session-date-plus-declared-delay",
-        }:
+        if self.mapping_kind == "receipt-minus-declared-delay":
+            if self.precision != "second" or self.timezone != "UTC":
+                raise ValueError(
+                    "receipt-minus-declared-delay requires UTC second precision"
+                )
             if self.canonical_field == "received_time_utc":
                 raise ValueError("a delay shift cannot move received_time")
-            if self.mapping_kind == "receipt-minus-declared-delay":
-                if self.canonical_field == "available_time_utc":
-                    raise ValueError(
-                        "an availability delay shift must add the declared delay"
-                    )
-            elif self.canonical_field != "available_time_utc":
+            if self.canonical_field == "available_time_utc":
                 raise ValueError(
-                    "a delay shift belongs on available_time and must add "
-                    "the declared delay"
+                    "an availability delay shift must add the declared delay"
                 )
         if self.mapping_kind == "next-session" and (
             self.precision != "second" or self.timezone != "America/New_York"
@@ -614,28 +595,12 @@ class ProviderTimestampContract(CeresBaseModel):
             mapping.mapping_kind
             in {
                 "receipt-minus-declared-delay",
-                "session-date-plus-declared-delay",
                 "next-session",
             }
             for mapping in self.mappings
         )
         if declared_delay and self.availability_delay_seconds <= 0:
             raise ValueError("declared delay mappings require a positive delay")
-        if (
-            available_mapping.mapping_kind == "session-date-plus-declared-delay"
-            and not (
-                event_mapping.mapping_kind == "session-date"
-                and (
-                    self.availability_rule is not None
-                    or self.availability_delay_seconds >= 86400
-                )
-            )
-        ):
-            raise ValueError(
-                "session-date-plus-declared-delay on available_time requires "
-                "a session-dated event and a declared availability rule or "
-                "a one-day delay"
-            )
         if self.availability_rule is None and self.availability_delay_seconds >= 86400:
             raise ValueError("EOD and next-day sources require an availability rule")
         if (

@@ -46,7 +46,24 @@ plan: end of day only, history from 2023-06-01, a one-day delay, and no
 intraday. End-of-day data counts as available at the next America/New_York
 session, not at midnight UTC. Paid-only endpoints are refused.
 
-**TODO** — ThetaData availability will be max(next RTH open, close + 86400s).
+**VERIFIED (implementation)** — The free end-of-day loader sets
+`available_time_utc` to the later of the next America/New_York RTH open from
+the registry calendar and the session close plus the declared delay on the
+`thetadata` free-plan row. Receipt cannot precede that instant. The loader
+calls `require_registered_source` before a request, refuses dates before the
+row's history start, refuses paths other than the two FREE end-of-day
+reports, and keeps at most four requests in flight. It does not retain the
+raw response or the NBBO quote fields.
+
+**TODO: verify** — Owner-run acceptance against a local Theta Terminal v3.
+The subscriptions page says both "20-requests/minute" in prose and "30
+reqs/min" in the FREE table cell; neither cell is a concurrency count.
+STANDARD lists 4 concurrent requests. The in-flight cap of 4 is the
+owner-approved ceiling for this loader, not a claim that FREE publishes a
+concurrency integer of 4. The same page says "1 year of free historical EOD"
+in prose and a first-access date of 2023-06-01 in the table. Index rows say
+FREE has no access, while the index endpoint table uses a different mark
+from the stock and option check marks. [ThetaData subscriptions](https://www.thetadata.net/docs/Articles/Getting-Started/Subscriptions.html).
 
 **Owner-confirmed (Dec 14, 2026)** — FRED supplies daily risk-free rates, end
 of day, with no intraday. Availability stays 08:00 America/New_York on the
