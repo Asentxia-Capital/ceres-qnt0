@@ -1,0 +1,50 @@
+{
+  "data": [
+    {
+      "id": "synthetic-call-ask",
+      "ticker": "SPY",
+      "type": "call",
+      "option_chain": "SYNTHETIC-CALL",
+      "created_at": "2026-01-15T15:00:00Z",
+      "has_multileg": false,
+      "total_ask_side_prem": "30",
+      "total_bid_side_prem": "10",
+      "volume": 9,
+      "open_interest": 2,
+      "volume_oi_ratio": "4.5",
+      "all_opening_trades": true,
+      "price": "1",
+      "underlying_price": "100"
+    },
+    {
+      "id": "synthetic-put-ask",
+      "ticker": "SPY",
+      "type": "put",
+      "option_chain": "SYNTHETIC-PUT",
+      "created_at": "2026-01-15T15:00:01Z",
+      "has_multileg": false,
+      "total_ask_side_prem": "40",
+      "total_bid_side_prem": "5",
+      "volume": 1,
+      "open_interest": 50,
+      "all_opening_trades": false,
+      "price": "2",
+      "underlying_price": "100"
+    },
+    {
+      "id": "synthetic-multileg",
+      "ticker": "SPY",
+      "type": "call",
+      "option_chain": "SYNTHETIC-MULTI",
+      "created_at": "2026-01-15T15:00:00Z",
+      "has_multileg": true,
+      "total_ask_side_prem": "70",
+      "total_bid_side_prem": "1",
+      "volume": 80,
+      "open_interest": 3,
+      "all_opening_trades": true,
+      "price": "3",
+      "underlying_price": "100"
+    }
+  ]
+}

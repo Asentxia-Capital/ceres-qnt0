@@ -730,10 +730,11 @@ rows:
         dimension: "timestamp-semantics"
         result: "not-applicable"
         observed_value: null
-        notes: "Planned flow source, not yet wired. No capability is granted."
+        notes: "Not granted. No timestamp contract is approved. Flow-alert created_at is not a canonical event time, and this row stays disabled."
         verification_status: "owner-confirmed"
         evidence_refs:
           - "Planned flow source, not yet wired. No capability is granted."
+          - "https://api.unusualwhales.com/docs/conventions"
       - schema_version: "1.0.0"
         dimension: "chain-completeness"
         result: "not-applicable"
@@ -762,10 +763,11 @@ rows:
         dimension: "history-depth"
         result: "not-applicable"
         observed_value: null
-        notes: "Planned flow source, not yet wired. No capability is granted."
+        notes: "Not granted. API Basic documents two years of history. No nanosecond cutoff is stated, and this row stays disabled."
         verification_status: "owner-confirmed"
         evidence_refs:
           - "Planned flow source, not yet wired. No capability is granted."
+          - "https://unusualwhales.com/public-api"
       - schema_version: "1.0.0"
         dimension: "local-latency"
         result: "not-applicable"
@@ -778,10 +780,11 @@ rows:
         dimension: "quotas"
         result: "not-applicable"
         observed_value: null
-        notes: "Planned flow source, not yet wired. No capability is granted."
+        notes: "Not granted. API Basic documents 3 REST requests in flight and no daily cap. This row stays disabled."
         verification_status: "owner-confirmed"
         evidence_refs:
           - "Planned flow source, not yet wired. No capability is granted."
+          - "https://api.unusualwhales.com/docs/conventions"
       - schema_version: "1.0.0"
         dimension: "license-and-redistribution"
         result: "not-applicable"

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "enabled": false,
+  "source": "unusual-whales",
+  "base_url": "https://api.unusualwhales.com",
+  "flow_alerts_path": "/api/option-trades/flow-alerts",
+  "max_in_flight": 3,
+  "max_requests_per_run": 1,
+  "daily_request_cap": null,
+  "response_limit": 200,
+  "timeout_seconds": 10,
+  "max_response_bytes": 1048576,
+  "history_max_window_ns": null,
+  "api_key_env": "UNUSUAL_WHALES_API_TOKEN",
+  "tickers": ["SPX", "SPY"],
+  "websocket_enabled": false
+}

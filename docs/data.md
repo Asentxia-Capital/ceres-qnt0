@@ -21,9 +21,9 @@
 
 - **VERIFIED** — ThetaData documents FREE historical EOD data, first access 2023-06-01, and a one-day delay. Source: [ThetaData subscriptions](https://www.thetadata.net/docs/Articles/Getting-Started/Subscriptions.html), accessed Dec 10, 2026.
 - **TODO: verify** — ThetaData FREE index-data access is reported unavailable; its page gives conflicting 30 requests/minute in a table and 20 in text. Resolve the discrepancy and confirm index entitlements. [ThetaData subscriptions](https://www.thetadata.net/docs/Articles/Getting-Started/Subscriptions.html), accessed Dec 10, 2026.
-- **VERIFIED** — Unusual Whales lists API Basic at $150/month, two years of history, and no daily request cap; WebSocket streaming is listed for Advanced. Source: [Unusual Whales API/pricing](https://unusualwhales.com/public-api), accessed Dec 10, 2026.
-- **TODO: verify** — An undated Unusual Whales changelog is reported to say Basic has 40,000 requests/day; the changelog is undated and the source URL is not yet linked.
-- **TODO: verify** — Reported by owner research (unverified): three concurrent REST requests for Basic; current SPX endpoint coverage (Greek/exposure versus raw quote/OHLC) and SPXW contract-quote coverage remain unconfirmed. [API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 10, 2026.
+- **VERIFIED** — Unusual Whales lists API Basic at $150/month, two years of history, and no daily request cap. WebSocket streaming is listed for Advanced. API Basic and API Advanced allow 3 REST requests in flight; a request past that limit returns HTTP 429 `concurrent_limit_exceeded`. Sources: [Unusual Whales API/pricing](https://unusualwhales.com/public-api) and [API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 16, 2026. The conventions page says it was last modified December 4, 2026.
+- **TODO: verify** — An undated Unusual Whales changelog is reported to say Basic has 40,000 requests/day. That claim conflicts with the conventions page above, which says API Basic has no daily cap. The changelog URL is still unlinked.
+- **TODO: verify** — Flow-alert coverage for SPX, and whether SPXW contract quotes exist on this API. Conventions say index tickers are supported on greek and exposure endpoints and return HTTP 422 on raw quote or OHLC. [API conventions](https://api.unusualwhales.com/docs/conventions), accessed Dec 16, 2026.
 - **Superseded (Dec 14, 2026)** — moomoo OpenAPI is reported to have option subscription quotas 20/60/200/400 by tier; US options LV1 is free only above an undocumented threshold, otherwise an OPRA quote purchase. US index quotes are reported unavailable through API, while US index options including SPXW are listed. [moomoo OpenAPI quote docs](https://openapi.moomoo.com/moomoo-api-doc/en/qa/quote.html), accessed Dec 10, 2026. Superseded because the owner confirmed moomoo as the primary live intraday source: SPX index price and VIX are live, and SPXW quotes come from the snapshot ladder. That confirmation replaces this unverified quota and index-unavailable note.
 - **Owner-confirmed (Dec 14, 2026)** — moomoo is the primary live intraday source. SPX index price is live. VIX is live. SPXW live bid/ask, sizes, Greeks, IV, open interest, and volume come from the snapshot call, not the quote call. There is no chain-list endpoint: CERES builds the SPXW contract codes for strikes around the money and requests that ladder in one snapshot call (`chain_list: false`, `snapshot_ladder: true`). Vendor Greeks and IV are informational only. Authoritative numbers come only from this repository's tested quant code.
 - **VERIFIED** — SnapTrade's portal defaults `connectionType` to `read` (“Data access only”); its docs say read-only OAuth cannot create a trading-enabled connection. Source: [connection portal](https://docs.snaptrade.com/docs/implement-connection-portal), accessed Dec 10, 2026.
@@ -55,6 +55,21 @@ next business day.
 **Owner-confirmed (Dec 14, 2026)** — Databento is disabled. Unusual Whales is
 a planned flow source and is not yet wired. Benzinga is human-use only and is
 never scraped.
+
+**VERIFIED (implementation, Dec 16, 2026)** — U1 adds `ceres_feed_unusual_whales`
+outside the scanned packages. It scores synthetic flow fixtures and contains a
+read-only REST client for `GET /api/option-trades/flow-alerts`. The committed
+registry row stays disabled, so the client refuses before it opens a socket.
+Direction output is fill-side evidence with veto fixed false. It does not infer
+an open or a close from volume and open interest, and it does not infer dealer
+intent. No canonical event is emitted. Package limits and the owner decision
+required before any live read are in
+[the package note](../src/ceres_feed_unusual_whales/README.md).
+
+**TODO: verify** — Enabling Unusual Whales needs an owner decision for
+`created_at` timestamp semantics, storage and display rights, and turning the
+registry row on. The owner's connection was returning HTTP 401 on Dec 16, 2026.
+Tests do not call the live API.
 
 **VERIFIED (implementation)** — L1's local moomoo diagnostic client now calls
 `require_registered_source` before each snapshot request, checks the row's
