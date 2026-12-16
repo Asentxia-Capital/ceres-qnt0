@@ -444,6 +444,17 @@ def evaluate_position(request: GuardianEvaluationRequest) -> GuardianEvaluation:
                     "underlying quote crossed; structural and stop conclusions "
                     "are unconfirmed."
                 )
+            elif (
+                underlying.quality == "stale"
+                and underlying_age_seconds <= config.max_underlying_age_seconds
+            ):
+                # Age 0 seconds is still stale when the quote quality says so.
+                notes.append(
+                    "Underlying quote quality is stale at age "
+                    f"{underlying_age_seconds} seconds. Age 0 seconds is "
+                    "still stale when quality is stale; structural and stop "
+                    "conclusions are unconfirmed."
+                )
             else:
                 notes.append(
                     "Underlying quote age "

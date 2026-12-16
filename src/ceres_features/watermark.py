@@ -120,6 +120,9 @@ class StreamLog(CeresBaseModel):
     dropped_correction_count: int = Field(default=0, strict=True, ge=0)
     dropped_unadmitted_correction_count: int = Field(default=0, strict=True, ge=0)
     missing_body_keys: tuple[tuple[BodyKey, int], ...] = ()
+    # Hashes of retained superseded keys, following that key sequence.
+    # Keys the retention cap drops are omitted: a later copy cannot be checked.
+    superseded_body_sha256: tuple[tuple[BodyKey, Sha256Checksum], ...] = ()
     correction_reasons: tuple[
         tuple[
             Literal[
@@ -132,6 +135,15 @@ class StreamLog(CeresBaseModel):
     ] = ()
     last_available_time_utc: NanosecondTimestamp | None = None
     last_sequence_number: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def validate_superseded_hashes(self) -> StreamLog:
+        hashed = tuple(key for key, _digest in self.superseded_body_sha256)
+        if hashed != self.superseded:
+            raise ValueError(
+                "superseded body hashes must follow the superseded key sequence"
+            )
+        return self
 
 
 class AdmissionBatch(CeresBaseModel):
@@ -166,6 +178,7 @@ class _MutableStreamLog:
     stream: StreamKey
     observations: list[AdmittedObservation] = field(default_factory=list)
     superseded: list[BodyKey] = field(default_factory=list)
+    superseded_hashes: dict[BodyKey, str] = field(default_factory=dict)
     log_revision: int = 0
     next_slot: int = 0
     dropped_count: int = 0
@@ -201,21 +214,46 @@ def _run_dispositions(
     return dispositions
 
 
+def _drop_superseded_hash(
+    key: BodyKey,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
+) -> None:
+    """Forget a capped-out key so cold admit and resume both fail closed."""
+    superseded_hashes.pop(key, None)
+    seen_body_hashes.pop(key, None)
+
+
 def _without_record_keys(
     superseded: list[BodyKey],
     observation: AdmittedObservation,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
 ) -> list[BodyKey]:
     prefix = (
         observation.stream.source,
         observation.stream.record_type,
         observation.record_id,
     )
-    return [key for key in superseded if key[:3] != prefix]
+    kept: list[BodyKey] = []
+    for key in superseded:
+        if key[:3] == prefix:
+            _drop_superseded_hash(key, superseded_hashes, seen_body_hashes)
+        else:
+            kept.append(key)
+    return kept
 
 
-def _bounded_superseded(superseded: list[BodyKey], limit: int) -> list[BodyKey]:
+def _bounded_superseded(
+    superseded: list[BodyKey],
+    limit: int,
+    superseded_hashes: dict[BodyKey, str],
+    seen_body_hashes: dict[BodyKey, str],
+) -> list[BodyKey]:
     if len(superseded) <= limit:
         return superseded
+    for key in superseded[:-limit]:
+        _drop_superseded_hash(key, superseded_hashes, seen_body_hashes)
     return list(superseded[-limit:])
 
 
@@ -269,6 +307,9 @@ def admit_next(
                 stream=prior_log.stream,
                 observations=list(prior_log.observations),
                 superseded=list(prior_log.superseded),
+                superseded_hashes={
+                    key: digest for key, digest in prior_log.superseded_body_sha256
+                },
                 log_revision=prior_log.log_revision,
                 next_slot=prior_log.next_slot,
                 dropped_count=prior_log.dropped_count,
@@ -288,6 +329,8 @@ def admit_next(
                     obs.revision,
                 )
                 seen_body_hashes[obs_key] = body_sha256(obs.body)
+            for key, digest in prior_log.superseded_body_sha256:
+                seen_body_hashes.setdefault(key, digest)
 
     prior_cutoff = prior.as_of_utc if prior is not None else -1
 
@@ -442,19 +485,20 @@ def admit_next(
             continue
 
         if key in log.superseded:
+            # Retained keys keep the accepted body hash on the log, so resume
+            # reloads it. The same body is ignored. An unknown or different
+            # hash fails closed, matching a cold admit of that same body.
             known_h = seen_body_hashes.get(key)
-            if known_h is not None and known_h != b_hash:
+            if known_h != b_hash:
                 raise FeatureIntegrityError(
-                    "superseded key with differing body sha256 detected"
+                    "superseded key body hash is unknown or differs"
                 )
             continue
 
-        # The retention cap drops older superseded keys. A later record for one
-        # of those keys is not a new observation: the live slot already holds a
-        # higher revision. A different body, or a body we can no longer hash,
-        # fails closed instead of being admitted. A key removed because its
-        # slot left the window is not stored. Replay skips that record at the
-        # prior cutoff, and the body for a stored key does not change.
+        # The retention cap drops older superseded keys and their hashes.
+        # A later copy is not a new observation when a higher revision is
+        # still live. Cold admit forgets the hash at the cap, and resume
+        # never stored it, so both fail closed.
         if any(
             obs.record_id == r.record_id and obs.revision > r.revision
             for obs in log.observations
@@ -462,7 +506,8 @@ def admit_next(
             known_h = seen_body_hashes.get(key)
             if known_h != b_hash:
                 raise FeatureIntegrityError(
-                    "capped superseded key reappeared with a different body"
+                    "capped superseded key reappeared and its body hash "
+                    "is unknown or differs"
                 )
             continue
 
@@ -504,10 +549,13 @@ def admit_next(
                     old_obs.record_id,
                     old_obs.revision,
                 )
+                log.superseded_hashes[old_key] = body_sha256(old_obs.body)
                 log.superseded.append(old_key)
                 log.superseded = _bounded_superseded(
                     log.superseded,
                     config.max_retained_observations_per_stream,
+                    log.superseded_hashes,
+                    seen_body_hashes,
                 )
                 log.log_revision += 1
                 corrected_obs = AdmittedObservation(
@@ -552,6 +600,15 @@ def admit_next(
                         config.reseed_after_observations
                     )
         else:
+            # Replay accepts a positive revision only as a correction of a
+            # live observation. An accepted older revision with no live
+            # target is outside that contract; appending it would invent a slot.
+            if r.revision > 0 and all(
+                existing.record_id != r.record_id for existing in log.observations
+            ):
+                raise FeatureIntegrityError(
+                    "accepted older revision has no live target"
+                )
             if r.record_type == "bar" and isinstance(body, Bar):
                 for existing in log.observations:
                     if isinstance(existing.body, Bar):
@@ -598,8 +655,15 @@ def admit_next(
             evicted = log.observations.pop(0)
             log.dropped_count += 1
             log.superseded = _bounded_superseded(
-                _without_record_keys(log.superseded, evicted),
+                _without_record_keys(
+                    log.superseded,
+                    evicted,
+                    log.superseded_hashes,
+                    seen_body_hashes,
+                ),
                 config.max_retained_observations_per_stream,
+                log.superseded_hashes,
+                seen_body_hashes,
             )
         if log.observations:
             min_slot = log.observations[0].slot
@@ -657,6 +721,9 @@ def admit_next(
             stream=slog.stream,
             observations=tuple(slog.observations),
             superseded=tuple(slog.superseded),
+            superseded_body_sha256=tuple(
+                (key, slog.superseded_hashes[key]) for key in slog.superseded
+            ),
             log_revision=slog.log_revision,
             next_slot=slog.next_slot,
             dropped_count=slog.dropped_count,

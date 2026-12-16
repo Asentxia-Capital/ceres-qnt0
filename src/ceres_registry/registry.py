@@ -119,6 +119,19 @@ class Registry:
             raise DefinitionNotEffective(f"no calendar {series_id}")
         return _select(revisions, as_of_utc_ns, series_id)
 
+    def calendar_coverage_starts(self, series_id: str) -> tuple[dt.date, ...]:
+        """Coverage starts of loaded revisions for one calendar series.
+
+        Callers use this after ``select_calendar`` misses, to tell a date
+        before every loaded window from a registry that has no revisions.
+        An unknown series returns an empty tuple.
+        """
+        revisions = self._calendars.get(series_id, ())
+        return tuple(
+            dt.date.fromisoformat(revision.document.coverage_start)
+            for revision in revisions
+        )
+
     def session_at(self, symbol: str, as_of_utc_ns: int) -> str:
         _require_ns(as_of_utc_ns)
         calendar = self._calendar_for(symbol, as_of_utc_ns)

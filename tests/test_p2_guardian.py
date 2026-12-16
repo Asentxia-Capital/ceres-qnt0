@@ -1695,6 +1695,9 @@ def test_source_watermarks_are_frozen() -> None:
     assert result.source_watermarks.get("absent") is None
     assert len(result.source_watermarks) == 2
     assert set(result.source_watermarks) == {"underlying:SPY", "leg:leg:call"}
+    assert repr(result.source_watermarks) == (
+        "FrozenSourceWatermarks({'underlying:SPY': 11, 'leg:leg:call': 12})"
+    )
     with pytest.raises(TypeError):
         result.source_watermarks._values["underlying:SPY"] = 1
     with pytest.raises(AttributeError):
@@ -1986,11 +1989,11 @@ def test_ambiguous_clock_override_raises_value_error() -> None:
 def test_loaded_revisions_classify_a_select_miss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``_calendars`` is the only way to tell a pre-coverage date from a miss.
+    """Coverage starts tell a pre-coverage date from a miss.
 
-    The public calendar API selects one effective revision. It does not list
-    coverage when ``select_calendar`` raises, so the loaded revisions are
-    read only on that miss.
+    ``calendar_coverage_starts`` lists loaded windows. A registry that does
+    not expose that accessor fails closed. The private calendar store is
+    not read.
     """
     _raise_from_select(monkeypatch, DefinitionNotEffective("patched"))
     config = default_schedule_config()
@@ -2016,6 +2019,52 @@ def test_loaded_revisions_classify_a_select_miss(
         date(2025, 12, 24),
     )
     assert unseen.calendar_coverage_missing is True
+    assert "_calendars" not in (SOURCE / "config.py").read_text(encoding="utf-8")
+    starts = load_registry().calendar_coverage_starts("cboe-us-options")
+    assert starts
+    assert date(2025, 12, 24) < min(starts)
+    assert date(2026, 12, 15) >= min(starts)
+
+
+@P2_GUARDIAN_05
+def test_injected_schedule_cross_checks_half_day() -> None:
+    regular = InjectedSessionSchedule(
+        session_date="2026-12-15",
+        is_half_day=True,
+    )
+    assert regular.is_half_day is False
+    assert regular.half_day_flag_mismatch is True
+    early = InjectedSessionSchedule(
+        session_date="2026-11-27",
+        is_half_day=False,
+    )
+    assert early.is_half_day is True
+    assert early.half_day_flag_mismatch is True
+    agreed = InjectedSessionSchedule(
+        session_date="2026-11-27",
+        is_half_day=True,
+    )
+    assert agreed.is_half_day is True
+    assert agreed.half_day_flag_mismatch is False
+    before = InjectedSessionSchedule(
+        session_date="2025-12-24",
+        is_half_day=False,
+    )
+    assert before.is_half_day is False
+    assert before.half_day_flag_mismatch is False
+
+
+@P2_GUARDIAN_02
+def test_stale_quote_at_age_zero_notes_that_zero_is_still_stale() -> None:
+    as_of = at(DAY, "12:00")
+    result = evaluate_position(
+        request(as_of, quote=underlying(as_of, "110", quality="stale"))
+    )
+    notes = " ".join(result.detail_notes)
+    assert "age 0 seconds" in notes
+    assert "exceeds the configured" not in notes
+    assert "underlying-price-stale" in result.limitations
+    assert result.primary_state == "CONFIRMATION_REQUIRED"
 
 
 @P2_GUARDIAN_06

@@ -36,7 +36,7 @@ from ceres_contracts.contracts import (
 from ceres_quant.models import OptionRight, OptionStyle
 from ceres_registry.errors import CalendarCoverageError, DefinitionNotEffective
 from ceres_registry.registry import load_registry
-from ceres_registry.resolve import exchange_open
+from ceres_registry.resolve import exchange_open, is_early_close
 from ceres_registry.timeutil import local_day_bounds
 from ceres_sentinel.models import SentinelGate, SentinelStatus
 
@@ -424,6 +424,9 @@ class InjectedSessionSchedule(GuardianModel):
 
     Half-days and holiday-shifted settlement are represented by the injected
     timestamps and flags. This record does not store exchange clock literals.
+    When the packaged Cboe calendar covers the session date, ``is_half_day``
+    is aligned with that calendar and a disagreement sets
+    ``half_day_flag_mismatch``.
     """
 
     session_date: SessionDate
@@ -466,7 +469,27 @@ class InjectedSessionSchedule(GuardianModel):
                     "AM cutoff session must equal the last Cboe trading day "
                     "before the settlement date"
                 )
+        if not self.calendar_coverage_missing:
+            _align_half_day_with_calendar(self)
         return self
+
+
+def _align_half_day_with_calendar(schedule: InjectedSessionSchedule) -> None:
+    """Match ``is_half_day`` to the packaged calendar when coverage allows."""
+    session = date.fromisoformat(schedule.session_date)
+    try:
+        registry = load_registry()
+        resolved = registry.select_calendar(
+            "cboe-us-options",
+            local_day_bounds(session, ZoneInfo("America/New_York"))[0],
+        )
+        calendar_half_day = is_early_close(resolved.document, session)
+    except (CalendarCoverageError, DefinitionNotEffective):
+        return
+    if calendar_half_day == schedule.is_half_day:
+        return
+    object.__setattr__(schedule, "is_half_day", calendar_half_day)
+    object.__setattr__(schedule, "half_day_flag_mismatch", True)
 
 
 class ReadOnlySuggestion(GuardianModel):
@@ -525,6 +548,9 @@ class FrozenSourceWatermarks(Mapping[str, int]):
 
     def __len__(self) -> int:
         return len(self._values)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({dict(self._pairs)!r})"
 
     def __setitem__(self, key: str, value: int) -> None:
         raise TypeError("source watermarks are immutable")
