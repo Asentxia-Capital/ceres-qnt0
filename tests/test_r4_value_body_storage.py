@@ -1,0 +1,422 @@
+"""Value bodies share the StorageRecord row and the manifest transaction."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import apsw
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from pydantic import ValidationError
+
+from ceres_contracts import (
+    DuckDBHistoryReader,
+    EntitlementRegistry,
+    ParquetSegmentStorage,
+    ProviderEntitlement,
+    StorageEntitlementError,
+    StorageLayout,
+    StorageReadError,
+    StorageRecord,
+    StorageTransactionError,
+)
+from ceres_contracts.storage_contracts import value_body_digest
+from ceres_contracts.storage_segments import (
+    align_storage_table,
+    record_index_row,
+    storage_arrow_schema,
+)
+from ceres_contracts.storage_sqlite import SqliteStorage
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+P1_STORAGE_01 = pytest.mark.__getattr__("P1-STORAGE-01")
+P1_STORAGE_04 = pytest.mark.__getattr__("P1-STORAGE-04")
+AS_OF = 1_704_067_200_000_000_000
+STORE_TIME = AS_OF + 10
+BODY_A = '{"marker":"synthetic-body","quantity":"2"}'
+BODY_B = '{"marker":"synthetic-body","quantity":"3"}'
+
+
+def entitlement_fixture(**updates: object) -> EntitlementRegistry:
+    payload = json.loads(
+        (FIXTURE_DIR / "provider_entitlement.json").read_text(encoding="utf-8")
+    )
+    payload.update(updates)
+    return EntitlementRegistry(
+        schema_version="1.0.0",
+        records=(ProviderEntitlement.model_validate(payload),),
+    )
+
+
+def storage_record_fixture(**updates: object) -> StorageRecord:
+    payload: dict[str, object] = {
+        "schema_version": "1.0.0",
+        "storage_layer": "silver",
+        "data_classification": "normalized",
+        "source": "synthetic-provider",
+        "record_type": "synthetic-option-quote",
+        "record_id": "storage-record:synthetic-001",
+        "correlation_id": "correlation-storage-001",
+        "source_symbol": "SPXW-SYNTHETIC-001",
+        "canonical_symbol": "SPXW",
+        "sequence_number": 1,
+        "revision": 0,
+        "event_time_utc": AS_OF,
+        "provider_time_utc": AS_OF + 1,
+        "received_time_utc": AS_OF + 2,
+        "available_time_utc": AS_OF + 3,
+        "entitlement_policy": "entitlement:synthetic-options",
+        "payload_json": '{"price":"1.25","quantity":"2","synthetic":true}',
+    }
+    payload.update(updates)
+    return StorageRecord.model_validate(payload)
+
+
+def record_with_body(
+    body: str,
+    *,
+    record_id: str = "storage-record:synthetic-001",
+    sequence_number: int = 1,
+) -> StorageRecord:
+    return storage_record_fixture(
+        record_id=record_id,
+        sequence_number=sequence_number,
+        value_body_json=body,
+        value_body_sha256=value_body_digest(body),
+    )
+
+
+def admitted_pairs(
+    root: Path,
+    storage: ParquetSegmentStorage,
+) -> tuple[tuple[str, int, str | None, str | None], ...]:
+    """Records whose file, checksum, row, and index body hash all agree."""
+
+    pairs: list[tuple[str, int, str | None, str | None]] = []
+    for entry in storage.manifest.segment_manifest():
+        path = root / entry.relative_path
+        if not path.is_file():
+            continue
+        content = path.read_bytes()
+        if (
+            hashlib.sha256(content).hexdigest() != entry.sha256
+            or len(content) != entry.byte_size
+        ):
+            continue
+        try:
+            records = tuple(
+                StorageRecord.model_validate(row)
+                for row in align_storage_table(
+                    pq.read_table(pa.BufferReader(content))
+                ).to_pylist()
+            )
+        except (pa.ArrowException, ValidationError):
+            continue
+        indexed = storage.manifest.segment_records(entry.segment_id)
+        if indexed != tuple(record_index_row(record) for record in records):
+            continue
+        pairs.extend(
+            (
+                record.record_id,
+                record.revision,
+                record.value_body_json,
+                record.value_body_sha256,
+            )
+            for record in records
+        )
+    return tuple(pairs)
+
+
+def rewrite_segment(
+    root: Path,
+    storage: ParquetSegmentStorage,
+    relative_path: str,
+    rows: list[dict[str, object]],
+    *,
+    schema: pa.Schema | None = None,
+) -> None:
+    path = root / relative_path
+    table = pa.Table.from_pylist(rows, schema=schema or storage_arrow_schema())
+    path.write_bytes(b"")
+    pq.write_table(table, path)
+    content = path.read_bytes()
+    entry = next(
+        item
+        for item in storage.manifest.segment_manifest()
+        if item.relative_path == relative_path
+    )
+    changed = entry.model_copy(
+        update={
+            "byte_size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    )
+    storage.manifest.connection.execute(
+        "UPDATE segment_manifest SET entry_json = ? WHERE segment_id = ?",
+        (changed.model_dump_json(), entry.segment_id),
+    )
+
+
+@P1_STORAGE_01
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"value_body_json": BODY_A},
+        {"value_body_sha256": "a" * 64},
+        {"value_body_json": BODY_A, "value_body_sha256": "b" * 64},
+        {"value_body_json": "[]", "value_body_sha256": "c" * 64},
+        {"value_body_json": '{"price":1.25}', "value_body_sha256": "d" * 64},
+    ],
+)
+def test_value_body_pair_is_complete_and_checksummed(updates: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        storage_record_fixture(**updates)
+
+
+@P1_STORAGE_01
+def test_value_body_write_is_one_row_and_one_index_hash(tmp_path: Path) -> None:
+    entitlement = entitlement_fixture()
+    first = record_with_body(BODY_A)
+    second = record_with_body(
+        BODY_B,
+        record_id="storage-record:synthetic-002",
+        sequence_number=2,
+    )
+    with ParquetSegmentStorage(tmp_path) as storage:
+        entry = storage.write_segment((first, second), entitlement, STORE_TIME)
+        again = storage.write_segment((first, second), entitlement, STORE_TIME)
+        reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+        table = reader.read(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=AS_OF + 10,
+            entitlement=entitlement,
+            as_of_utc=STORE_TIME,
+        )
+
+    assert again.segment_id == entry.segment_id
+    assert table.column("value_body_json").to_pylist() == [BODY_A, BODY_B]
+    assert table.column("value_body_sha256").to_pylist() == [
+        value_body_digest(BODY_A),
+        value_body_digest(BODY_B),
+    ]
+    with ParquetSegmentStorage(tmp_path) as storage:
+        indexed = storage.manifest.segment_records(entry.segment_id)
+    assert [row[3] for row in indexed] == [
+        value_body_digest(BODY_A),
+        value_body_digest(BODY_B),
+    ]
+    assert list(tmp_path.rglob("*.body")) == []
+    assert len(list((tmp_path / "silver").rglob("*.parquet"))) == 1
+
+
+@P1_STORAGE_01
+def test_denied_entitlement_publishes_no_value_body(tmp_path: Path) -> None:
+    denied = entitlement_fixture(
+        storage_right="denied",
+        retention_right="denied",
+        retention_days=None,
+    )
+    with ParquetSegmentStorage(tmp_path) as storage:
+        with pytest.raises(StorageEntitlementError, match="allow storage"):
+            storage.write_segment(
+                (record_with_body(BODY_A),),
+                denied,
+                STORE_TIME,
+            )
+        assert storage.manifest.segment_manifest() == ()
+    assert list(tmp_path.rglob("*.parquet")) == []
+    assert list(tmp_path.rglob("*.body")) == []
+
+
+@P1_STORAGE_04
+def test_rejected_registration_keeps_no_unpaired_body(tmp_path: Path) -> None:
+    entitlement = entitlement_fixture()
+    first = record_with_body(BODY_A)
+    displaced = record_with_body(BODY_B)
+    with ParquetSegmentStorage(tmp_path) as storage:
+        storage.write_segment((first,), entitlement, STORE_TIME)
+        with pytest.raises(StorageTransactionError, match="manifest registration"):
+            storage.write_segment((displaced,), entitlement, STORE_TIME)
+        report = storage.recover(STORE_TIME, quarantine=False)
+        pairs = admitted_pairs(tmp_path, storage)
+
+    assert report.issues == ()
+    assert pairs == (
+        (
+            first.record_id,
+            first.revision,
+            BODY_A,
+            value_body_digest(BODY_A),
+        ),
+    )
+    assert BODY_B.encode("utf-8") not in b"".join(
+        path.read_bytes() for path in tmp_path.rglob("*.parquet")
+    )
+
+
+@P1_STORAGE_04
+def test_crash_leaves_no_body_without_record_and_no_record_without_body(
+    tmp_path: Path,
+) -> None:
+    entitlement = entitlement_fixture()
+    first = record_with_body(BODY_A)
+    second = record_with_body(
+        BODY_B,
+        record_id="storage-record:synthetic-002",
+        sequence_number=2,
+    )
+    with ParquetSegmentStorage(tmp_path) as storage:
+        entry = storage.write_segment((first, second), entitlement, STORE_TIME)
+        published = tmp_path / entry.relative_path
+        orphan = published.with_name(f"{'ab' * 32}.parquet")
+        orphan.write_bytes(published.read_bytes())
+        unlisted = storage.recover(STORE_TIME)
+        assert any(issue.issue_kind == "unlisted-segment" for issue in unlisted.issues)
+        assert not orphan.exists()
+        assert admitted_pairs(tmp_path, storage) == (
+            (first.record_id, 0, BODY_A, value_body_digest(BODY_A)),
+            (second.record_id, 0, BODY_B, value_body_digest(BODY_B)),
+        )
+
+        published.unlink()
+        missing = storage.recover(STORE_TIME, quarantine=False)
+        assert any(issue.issue_kind == "missing-segment" for issue in missing.issues)
+        reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+        with pytest.raises(StorageReadError, match="missing"):
+            reader.read(
+                "silver",
+                "synthetic-provider",
+                available_from_utc=AS_OF,
+                available_to_utc=AS_OF + 10,
+                entitlement=entitlement,
+                as_of_utc=STORE_TIME,
+            )
+        assert admitted_pairs(tmp_path, storage) == ()
+        assert storage.manifest.segment_records(entry.segment_id)
+
+
+@P1_STORAGE_04
+def test_body_checksum_split_is_not_admitted(tmp_path: Path) -> None:
+    entitlement = entitlement_fixture()
+    first = record_with_body(BODY_A)
+    second = record_with_body(
+        BODY_B,
+        record_id="storage-record:synthetic-002",
+        sequence_number=2,
+    )
+    with ParquetSegmentStorage(tmp_path) as storage:
+        entry = storage.write_segment((first, second), entitlement, STORE_TIME)
+        swapped = [
+            second.model_dump(mode="json"),
+            first.model_dump(mode="json"),
+        ]
+        swapped[0]["sequence_number"] = 1
+        swapped[1]["sequence_number"] = 2
+        swapped[0]["record_id"] = first.record_id
+        swapped[1]["record_id"] = second.record_id
+        rewrite_segment(tmp_path, storage, entry.relative_path, swapped)
+        report = storage.recover(STORE_TIME)
+        reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+        with pytest.raises(StorageReadError):
+            reader.read(
+                "silver",
+                "synthetic-provider",
+                available_from_utc=AS_OF,
+                available_to_utc=AS_OF + 10,
+                entitlement=entitlement,
+                as_of_utc=STORE_TIME,
+            )
+        pairs = admitted_pairs(tmp_path, storage)
+
+    assert any(
+        issue.issue_kind == "segment-revision-mismatch" for issue in report.issues
+    )
+    assert pairs == ()
+
+
+@P1_STORAGE_04
+def test_pre_value_body_segment_still_reads(tmp_path: Path) -> None:
+    entitlement = entitlement_fixture()
+    legacy_record = storage_record_fixture()
+    with ParquetSegmentStorage(tmp_path) as storage:
+        entry = storage.write_segment((legacy_record,), entitlement, STORE_TIME)
+        legacy_schema = pa.schema(
+            [
+                field
+                for field in storage_arrow_schema()
+                if field.name not in {"value_body_json", "value_body_sha256"}
+            ]
+        )
+        row = legacy_record.model_dump(mode="json")
+        row.pop("value_body_json")
+        row.pop("value_body_sha256")
+        rewrite_segment(
+            tmp_path,
+            storage,
+            entry.relative_path,
+            [row],
+            schema=legacy_schema,
+        )
+        reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+        table = reader.read(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=AS_OF + 10,
+            entitlement=entitlement,
+            as_of_utc=STORE_TIME,
+        )
+        report = storage.recover(STORE_TIME, quarantine=False)
+
+    assert table.column("value_body_json").to_pylist() == [None]
+    assert table.column("value_body_sha256").to_pylist() == [None]
+    assert report.issues == ()
+
+
+@P1_STORAGE_04
+def test_sqlite_v2_index_gains_nullable_body_checksum(tmp_path: Path) -> None:
+    database = tmp_path / "storage.sqlite3"
+    with SqliteStorage(database):
+        pass
+    old = apsw.Connection(str(database))
+    old.execute("PRAGMA foreign_keys=OFF")
+    old.execute("ALTER TABLE segment_records RENAME TO segment_records_v2")
+    old.execute(
+        """
+        CREATE TABLE segment_records (
+            storage_layer TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            segment_id TEXT NOT NULL,
+            sequence_number INTEGER NOT NULL,
+            PRIMARY KEY (storage_layer, record_id, revision),
+            FOREIGN KEY (segment_id) REFERENCES segment_manifest(segment_id)
+        ) WITHOUT ROWID
+        """
+    )
+    old.execute(
+        """
+        INSERT INTO segment_records
+            (storage_layer, record_id, revision, segment_id, sequence_number)
+        SELECT storage_layer, record_id, revision, segment_id, sequence_number
+        FROM segment_records_v2
+        """
+    )
+    old.execute("DROP TABLE segment_records_v2")
+    old.execute("PRAGMA user_version=2")
+    old.close()
+
+    with SqliteStorage(database) as migrated:
+        columns = {
+            str(row[1])
+            for row in migrated.connection.execute("PRAGMA table_info(segment_records)")
+        }
+        version = next(migrated.connection.execute("PRAGMA user_version"))[0]
+
+    assert "value_body_sha256" in columns
+    assert version == 3

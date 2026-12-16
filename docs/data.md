@@ -171,6 +171,15 @@ fields only with explicitly fictional values.
   continuity, time bounds, and the record/revision index; it quarantines temp,
   unlisted, checksum-mismatched, or malformed files and reports missing
   segments plus sequence/time ranges.
+- **PROPOSAL** — A value body is optional and, when present, is stored in the
+  same `StorageRecord` and Arrow row (`value_body_json` and
+  `value_body_sha256`). The manifest transaction records that checksum on the
+  same index row as the record identity. There is no body side file. Recovery
+  quarantines an unlisted body segment, refuses a record whose file or body
+  checksum does not match, and still applies the write-time entitlement check
+  to the record and its body together. JSON without the new fields remains
+  valid. SQLite `user_version` 3 adds a nullable `value_body_sha256` column;
+  older index rows keep null and still open.
 - **PROPOSAL** — DuckDB historical reads use only checksum-verified
   manifest-listed local files, require current storage and display
   entitlement, and require a strict timestamp contract for replay purpose.

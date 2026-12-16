@@ -349,6 +349,12 @@ Durability is at-least-once, never claimed exactly-once:
   expansion. Require current storage/display entitlement and, for replay,
   strict timestamp admission. Silver consumers may explicitly request
   latest-revision-only rows.
+- When a record has a value body, carry `value_body_json` and
+  `value_body_sha256` in that same Arrow row and commit the checksum on the
+  record index in the same manifest transaction. Do not write a side file.
+  A missing pair is a record with no value body and remains valid for older
+  segments. A half pair is invalid. Entitlement checks cover the record and
+  its body together.
 - Recover and quarantine orphan temp, unlisted, and checksum-mismatched
   segments; validate rows and record/revision indexes, and report malformed
   rows, internal gaps, missing files, and cross-segment sequence/time ranges.

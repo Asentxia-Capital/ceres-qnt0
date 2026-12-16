@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -97,6 +98,15 @@ def validate_json_object_payload(value: str) -> str:
     return value
 
 
+def value_body_digest(value_body_json: str) -> str:
+    """Checksum the exact value-body bytes stored with a StorageRecord."""
+
+    preserved = validate_json_object_payload(value_body_json)
+    if preserved != value_body_json:
+        raise ValueError("value_body_json was not preserved")
+    return hashlib.sha256(value_body_json.encode("utf-8")).hexdigest()
+
+
 class StorageRecord(CeresBaseModel):
     storage_layer: StorageLayer
     data_classification: Literal[
@@ -119,6 +129,8 @@ class StorageRecord(CeresBaseModel):
     available_time_utc: NanosecondTimestamp
     entitlement_policy: EntitlementPolicy
     payload_json: str = Field(min_length=2)
+    value_body_json: str | None = None
+    value_body_sha256: Sha256Checksum | None = None
 
     @model_validator(mode="after")
     def validate_storage_record(self) -> StorageRecord:
@@ -141,6 +153,13 @@ class StorageRecord(CeresBaseModel):
         self_payload = validate_json_object_payload(self.payload_json)
         if self_payload != self.payload_json:
             raise ValueError("payload_json was not preserved")
+        has_body = self.value_body_json is not None
+        has_digest = self.value_body_sha256 is not None
+        if has_body != has_digest:
+            raise ValueError("value body and checksum must be stored together")
+        if self.value_body_json is not None:
+            if value_body_digest(self.value_body_json) != self.value_body_sha256:
+                raise ValueError("value body checksum does not match value_body_json")
         return self
 
 

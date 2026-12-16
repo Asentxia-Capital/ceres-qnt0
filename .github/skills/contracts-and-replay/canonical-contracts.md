@@ -102,7 +102,11 @@ fields rather than creating market-event aliases. `StorageRecord` wraps a
 versioned canonical payload as JSON, preserving record identity, source and
 canonical symbols, four UTC nanosecond timestamps, explicit raw/normalized/
 derived classification, sequence/revision, and entitlement policy. Decimal
-values remain strings on that wire.
+values remain strings on that wire. An optional value body is the same
+record: `value_body_json` plus `value_body_sha256` over those exact UTF-8
+bytes. Old JSON that omits both fields remains valid. One field without the
+other is invalid. The Arrow segment and the SQLite record index commit that
+checksum together; a body is not stored as its own file.
 
 **PROPOSAL** — Bronze, Silver, and Gold segments are represented by
 `SegmentManifestEntry` and linked to a checksum, sequence/time range, and
