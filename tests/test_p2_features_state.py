@@ -63,9 +63,10 @@ ROOT = Path(__file__).parents[1]
 NS = 1_000_000_000
 STEP = 300 * NS
 KEY = StreamKey(source="synthetic", canonical_symbol="SPY", record_type="bar")
-POLICY = "entitlement:synthetic-price"
-OTHER = "entitlement:synthetic-other"
+POLICY = "entitlement:fred-risk-free"
+OTHER = "entitlement:benzinga-human-only"
 DERIVED = "entitlement:synthetic-derived"
+UNREGISTERED = "entitlement:does-not-exist"
 
 
 def at(day: str, clock: str) -> int:
@@ -304,6 +305,8 @@ def test_feature_set_propagates_ids_and_omits_valueless_features() -> None:
     assert partial.precedence_code == "DEGRADED"
     assert partial.missing_data_state == "partial"
     assert partial.feature_set is not None
+    assert partial.market_state.tradability == "degraded"
+    assert partial.feature_set.quality_state == "amber"
     assert "price.yz_sigma_ann" not in partial.feature_set.feature_values
     moved = assemble_prepared(
         prepared(snapshot_id="snapshot:other", correlation_id="corr:other")
@@ -546,6 +549,28 @@ def test_mixed_entitlements_stay_refused_when_a_derived_row_is_supplied() -> Non
     )
     assert single.feature_set is not None
     assert single.feature_set.entitlement_policy == POLICY
+
+
+def test_unregistered_entitlement_abstains_like_mixed() -> None:
+    refused = assemble_prepared(
+        prepared(
+            features=tuple(
+                carried(item.feature.name, _number(item), policies=(UNREGISTERED,))
+                for item in prepared().features
+            )
+        )
+    )
+    assert refused.feature_set is None
+    assert refused.precedence_code == "ENTITLEMENT_UNREGISTERED"
+    assert refused.refusal_reasons == ("ENTITLEMENT_UNREGISTERED",)
+    assert refused.market_state.tradability == "abstain"
+    assert "ENTITLEMENT_UNREGISTERED" in refused.market_state.features[0].reason_codes
+
+
+def _number(item: PreparedFeature) -> str | None:
+    if item.feature.value is None:
+        return None
+    return format(item.feature.value, "f")
 
 
 def test_absent_entitlement_and_duplicate_names_are_refused() -> None:
@@ -1359,6 +1384,80 @@ def test_empty_non_bar_capability_is_a_stream_mismatch(
     assert result.precedence_code == "STREAM_MISMATCH"
     assert result.feature_set is None
     assert result.market_state.tradability == "abstain"
+
+
+def test_installed_layout_rejects_a_missing_registry(tmp_path: Path) -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    site = tmp_path / "site-packages"
+    shutil.copytree(
+        ROOT / "src" / "ceres_features",
+        site / "ceres_features",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("schema_version: '1.0.0'\nrecords: []\n", encoding="utf-8")
+    blank = tmp_path / "blank.yaml"
+    blank.write_text(" \n", encoding="utf-8")
+    script = tmp_path / "check_registry.py"
+    script.write_text(
+        "\n".join(
+            (
+                "import inspect",
+                "import os",
+                "from pathlib import Path",
+                "from ceres_features.models import FeatureIntegrityError",
+                "from ceres_features.state_engine import (",
+                "    assemble_prepared,",
+                "    registered_entitlement_policies,",
+                "    repo_entitlement_registry_path,",
+                "    set_entitlement_registry_path,",
+                ")",
+                "import test_p2_features_state as tests",
+                "anchor = repo_entitlement_registry_path",
+                "here = Path(inspect.getfile(anchor)).resolve()",
+                "assert 'site-packages' in here.parts, here",
+                "try:",
+                "    assemble_prepared(tests.prepared())",
+                "except FeatureIntegrityError as exc:",
+                "    assert str(exc) == 'entitlement-registry-missing'",
+                "else:",
+                "    raise SystemExit('missing registry published')",
+                "for label in ('CERES_EMPTY', 'CERES_BLANK'):",
+                "    try:",
+                "        registered_entitlement_policies(Path(os.environ[label]))",
+                "    except FeatureIntegrityError as exc:",
+                "        assert str(exc) == 'entitlement-registry-missing', label",
+                "    else:",
+                "        raise SystemExit(label)",
+                "set_entitlement_registry_path(Path(os.environ['CERES_REGISTRY']))",
+                "policies = registered_entitlement_policies()",
+                "assert 'entitlement:fred-risk-free' in policies",
+                "opened = assemble_prepared(tests.prepared())",
+                "assert opened.feature_set is not None",
+            )
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(site), str(ROOT / "src"), str(ROOT / "tests"))
+    )
+    env["CERES_EMPTY"] = str(empty)
+    env["CERES_BLANK"] = str(blank)
+    env["CERES_REGISTRY"] = str(ROOT / "config" / "entitlements.yaml")
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
 
 
 def test_deterministic_modules_do_not_read_the_wall_clock() -> None:

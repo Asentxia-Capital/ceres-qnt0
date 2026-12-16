@@ -136,9 +136,8 @@ class StreamLog(CeresBaseModel):
     # Hashes of retained superseded keys, following that key sequence.
     # Keys the retention cap drops are omitted: a later copy cannot be checked.
     superseded_body_sha256: tuple[tuple[BodyKey, Sha256Checksum], ...] = ()
-    # Highest revision admitted for each record_id, including slots the
-    # retention cap has retired. Sorted by record_id. One integer per id,
-    # not the retired observation.
+    # Positive revision marks, capped at four retention windows. Sorted by
+    # record_id. A zero mark is omitted. See `_bound_highest_revisions`.
     highest_revisions: tuple[tuple[str, int], ...] = ()
     correction_reasons: tuple[
         tuple[
@@ -244,15 +243,66 @@ def _run_dispositions(
     return dispositions
 
 
+# Live observations, retained superseded keys, and missing-body keys are
+# each capped at one retention window. One more window keeps the newest
+# retired marks. The map cannot grow past four windows.
+HIGHEST_REVISION_WINDOWS = 4
+
+
 def _note_highest_revision(
     highest_revisions: dict[str, int],
     record_id: str,
     revision: int,
 ) -> None:
-    """Remember the highest revision, including after its slot is retired."""
+    """Remember a positive revision. Newest marks are stored last.
+
+    A revision of zero cannot refuse a later non-negative revision, so it
+    is not stored. Duplicate identity stays on live slots and retained
+    superseded keys.
+    """
+    if revision <= 0:
+        return
     previous = highest_revisions.get(record_id)
-    if previous is None or revision > previous:
-        highest_revisions[record_id] = revision
+    if previous is not None and revision <= previous:
+        return
+    highest_revisions.pop(record_id, None)
+    highest_revisions[record_id] = revision
+
+
+def _referenced_record_ids(log: _MutableStreamLog) -> set[str]:
+    """Records that can still refuse a later row from retained state."""
+    referenced = {observation.record_id for observation in log.observations}
+    referenced.update(key[2] for key in log.superseded)
+    referenced.update(key[2] for key, _slot in log.missing_body_keys)
+    return referenced
+
+
+def _bound_highest_revisions(log: _MutableStreamLog, limit: int) -> None:
+    """Cap positive marks at four retention windows.
+
+    Marks whose record is still in the live window, the retained superseded
+    keys, or the missing-body keys are kept first. Those records stay able
+    to refuse a revision below the highest one seen. Any room left in the
+    cap keeps the most recently retired marks, so a record that just left
+    the window is still refused. Older retired marks are dropped. A dropped
+    mark can no longer refuse a later row.
+    """
+    cap = HIGHEST_REVISION_WINDOWS * limit
+    referenced = _referenced_record_ids(log)
+    referenced_marks = [
+        (record_id, revision)
+        for record_id, revision in log.highest_revisions.items()
+        if record_id in referenced
+    ]
+    retired_marks = [
+        (record_id, revision)
+        for record_id, revision in log.highest_revisions.items()
+        if record_id not in referenced
+    ]
+    room = max(cap - len(referenced_marks), 0)
+    kept = retired_marks[-room:] + referenced_marks
+    log.highest_revisions.clear()
+    log.highest_revisions.update(kept)
 
 
 def _drop_superseded_hash(
@@ -354,6 +404,7 @@ def admit_next(
                 highest_revisions={
                     record_id: revision
                     for record_id, revision in prior_log.highest_revisions
+                    if revision > 0
                 },
                 log_revision=prior_log.log_revision,
                 next_slot=prior_log.next_slot,
@@ -730,6 +781,10 @@ def admit_next(
             log.missing_body_keys = [
                 entry for entry in log.missing_body_keys if entry[1] >= min_slot
             ]
+        _bound_highest_revisions(log, config.max_retained_observations_per_stream)
+
+    for bounded in stream_logs.values():
+        _bound_highest_revisions(bounded, config.max_retained_observations_per_stream)
 
     # 8. Watermark computation
     source_watermarks: dict[str, int] = {}
@@ -784,7 +839,13 @@ def admit_next(
             superseded_body_sha256=tuple(
                 (key, slog.superseded_hashes[key]) for key in slog.superseded
             ),
-            highest_revisions=tuple(sorted(slog.highest_revisions.items())),
+            highest_revisions=tuple(
+                sorted(
+                    (record_id, revision)
+                    for record_id, revision in slog.highest_revisions.items()
+                    if revision > 0
+                )
+            ),
             log_revision=slog.log_revision,
             next_slot=slog.next_slot,
             dropped_count=slog.dropped_count,

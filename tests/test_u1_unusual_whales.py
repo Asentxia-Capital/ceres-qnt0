@@ -306,13 +306,15 @@ class _Response:
         self.body = body
 
 
-def test_package_stays_outside_the_wheel_and_the_auth_scan() -> None:
+def test_package_is_in_the_wheel_and_the_auth_scan() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     packages = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
-    assert "src/ceres_feed_unusual_whales" not in packages
+    assert "src/ceres_feed_unusual_whales" in packages
     auth = (ROOT / "tests" / "test_p1_auth.py").read_text(encoding="utf-8")
     block = auth.split("SCANNED_SOURCE_DIRS", 1)[1].split("FORBIDDEN", 1)[0]
-    assert "ceres_feed_unusual_whales" not in block
+    assert "ceres_feed_unusual_whales" in block
+    assert "SANCTIONED_URLLIB_IMPORTS" in auth
+    assert "ceres_feed_unusual_whales/client.py" in auth
 
 
 def test_package_sources_avoid_forbidden_wording_and_clocks() -> None:
@@ -683,7 +685,7 @@ def test_registry_and_entitlements_fail_closed_before_a_read() -> None:
             ready_times,
             as_of_utc=REGISTRY_AS_OF,
             ticker="SPY",
-        )
+        ).delay_ns
         == 0
     )
     with pytest.raises(FlowError, match="history-window-lookahead"):
@@ -878,7 +880,6 @@ def test_concurrent_readers_never_exceed_three_in_flight() -> None:
 
 def test_status_mapping_and_host_refusal() -> None:
     from ceres_feed_unusual_whales.client import (
-        _ADMITTED,
         UrllibTransport,
         _NoRedirect,
         assert_official_url,
@@ -932,16 +933,23 @@ def test_status_mapping_and_host_refusal() -> None:
         captured["auth"] = request.get_header("Authorization")
         return _Body()
 
-    result = UrllibTransport(opener).open(
-        PreparedGet(
-            "GET",
-            "https://api.unusualwhales.com/api/option-trades/flow-alerts?limit=1",
-            (("Authorization", f"Bearer {SECRET}"),),
-            10,
-            100,
-        ),
-        admitted=_ADMITTED,
+    config, capabilities, entitlements, timestamps = _ready()
+    ticket = admit_read(
+        config,
+        capabilities,
+        entitlements,
+        timestamps,
+        as_of_utc=REGISTRY_AS_OF,
+        ticker="SPY",
+    ).ticket
+    prepared = PreparedGet(
+        "GET",
+        "https://api.unusualwhales.com/api/option-trades/flow-alerts?limit=1",
+        (("Authorization", f"Bearer {SECRET}"),),
+        10,
+        100,
     )
+    result = UrllibTransport(opener).open(prepared, admitted=ticket)
     assert result.status == 200
     assert captured == {
         "method": "GET",
@@ -1075,6 +1083,80 @@ def test_classify_alert_requires_the_requested_ticker() -> None:
             availability_delay_ns=0,
             requested_ticker=None,
         )
+
+
+def test_credential_failure_retires_the_admission_ticket() -> None:
+    from ceres_feed_unusual_whales.client import _LIVE_TICKETS
+
+    before = dict(_LIVE_TICKETS)
+    client = _client()
+    with pytest.raises(FlowError, match="credential-missing"):
+        client.read_alerts(
+            as_of_utc=REGISTRY_AS_OF,
+            ticker="SPY",
+            environ={},
+        )
+    assert _LIVE_TICKETS == before
+
+
+def test_admission_ticket_is_single_use() -> None:
+    import copy
+
+    from ceres_feed_unusual_whales.client import UrllibTransport
+
+    calls: list[str] = []
+
+    class _Once:
+        status = 200
+
+        def read(self, _n: int) -> bytes:
+            return b"{}"
+
+        def __enter__(self) -> _Once:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def opener(*_args: object, **_kwargs: object) -> _Once:
+        calls.append("open")
+        return _Once()
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        calls.append("socket")
+        raise AssertionError("network")
+
+    config, capabilities, entitlements, timestamps = _ready()
+    ticket = admit_read(
+        config,
+        capabilities,
+        entitlements,
+        timestamps,
+        as_of_utc=REGISTRY_AS_OF,
+        ticker="SPY",
+    ).ticket
+    cloned = copy.copy(ticket)
+    prepared = PreparedGet(
+        "GET",
+        "https://api.unusualwhales.com/api/option-trades/flow-alerts",
+        (),
+        1,
+        8,
+    )
+    refused = UrllibTransport(explode)
+    with pytest.raises(FlowError, match="not-admitted"):
+        refused.open(prepared, admitted=object())
+    with pytest.raises(FlowError, match="not-admitted"):
+        refused.open(prepared, admitted=cloned)
+    assert calls == []
+    opened = UrllibTransport(opener).open(prepared, admitted=ticket)
+    assert opened.status == 200
+    assert calls == ["open"]
+    with pytest.raises(FlowError, match="not-admitted"):
+        refused.open(prepared, admitted=ticket)
+    with pytest.raises(FlowError, match="not-admitted"):
+        refused.open(prepared, admitted=cloned)
+    assert calls == ["open"]
 
 
 def test_transport_refuses_without_an_admitted_read() -> None:

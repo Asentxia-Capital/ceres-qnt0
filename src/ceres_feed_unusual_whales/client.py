@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +34,49 @@ _NS_PER_SECOND = 1_000_000_000
 _MAX_NS = 2**63 - 1
 
 _HOST = "api.unusualwhales.com"
-_ADMITTED = object()
+_TICKET_LOCK = threading.Lock()
+_LIVE_TICKETS: dict[int, int] = {}
+_NEXT_TICKET = 0
+
+
+class _AdmissionTicket:
+    """One private read token. A copy has a different identity and is refused."""
+
+    __slots__ = ("_id",)
+
+    def __init__(self, ticket_id: int) -> None:
+        self._id = ticket_id
+
+
+class AdmittedRead(NamedTuple):
+    delay_ns: int
+    ticket: _AdmissionTicket
+
+
+def _mint_ticket() -> _AdmissionTicket:
+    global _NEXT_TICKET
+    with _TICKET_LOCK:
+        _NEXT_TICKET += 1
+        ticket = _AdmissionTicket(_NEXT_TICKET)
+        _LIVE_TICKETS[ticket._id] = id(ticket)
+    return ticket
+
+
+def _consume_ticket(admitted: object) -> None:
+    if type(admitted) is not _AdmissionTicket:
+        raise FlowError("not-admitted")
+    with _TICKET_LOCK:
+        if _LIVE_TICKETS.get(admitted._id) != id(admitted):
+            raise FlowError("not-admitted")
+        del _LIVE_TICKETS[admitted._id]
+
+
+def _retire_ticket(admitted: object) -> None:
+    if type(admitted) is not _AdmissionTicket:
+        return
+    with _TICKET_LOCK:
+        if _LIVE_TICKETS.get(admitted._id) == id(admitted):
+            del _LIVE_TICKETS[admitted._id]
 
 
 class PreparedGet(NamedTuple):
@@ -74,8 +117,7 @@ class UrllibTransport:
     def open(
         self, prepared: PreparedGet, *, admitted: object = None
     ) -> TransportResult:
-        if admitted is not _ADMITTED:
-            raise FlowError("not-admitted")
+        _consume_ticket(admitted)
         opener = self._opener or urllib.request.build_opener(_NoRedirect()).open
         request = urllib.request.Request(
             prepared.url,
@@ -129,8 +171,8 @@ def admit_read(
     ticker: str,
     newer_than_utc: int | None = None,
     older_than_utc: int | None = None,
-) -> int:
-    """Refuse before a credential load. Return the contract availability delay."""
+) -> AdmittedRead:
+    """Refuse before a credential load. Mint one single-use read token."""
     as_of = require_ns(as_of_utc)
     if config.enabled is not True:
         raise FlowError("source-disabled")
@@ -164,7 +206,7 @@ def admit_read(
         raise FlowError("ticker-not-allowlisted")
     delay_ns = _availability_delay_ns(row, record, timestamps, ticker, as_of)
     _check_window(config, newer_than_utc, older_than_utc, as_of)
-    return delay_ns
+    return AdmittedRead(delay_ns, _mint_ticket())
 
 
 class FlowClient:
@@ -197,7 +239,7 @@ class FlowClient:
         newer_than_utc: int | None = None,
         older_than_utc: int | None = None,
     ) -> DirectionScore:
-        delay_ns = admit_read(
+        admitted = admit_read(
             self._config,
             self._capabilities,
             self._entitlements,
@@ -207,42 +249,50 @@ class FlowClient:
             newer_than_utc=newer_than_utc,
             older_than_utc=older_than_utc,
         )
-        secret = load_credential(self._config.api_key_env, environ, credential_file)
-        url = _flow_url(
-            self._config,
-            ticker,
-            newer_than_utc,
-            older_than_utc,
-        )
-        assert_official_url(url)
-        if secret and secret in url:
-            raise FlowError("request-failed")
-        prepared = PreparedGet(
-            "GET",
-            url,
-            (
-                ("Accept", "application/json"),
-                ("Authorization", "Bearer " + secret),
-            ),
-            self._config.timeout_seconds,
-            self._config.max_response_bytes,
-        )
-        transport = self._transport or _admitted_open
-        with PROCESS_IN_FLIGHT, self._gate:
-            self._budget.reserve()
-            try:
-                response = transport(prepared)
-            except FlowError:
-                raise
-            except Exception:
-                raise FlowError("request-failed") from None
-        return _interpret(
-            response,
-            as_of_utc,
-            self._config.max_response_bytes,
-            delay_ns,
-            ticker,
-        )
+        try:
+            delay_ns = admitted.delay_ns
+            secret = load_credential(self._config.api_key_env, environ, credential_file)
+            url = _flow_url(
+                self._config,
+                ticker,
+                newer_than_utc,
+                older_than_utc,
+            )
+            assert_official_url(url)
+            if secret and secret in url:
+                raise FlowError("request-failed")
+            prepared = PreparedGet(
+                "GET",
+                url,
+                (
+                    ("Accept", "application/json"),
+                    ("Authorization", "Bearer " + secret),
+                ),
+                self._config.timeout_seconds,
+                self._config.max_response_bytes,
+            )
+            with PROCESS_IN_FLIGHT, self._gate:
+                self._budget.reserve()
+                try:
+                    if self._transport is None:
+                        response = UrllibTransport().open(
+                            prepared, admitted=admitted.ticket
+                        )
+                    else:
+                        response = self._transport(prepared)
+                except FlowError:
+                    raise
+                except Exception:
+                    raise FlowError("request-failed") from None
+            return _interpret(
+                response,
+                as_of_utc,
+                self._config.max_response_bytes,
+                delay_ns,
+                ticker,
+            )
+        finally:
+            _retire_ticket(admitted.ticket)
 
 
 def _flow_url(
@@ -369,10 +419,6 @@ def _contract_delay_ns(
     if nanos > _MAX_NS:
         raise FlowError("availability-undefined")
     return nanos
-
-
-def _admitted_open(prepared: PreparedGet) -> TransportResult:
-    return UrllibTransport().open(prepared, admitted=_ADMITTED)
 
 
 def _payload_allowed(record: ProviderEntitlement, as_of_utc: int) -> bool:

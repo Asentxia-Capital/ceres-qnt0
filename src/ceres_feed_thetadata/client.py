@@ -66,6 +66,10 @@ class InFlightGate:
         self.peak = 0
         self.waiting = 0
         self.blocked = threading.Event()
+        self._holders: dict[int, int] = {}
+
+    def held_by_current_thread(self) -> bool:
+        return self._holders.get(threading.get_ident(), 0) > 0
 
     def __enter__(self) -> InFlightGate:
         if not self._slots.acquire(blocking=False):
@@ -79,11 +83,19 @@ class InFlightGate:
             self.current += 1
             if self.current > self.peak:
                 self.peak = self.current
+            ident = threading.get_ident()
+            self._holders[ident] = self._holders.get(ident, 0) + 1
         return self
 
     def __exit__(self, *_exc: object) -> None:
         with self._lock:
             self.current -= 1
+            ident = threading.get_ident()
+            depth = self._holders.get(ident, 0) - 1
+            if depth <= 0:
+                self._holders.pop(ident, None)
+            else:
+                self._holders[ident] = depth
         self._slots.release()
 
 
@@ -107,15 +119,38 @@ def _require_loopback_eod(parsed: SplitResult) -> None:
 
 
 _PROCESS_GATE = InFlightGate(IN_FLIGHT_CEILING)
+# Direct calls do not have a loader gate. They still take this gate and the
+# process gate before the socket opens.
+_DIRECT_GATE = InFlightGate(IN_FLIGHT_CEILING)
 
 
-def _loopback_get(url: str, timeout_seconds: float = 30) -> bytes:
+def _loopback_get(
+    url: str,
+    timeout_seconds: float = 30,
+    *,
+    loader_gate: InFlightGate | None = None,
+) -> bytes:
     """GET one free end-of-day report on loopback. Redirects are refused.
 
-    Tests inject a transport instead of calling this. Environment proxies are
-    not used. The response URL is checked again after the transfer.
+    The transfer takes the loader gate and the process gate. A caller that
+    does not pass a loader gate uses the direct gate, which is also capped
+    at 4. Tests inject a transport instead of calling this. Environment
+    proxies are not used. The response URL is checked again after the transfer.
     """
     _require_loopback_eod(urlsplit(url))
+    gate = _DIRECT_GATE if loader_gate is None else loader_gate
+    with gate, _PROCESS_GATE:
+        return _loopback_transfer(url, timeout_seconds, gate)
+
+
+def _loopback_transfer(
+    url: str, timeout_seconds: float, loader_gate: InFlightGate
+) -> bytes:
+    """Open the socket only while both in-flight gates are held."""
+    if not loader_gate.held_by_current_thread() or not (
+        _PROCESS_GATE.held_by_current_thread()
+    ):
+        raise LoaderError("in-flight-ungated")
     opener = build_opener(ProxyHandler({}), _RefuseRedirect())
     request = Request(url, method="GET")
     try:

@@ -78,13 +78,14 @@ def _governance():
     return entitlements, capabilities, timestamps
 
 
-def _loader(transport):
+def _loader(transport, config: TerminalConfig | None = None):
     entitlements, capabilities, timestamps = _governance()
     return ThetaDataEodLoader(
         capabilities=capabilities,
         entitlements=entitlements,
         timestamps=timestamps,
         registry=load_registry(),
+        config=config,
         transport=transport,
     )
 
@@ -986,6 +987,85 @@ def test_data_doc_keeps_availability_at_or_after_receipt() -> None:
     assert "not earlier than receipt" in text
 
 
+def test_lower_max_in_flight_tightens_that_loader() -> None:
+    session = dt.date(2026, 7, 14)
+    as_of = _as_of()
+    bounds = load_registry().rth_bounds_utc("SPX", session, as_of)
+    assert bounds is not None
+    body = json.dumps([_row(session)]).encode("utf-8")
+    release = threading.Event()
+    entered: list[int] = []
+    lock = threading.Lock()
+    held = threading.Event()
+
+    def transport(_url: str) -> bytes:
+        with lock:
+            entered.append(1)
+            if len(entered) == 1:
+                held.set()
+        release.wait(5)
+        return body
+
+    tight = TerminalConfig(
+        max_in_flight=1, terminal_host="127.0.0.1", terminal_port=25503
+    )
+    wide = TerminalConfig(
+        max_in_flight=4, terminal_host="127.0.0.1", terminal_port=25503
+    )
+    limited = _loader(transport, tight)
+    other = _loader(transport, wide)
+    assert limited.gate.limit == 1
+    assert limited.process_gate is other.process_gate
+    assert limited.process_gate.limit == 4
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            limited.load(
+                asset="option",
+                symbol="SPX",
+                canonical_symbol="SPX",
+                start_date=session,
+                end_date=session,
+                as_of_utc=as_of,
+                received_time_utc=bounds[1],
+                correlation_id="correlation-t1",
+                expiration=dt.date(2026, 7, 17),
+            )
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=run) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    assert held.wait(5)
+    assert limited.gate.blocked.wait(5)
+    assert len(entered) == 1
+    assert limited.gate.peak == 1
+    assert limited.gate.current == 1
+    assert limited.process_gate.current == 1
+    release.set()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert errors == []
+    assert len(entered) == 3
+    assert limited.gate.peak == 1
+
+
+def test_package_is_in_the_wheel_and_the_auth_scan() -> None:
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    packages = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert "src/ceres_feed_thetadata" in packages
+    auth = (root / "tests" / "test_p1_auth.py").read_text(encoding="utf-8")
+    block = auth.split("SCANNED_SOURCE_DIRS", 1)[1].split("FORBIDDEN", 1)[0]
+    assert "ceres_feed_thetadata" in block
+    assert "ceres_feed_thetadata/client.py" in auth
+
+
 def test_loaders_share_one_in_flight_gate() -> None:
     with pytest.raises(LoaderError, match="in-flight-cap"):
         InFlightGate(8)
@@ -1009,8 +1089,11 @@ def test_loaders_share_one_in_flight_gate() -> None:
 
     first = _loader(transport)
     second = _loader(transport)
-    assert first.gate is second.gate
+    assert first.process_gate is second.process_gate
+    assert first.gate is not second.gate
+    assert first.process_gate.limit == 4
     assert first.gate.limit == 4
+    assert second.gate.limit == 4
     errors: list[BaseException] = []
 
     def run(loader: ThetaDataEodLoader) -> None:
@@ -1036,16 +1119,46 @@ def test_loaders_share_one_in_flight_gate() -> None:
     for thread in threads:
         thread.start()
     assert held.wait(5)
-    assert first.gate.blocked.wait(5)
+    assert first.process_gate.blocked.wait(5)
     assert len(entered) == 4
-    assert first.gate.current == 4
-    assert first.gate.peak == 4
+    assert first.process_gate.current == 4
+    assert first.process_gate.peak == 4
     release.set()
     for thread in threads:
         thread.join(5)
         assert not thread.is_alive()
     assert errors == []
     assert len(entered) == 5
+
+
+def test_loopback_get_takes_both_in_flight_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ceres_feed_thetadata import client as client_module
+
+    loader_gate = InFlightGate(1)
+    seen: dict[str, int] = {}
+
+    def fake_build_opener(*_args: object, **_kwargs: object) -> object:
+        seen["loader"] = loader_gate.current
+        seen["process"] = client_module._PROCESS_GATE.current
+        raise LoaderError("terminal-request-failed")
+
+    monkeypatch.setattr(client_module, "build_opener", fake_build_opener)
+    with pytest.raises(LoaderError, match="terminal-request-failed"):
+        _loopback_get(
+            "http://127.0.0.1:25503/v3/option/history/eod",
+            timeout_seconds=1,
+            loader_gate=loader_gate,
+        )
+    assert seen == {"loader": 1, "process": 1}
+    assert loader_gate.current == 0
+    with pytest.raises(LoaderError, match="in-flight-ungated"):
+        client_module._loopback_transfer(
+            "http://127.0.0.1:25503/v3/option/history/eod",
+            1,
+            loader_gate,
+        )
 
 
 def test_loopback_get_is_not_exported() -> None:

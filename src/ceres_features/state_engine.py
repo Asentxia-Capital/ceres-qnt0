@@ -3,6 +3,12 @@
 Precedence is the six-rule table in blueprint section 9. FeatureSet fields
 follow blueprint section 3.2. A caller-supplied derived-data row cannot
 authorize mixed entitlements; no derived row is registered in this package.
+
+Two fail-closed defaults the owner can revisit: quality is amber, not green,
+when tradability is degraded, and a single entitlement that is not in the
+configured registry abstains instead of publishing. The registry path is
+explicit. The checkout default is ``config/entitlements.yaml``. A missing
+or empty file raises ``entitlement-registry-missing``.
 """
 
 from __future__ import annotations
@@ -11,6 +17,8 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -25,6 +33,7 @@ from ceres_contracts.contracts import (
     NanosecondTimestamp,
     VersionedIdentifier,
 )
+from ceres_contracts.provider_governance import EntitlementRegistry, load_yaml_model
 from ceres_contracts.storage_contracts import Sha256Checksum
 from ceres_features.bindings import FeatureBindings, sentinel_permits_analysis
 from ceres_features.canonical import inputs_sha256, model_sha256
@@ -85,6 +94,7 @@ DEGRADED_REASONS = (
 INPUT_GATES = (
     "ENTITLEMENT_ABSENT",
     "ENTITLEMENT_MIXED",
+    "ENTITLEMENT_UNREGISTERED",
     "STREAM_MISMATCH",
     "SYMBOL_MISMATCH",
 )
@@ -114,6 +124,7 @@ _TABLE_CODES = {rule.code for rule in PRECEDENCE_TABLE}
 _GATE_TRADABILITY: dict[str, Tradability] = {
     "ENTITLEMENT_ABSENT": "abstain",
     "ENTITLEMENT_MIXED": "abstain",
+    "ENTITLEMENT_UNREGISTERED": "abstain",
     "STREAM_MISMATCH": "abstain",
     "SYMBOL_MISMATCH": "abstain",
 }
@@ -321,6 +332,10 @@ def quality_for(
         return "red"
     if sentinel == "UNKNOWN" or not analysis_permitted:
         return "unknown"
+    # Degraded tradability is not green. Amber is the caution step. The
+    # owner can revisit this default.
+    if tradability == "degraded":
+        return "amber"
     delayed = any("DELAYED_SOURCE" in feature.reason_codes for feature in features)
     degraded = sentinel == "AMBER" or any(
         feature.status == "DEGRADED" for feature in features
@@ -420,10 +435,54 @@ def _blank_sentinel(feature: FeatureValue) -> FeatureValue:
     )
 
 
-def _annotate_mixed(feature: FeatureValue) -> FeatureValue:
+def _annotate(feature: FeatureValue, code: str) -> FeatureValue:
     return feature.model_copy(
-        update={"reason_codes": _unique((*feature.reason_codes, "ENTITLEMENT_MIXED"))}
+        update={"reason_codes": _unique((*feature.reason_codes, code))}
     )
+
+
+def repo_entitlement_registry_path() -> Path:
+    """Checkout default. An installed copy has no ``config/`` beside it."""
+    return Path(__file__).resolve().parents[2] / "config" / "entitlements.yaml"
+
+
+_registry_path: Path | None = None
+
+
+def set_entitlement_registry_path(path: Path) -> None:
+    """Use this registry until another path is set. Clears the load cache."""
+    global _registry_path
+    _registry_path = Path(path)
+    _load_registered_policies.cache_clear()
+
+
+def resolve_entitlement_registry_path(path: Path | None = None) -> Path:
+    """Explicit argument, then the settings path, then the checkout default."""
+    if path is not None:
+        return Path(path)
+    if _registry_path is not None:
+        return _registry_path
+    return repo_entitlement_registry_path()
+
+
+def registered_entitlement_policies(path: Path | None = None) -> frozenset[str]:
+    """Policies in the registry file. Missing or empty is an error."""
+    return _load_registered_policies(str(resolve_entitlement_registry_path(path)))
+
+
+@lru_cache(maxsize=8)
+def _load_registered_policies(path_str: str) -> frozenset[str]:
+    registry_path = Path(path_str)
+    if not registry_path.is_file():
+        raise FeatureIntegrityError("entitlement-registry-missing")
+    text = registry_path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise FeatureIntegrityError("entitlement-registry-missing")
+    registry = load_yaml_model(registry_path, EntitlementRegistry)
+    policies = frozenset(record.entitlement_policy for record in registry.records)
+    if not policies:
+        raise FeatureIntegrityError("entitlement-registry-missing")
+    return policies
 
 
 def _sentinel_block(spec: PreparedState) -> bool:
@@ -505,6 +564,7 @@ def _rule_codes(
 
 def _entitlement(
     features: Sequence[PreparedFeature],
+    registry_path: Path | None = None,
 ) -> tuple[str | None, EntitlementPolicy | None]:
     if not features:
         return None, None
@@ -516,7 +576,10 @@ def _entitlement(
     flat = tuple(dict.fromkeys(sorted(policy for group in groups for policy in group)))
     if len(flat) != 1 or any(len(group) != 1 for group in groups):
         return "ENTITLEMENT_MIXED", None
-    return None, flat[0]
+    policy = flat[0]
+    if policy not in registered_entitlement_policies(registry_path):
+        return "ENTITLEMENT_UNREGISTERED", None
+    return None, policy
 
 
 def _feature_set(
@@ -556,10 +619,14 @@ def _published_uncertainty(tradability: Tradability, certainty: Decimal) -> Deci
     return Decimal("1") - certainty
 
 
-def assemble_prepared(spec: PreparedState) -> StateAssembly:
+def assemble_prepared(
+    spec: PreparedState, *, entitlement_registry: Path | None = None
+) -> StateAssembly:
     """Apply freshness, section 9 precedence, and the section 3.2 FeatureSet map.
 
     ``derived_entitlement`` is not read. Mixed policies never publish.
+    One policy that is not in the configured registry abstains the same way.
+    ``entitlement_registry`` overrides the settings path and the checkout default.
     """
     _reject_blocking(spec.blocking_codes)
     adjusted = tuple(
@@ -569,16 +636,18 @@ def assemble_prepared(spec: PreparedState) -> StateAssembly:
     names = sorted(item.feature.name for item in adjusted)
     if any(left == right for left, right in zip(names, names[1:], strict=False)):
         raise FeatureIntegrityError("feature names must be unique")
-    entitlement_code, policy = _entitlement(adjusted)
+    entitlement_code, policy = _entitlement(adjusted, entitlement_registry)
     blocked = _sentinel_block(spec)
     if blocked:
         published = tuple(
             item.model_copy(update={"feature": _blank_sentinel(item.feature)})
             for item in adjusted
         )
-    elif entitlement_code == "ENTITLEMENT_MIXED":
+    elif entitlement_code in {"ENTITLEMENT_MIXED", "ENTITLEMENT_UNREGISTERED"}:
         published = tuple(
-            item.model_copy(update={"feature": _annotate_mixed(item.feature)})
+            item.model_copy(
+                update={"feature": _annotate(item.feature, entitlement_code)}
+            )
             for item in adjusted
         )
     else:
@@ -874,7 +943,12 @@ def _newest(observations: Sequence[AdmittedObservation]) -> AdmittedObservation 
     )
 
 
-def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAssembly:
+def assemble_replay(
+    request: StateRequest,
+    bindings: FeatureBindings,
+    *,
+    entitlement_registry: Path | None = None,
+) -> StateAssembly:
     """Replay visible bars through price structure, novelty, and assembly.
 
     Observations later than ``as_of_utc`` are ignored. A correction replaces
@@ -922,7 +996,8 @@ def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAs
                 primary_fresh_until_utc=primary_fresh,
                 blocking_codes=() if blocking is None else (blocking,),
                 **identity,
-            )
+            ),
+            entitlement_registry=entitlement_registry,
         )
     price = evaluate_price_structure(
         PriceInputs(
@@ -960,7 +1035,8 @@ def assemble_replay(request: StateRequest, bindings: FeatureBindings) -> StateAs
             novelty=decision,
             primary_fresh_until_utc=primary_fresh,
             **identity,
-        )
+        ),
+        entitlement_registry=entitlement_registry,
     )
 
 
@@ -971,9 +1047,14 @@ class StateAssemblyNode:
     bindings: FeatureBindings
     node_id: str = "state_assembly"
     dependencies: tuple[str, ...] = ("state_request",)
+    entitlement_registry: Path | None = None
 
     def evaluate(self, inputs: Mapping[str, CeresBaseModel]) -> StateAssembly:
         request = inputs["state_request"]
         if not isinstance(request, StateRequest):
             raise FeatureIntegrityError("state_request has an invalid model")
-        return assemble_replay(request, self.bindings)
+        return assemble_replay(
+            request,
+            self.bindings,
+            entitlement_registry=self.entitlement_registry,
+        )

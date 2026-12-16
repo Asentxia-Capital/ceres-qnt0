@@ -23,6 +23,7 @@ from .availability import open_session_dates, session_availability
 from .client import (
     _PROCESS_GATE,
     INDEX_SYMBOLS,
+    InFlightGate,
     Transport,
     _loopback_get,
     build_url,
@@ -66,7 +67,10 @@ class ThetaDataEodLoader:
         self._timestamps = timestamps
         self._registry = registry
         self._config = config or load_terminal_config()
-        self.gate = _PROCESS_GATE
+        # This loader waits at min(config, 4). The shared gate is the
+        # process ceiling of 4, so another loader cannot use the spare.
+        self.gate = InFlightGate(self._config.max_in_flight)
+        self.process_gate = _PROCESS_GATE
         if transport is not None and connect:
             raise LoaderError("transport-conflict")
         if connect:
@@ -131,8 +135,11 @@ class ThetaDataEodLoader:
             as_of_utc=as_of_utc,
         )
         url = build_url(self._config, path, query)
-        with self.gate:
-            body = self._transport(url)
+        if self._transport is _loopback_get:
+            body = _loopback_get(url, loader_gate=self.gate)
+        else:
+            with self.gate, self.process_gate:
+                body = self._transport(url)
         rows = _decode_rows(body)
         if not rows:
             raise LoaderError("empty-report")
