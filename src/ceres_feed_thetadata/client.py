@@ -57,7 +57,7 @@ class InFlightGate:
     """At most `limit` requests run at once. Further callers wait for a slot."""
 
     def __init__(self, limit: int) -> None:
-        if type(limit) is not int or limit < 1:
+        if type(limit) is not int or not 1 <= limit <= IN_FLIGHT_CEILING:
             raise LoaderError("in-flight-cap")
         self.limit = limit
         self._slots = threading.BoundedSemaphore(limit)
@@ -106,7 +106,10 @@ def _require_loopback_eod(parsed: SplitResult) -> None:
         raise LoaderError("paid-endpoint-refused")
 
 
-def loopback_get(url: str, timeout_seconds: float = 30) -> bytes:
+_PROCESS_GATE = InFlightGate(IN_FLIGHT_CEILING)
+
+
+def _loopback_get(url: str, timeout_seconds: float = 30) -> bytes:
     """GET one free end-of-day report on loopback. Redirects are refused.
 
     Tests inject a transport instead of calling this. Environment proxies are

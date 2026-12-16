@@ -53,12 +53,12 @@ Paid-only endpoints are refused.
 **VERIFIED (implementation)** — The free end-of-day loader sets
 `available_time_utc` to the later of the next America/New_York RTH open from
 the registry calendar and the timestamp contract's `report_publication_local`
-plus the declared delay on the `thetadata` free-plan row. Receipt cannot
-precede that instant. Event and provider times are the session date, not the
+plus the declared delay on the `thetadata` free-plan row. Availability is
+never earlier than receipt. Event and provider times are the session date, not the
 close. The loader calls `require_registered_source` before a request, refuses
 dates before the row's history start, refuses paths other than the two FREE
 end-of-day reports, refuses an empty, partial, or duplicate report, and keeps
-at most four requests in flight. It does not retain the raw response or the
+at most four requests in flight in the process. It does not retain the raw response or the
 NBBO quote fields. The packaged Cboe calendar does not cover 2023-06-01, so
 that history fails closed until coverage is extended.
 

@@ -24,12 +24,13 @@ America/New_York RTH open from the registry calendar and the versioned
 The publication clock is the documented end-of-day generation time. It is not
 a constant in this package. The session close and the next open come from
 verified registry windows, including holidays and early closes. An unresolved
-window or a date outside calendar coverage fails closed. Receipt cannot
-precede availability. Event and provider times are the session date. `as_of_utc`
+window or a date outside calendar coverage fails closed. Availability is
+never earlier than receipt. Event and provider times are the session date. `as_of_utc`
 is injected and selects the registry revision.
 
-**Owner-approved (Dec 16, 2026)** — At most four requests are in flight. The
-subscriptions page does not publish a FREE concurrency integer: the prose says
+**Owner-approved (Dec 16, 2026)** — At most four requests are in flight in the
+process. Every loader shares that gate. The subscriptions page does not
+publish a FREE concurrency integer: the prose says
 20 requests per minute and the FREE table cell says 30 requests per minute,
 while STANDARD lists 4 concurrent requests. The cap of 4 is the owner ceiling
 for this loader.

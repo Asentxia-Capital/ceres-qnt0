@@ -21,12 +21,12 @@ from ceres_registry import Registry
 
 from .availability import open_session_dates, session_availability
 from .client import (
+    _PROCESS_GATE,
     INDEX_SYMBOLS,
-    InFlightGate,
     Transport,
+    _loopback_get,
     build_url,
     load_terminal_config,
-    loopback_get,
     require_free_eod_path,
 )
 from .models import Asset, EodBar, LoaderError, TerminalConfig
@@ -66,11 +66,11 @@ class ThetaDataEodLoader:
         self._timestamps = timestamps
         self._registry = registry
         self._config = config or load_terminal_config()
-        self.gate = InFlightGate(self._config.max_in_flight)
+        self.gate = _PROCESS_GATE
         if transport is not None and connect:
             raise LoaderError("transport-conflict")
         if connect:
-            self._transport: Transport = loopback_get
+            self._transport: Transport = _loopback_get
         elif transport is None:
             self._transport = _refuse_network
         else:

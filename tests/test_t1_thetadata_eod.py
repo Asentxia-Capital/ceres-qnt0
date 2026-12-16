@@ -30,9 +30,10 @@ from ceres_feed_thetadata import (  # noqa: E402
     require_free_eod_path,
 )
 from ceres_feed_thetadata.client import (  # noqa: E402
+    InFlightGate,
+    _loopback_get,
     _read_checked,
     load_terminal_config,
-    loopback_get,
 )
 from ceres_feed_thetadata.loader import quoted_pairs  # noqa: E402
 from ceres_feed_thetadata.models import TerminalConfig  # noqa: E402
@@ -931,9 +932,9 @@ def _stop(server: _ProbeServer, thread: threading.Thread) -> None:
 
 def test_loopback_allows_only_free_eod_and_refuses_redirects(monkeypatch) -> None:
     with pytest.raises(LoaderError, match="paid-endpoint-refused"):
-        loopback_get("http://127.0.0.1:1/v3/option/history/quote", timeout_seconds=1)
+        _loopback_get("http://127.0.0.1:1/v3/option/history/quote", timeout_seconds=1)
     with pytest.raises(LoaderError, match="terminal-host-refused"):
-        loopback_get("http://localhost/v3/option/history/eod", timeout_seconds=1)
+        _loopback_get("http://localhost/v3/option/history/eod", timeout_seconds=1)
 
     class _Final:
         def geturl(self) -> str:
@@ -952,7 +953,7 @@ def test_loopback_allows_only_free_eod_and_refuses_redirects(monkeypatch) -> Non
     server, thread = _serve(False)
     try:
         port = server.server_address[1]
-        body = loopback_get(
+        body = _loopback_get(
             f"http://127.0.0.1:{port}/v3/option/history/eod",
             timeout_seconds=2,
         )
@@ -965,10 +966,92 @@ def test_loopback_allows_only_free_eod_and_refuses_redirects(monkeypatch) -> Non
     try:
         port = redirected.server_address[1]
         with pytest.raises(LoaderError, match="redirect-refused"):
-            loopback_get(
+            _loopback_get(
                 f"http://127.0.0.1:{port}/v3/stock/history/eod",
                 timeout_seconds=2,
             )
         assert redirected.paths == ["/v3/stock/history/eod"]
     finally:
         _stop(redirected, redirect_thread)
+
+
+def test_data_doc_keeps_availability_at_or_after_receipt() -> None:
+    text = " ".join(
+        (Path(__file__).resolve().parents[1] / "docs" / "data.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    assert "Receipt cannot precede" not in text
+    assert "Availability is never earlier than receipt." in text
+    assert "not earlier than receipt" in text
+
+
+def test_loaders_share_one_in_flight_gate() -> None:
+    with pytest.raises(LoaderError, match="in-flight-cap"):
+        InFlightGate(8)
+    session = dt.date(2026, 7, 14)
+    as_of = _as_of()
+    bounds = load_registry().rth_bounds_utc("SPX", session, as_of)
+    assert bounds is not None
+    body = json.dumps([_row(session)]).encode("utf-8")
+    release = threading.Event()
+    entered: list[int] = []
+    lock = threading.Lock()
+    held = threading.Event()
+
+    def transport(_url: str) -> bytes:
+        with lock:
+            entered.append(1)
+            if len(entered) == 4:
+                held.set()
+        release.wait(5)
+        return body
+
+    first = _loader(transport)
+    second = _loader(transport)
+    assert first.gate is second.gate
+    assert first.gate.limit == 4
+    errors: list[BaseException] = []
+
+    def run(loader: ThetaDataEodLoader) -> None:
+        try:
+            loader.load(
+                asset="option",
+                symbol="SPX",
+                canonical_symbol="SPX",
+                start_date=session,
+                end_date=session,
+                as_of_utc=as_of,
+                received_time_utc=bounds[1],
+                correlation_id="correlation-t1",
+                expiration=dt.date(2026, 7, 17),
+            )
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=run, args=(first if index < 3 else second,))
+        for index in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    assert held.wait(5)
+    assert first.gate.blocked.wait(5)
+    assert len(entered) == 4
+    assert first.gate.current == 4
+    assert first.gate.peak == 4
+    release.set()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert errors == []
+    assert len(entered) == 5
+
+
+def test_loopback_get_is_not_exported() -> None:
+    import ceres_feed_thetadata as feed
+
+    assert "loopback_get" not in feed.__all__
+    assert not hasattr(feed, "loopback_get")
+    with pytest.raises(ImportError):
+        from ceres_feed_thetadata.client import loopback_get  # noqa: F401
