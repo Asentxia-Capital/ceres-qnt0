@@ -61,9 +61,10 @@ outside the scanned packages. The read client is present and stays fail-closed:
 the registry row is still disabled, so the Dec 14 planned-source note is not
 the current client status. It scores synthetic flow fixtures and can build
 `GET /api/option-trades/flow-alerts` only after admission. Admission requires
-an explicit delivery mode, explicit live/history schema consistency, a
-timestamp contract that maps availability to `created_at` plus
-`availability_delay_seconds`, a feed that matches that use, and display rights
+an explicit delivery mode, live/history schema consistency `yes`, a
+verified or owner-confirmed timestamp contract that maps availability to
+`created_at` plus `availability_delay_seconds`, a feed that matches that
+use, and display rights
 before a score can be returned. Direction output is fill-side evidence with
 veto fixed false. It does not infer an open or a close from volume and open
 interest, and it does not infer dealer intent. No canonical event is emitted.

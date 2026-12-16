@@ -257,7 +257,11 @@ def _enabled_config(**updates: object) -> FlowConfig:
 
 
 def _tag(alert: Mapping[str, object], **kwargs: object):
-    payload = {"availability_delay_ns": 0, "as_of_utc": AS_OF}
+    payload = {
+        "availability_delay_ns": 0,
+        "as_of_utc": AS_OF,
+        "requested_ticker": "SPY",
+    }
     payload.update(kwargs)
     return classify_alert(alert, **payload)
 
@@ -874,6 +878,7 @@ def test_concurrent_readers_never_exceed_three_in_flight() -> None:
 
 def test_status_mapping_and_host_refusal() -> None:
     from ceres_feed_unusual_whales.client import (
+        _ADMITTED,
         UrllibTransport,
         _NoRedirect,
         assert_official_url,
@@ -934,7 +939,8 @@ def test_status_mapping_and_host_refusal() -> None:
             (("Authorization", f"Bearer {SECRET}"),),
             10,
             100,
-        )
+        ),
+        admitted=_ADMITTED,
     )
     assert result.status == 200
     assert captured == {
@@ -1024,6 +1030,70 @@ def test_cli_refuses_and_scores_a_fixture_without_a_socket(
     assert score["bearish_count"] == 1
     assert score["unclassified_count"] == 1
     assert "total_ask_side_prem" not in json.dumps(score)
+
+
+def test_todo_verify_contract_is_refused() -> None:
+    config, capabilities, entitlements, timestamps = _ready()
+    payload = timestamps.model_dump(mode="json")
+    matched = [
+        item for item in payload["contracts"] if item["source"] == "unusual-whales"
+    ]
+    assert len(matched) == 1
+    matched[0]["verification_status"] = "todo-verify"
+    unverified = TimestampContractRegistry.model_validate(payload)
+    with pytest.raises(FlowError, match="timestamp-contract-unverified"):
+        admit_read(
+            config,
+            capabilities,
+            entitlements,
+            unverified,
+            as_of_utc=REGISTRY_AS_OF,
+            ticker="SPY",
+        )
+
+
+def test_schema_consistency_no_is_refused() -> None:
+    config, capabilities, entitlements, timestamps = _ready(schema="no")
+    with pytest.raises(FlowError, match="schema-consistency-refused"):
+        admit_read(
+            config,
+            capabilities,
+            entitlements,
+            timestamps,
+            as_of_utc=REGISTRY_AS_OF,
+            ticker="SPY",
+        )
+
+
+def test_classify_alert_requires_the_requested_ticker() -> None:
+    with pytest.raises(TypeError):
+        classify_alert(_alert(), as_of_utc=AS_OF, availability_delay_ns=0)
+    with pytest.raises(FlowError, match="excluded-ticker"):
+        classify_alert(
+            _alert(),
+            as_of_utc=AS_OF,
+            availability_delay_ns=0,
+            requested_ticker=None,
+        )
+
+
+def test_transport_refuses_without_an_admitted_read() -> None:
+    from ceres_feed_unusual_whales.client import UrllibTransport
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("network")
+
+    transport = UrllibTransport(explode)
+    with pytest.raises(FlowError, match="not-admitted"):
+        transport.open(
+            PreparedGet(
+                "GET",
+                "https://api.unusualwhales.com/api/option-trades/flow-alerts",
+                (),
+                1,
+                8,
+            )
+        )
 
 
 def test_alert_tag_cannot_flip_the_veto() -> None:

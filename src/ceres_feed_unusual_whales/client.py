@@ -33,6 +33,7 @@ _NS_PER_SECOND = 1_000_000_000
 _MAX_NS = 2**63 - 1
 
 _HOST = "api.unusualwhales.com"
+_ADMITTED = object()
 
 
 class PreparedGet(NamedTuple):
@@ -68,16 +69,21 @@ class UrllibTransport:
     """One GET through the standard library. Redirects are refused."""
 
     def __init__(self, opener: Callable[..., object] | None = None) -> None:
-        self._open = opener or urllib.request.build_opener(_NoRedirect()).open
+        self._opener = opener
 
-    def open(self, prepared: PreparedGet) -> TransportResult:
+    def open(
+        self, prepared: PreparedGet, *, admitted: object = None
+    ) -> TransportResult:
+        if admitted is not _ADMITTED:
+            raise FlowError("not-admitted")
+        opener = self._opener or urllib.request.build_opener(_NoRedirect()).open
         request = urllib.request.Request(
             prepared.url,
             headers=dict(prepared.headers),
             method="GET",
         )
         try:
-            with self._open(request, timeout=prepared.timeout_seconds) as response:
+            with opener(request, timeout=prepared.timeout_seconds) as response:
                 status = int(response.status)
                 body = response.read(prepared.max_bytes + 1)
         except FlowError:
@@ -152,6 +158,8 @@ def admit_read(
         raise FlowError("delivery-mode-unknown")
     if record.live_history_schema_consistent == "unknown":
         raise FlowError("schema-consistency-unknown")
+    if record.live_history_schema_consistent != "yes":
+        raise FlowError("schema-consistency-refused")
     if ticker not in config.tickers:
         raise FlowError("ticker-not-allowlisted")
     delay_ns = _availability_delay_ns(row, record, timestamps, ticker, as_of)
@@ -219,7 +227,7 @@ class FlowClient:
             self._config.timeout_seconds,
             self._config.max_response_bytes,
         )
-        transport = self._transport or UrllibTransport().open
+        transport = self._transport or _admitted_open
         with PROCESS_IN_FLIGHT, self._gate:
             self._budget.reserve()
             try:
@@ -337,6 +345,8 @@ def _contract_delay_ns(
 ) -> int:
     if not contract.reviewed_at_utc <= as_of_utc < contract.expires_at_utc:
         raise FlowError("timestamp-contract-missing")
+    if contract.verification_status not in APPROVED_VERIFICATION_STATUSES:
+        raise FlowError("timestamp-contract-unverified")
     available = next(
         (
             item
@@ -359,6 +369,10 @@ def _contract_delay_ns(
     if nanos > _MAX_NS:
         raise FlowError("availability-undefined")
     return nanos
+
+
+def _admitted_open(prepared: PreparedGet) -> TransportResult:
+    return UrllibTransport().open(prepared, admitted=_ADMITTED)
 
 
 def _payload_allowed(record: ProviderEntitlement, as_of_utc: int) -> bool:

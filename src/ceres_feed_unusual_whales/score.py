@@ -93,7 +93,7 @@ def classify_alert(
     *,
     as_of_utc: int,
     availability_delay_ns: int,
-    requested_ticker: str | None = None,
+    requested_ticker: str,
 ) -> AlertTag:
     """Tag one alert. It votes only after the injected availability delay."""
     as_of = require_ns(as_of_utc)
@@ -110,7 +110,7 @@ def classify_alert(
     if type(multileg) is not bool:
         raise FlowError("malformed")
     ticker = _symbol(alert.get("ticker"), 6)
-    if requested_ticker is not None and ticker != requested_ticker:
+    if type(requested_ticker) is not str or ticker != requested_ticker:
         raise FlowError("excluded-ticker")
     chain = _token(alert.get("option_chain"), 64)
     ask = _premium(alert.get("total_ask_side_prem"))
