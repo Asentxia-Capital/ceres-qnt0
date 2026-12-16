@@ -31,9 +31,11 @@ from .storage_contracts import (
     SegmentManifestEntry,
     StorageLayer,
     StorageRecord,
+    storage_record_canonical_json,
+    storage_record_canonical_payload,
 )
 from .storage_io import fsync_directory
-from .storage_sqlite import SqliteStorage, StorageTransactionError
+from .storage_sqlite import SegmentIndexRow, SqliteStorage, StorageTransactionError
 
 NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
 MANIFEST_PATH_ADAPTER = TypeAdapter(ManifestRelativePath)
@@ -69,7 +71,61 @@ def storage_arrow_schema() -> pa.Schema:
             ("available_time_utc", pa.int64()),
             ("entitlement_policy", pa.string()),
             ("payload_json", pa.string()),
+            ("value_body_json", pa.string()),
+            ("value_body_sha256", pa.string()),
         ]
+    )
+
+
+_LEGACY_VALUE_BODY_COLUMNS = frozenset({"value_body_json", "value_body_sha256"})
+
+
+def align_storage_table(table: pa.Table) -> pa.Table:
+    """Project a segment onto the current Arrow schema.
+
+    Segments written before the value-body columns stay readable: a missing
+    pair becomes nulls. Any other missing column, extra column, or type
+    mismatch is refused.
+    """
+
+    schema = storage_arrow_schema()
+    if table.schema.equals(schema):
+        return table
+    incoming = set(table.column_names)
+    if len(incoming) != len(table.column_names):
+        raise StorageReadError("segment has duplicate columns")
+    expected = {field.name for field in schema}
+    extra = incoming - expected
+    if extra:
+        raise StorageReadError(
+            "segment has unsupported columns: " + ", ".join(sorted(extra))
+        )
+    missing = expected - incoming
+    if missing not in (set(), _LEGACY_VALUE_BODY_COLUMNS):
+        raise StorageReadError(
+            "segment is missing columns: " + ", ".join(sorted(missing))
+        )
+    columns: list[pa.Array] = []
+    for field in schema:
+        if field.name not in incoming:
+            columns.append(pa.nulls(table.num_rows, type=field.type))
+            continue
+        column = table.column(field.name)
+        if not column.type.equals(field.type):
+            raise StorageReadError(
+                f"segment column {field.name} has type {column.type}, "
+                f"expected {field.type}"
+            )
+        columns.append(column)
+    return pa.Table.from_arrays(columns, schema=schema)
+
+
+def record_index_row(record: StorageRecord) -> SegmentIndexRow:
+    return (
+        record.record_id,
+        record.revision,
+        record.sequence_number,
+        record.value_body_sha256,
     )
 
 
@@ -155,9 +211,11 @@ class ParquetSegmentStorage:
             )
             for record in validated_without_entitlement
         )
-        record_payloads = [record.model_dump(mode="json") for record in validated]
+        record_payloads = [
+            storage_record_canonical_payload(record) for record in validated
+        ]
         canonical_rows = "\n".join(
-            record.model_dump_json() for record in validated
+            storage_record_canonical_json(record) for record in validated
         ).encode("utf-8")
         digest = hashlib.sha256(canonical_rows).hexdigest()
         segment_id = f"segment:{digest}"
@@ -196,7 +254,9 @@ class ParquetSegmentStorage:
                     "existing immutable segment does not match the requested records"
                 )
             self.manifest.validate_entry_records(existing_entry, validated)
-            existing_table = pq.read_table(pa.BufferReader(content))
+            existing_table = align_storage_table(
+                pq.read_table(pa.BufferReader(content))
+            )
             DuckDBHistoryReader._validate_read_table(
                 existing_table,
                 existing_entry,
@@ -514,14 +574,14 @@ class ParquetSegmentStorage:
     ) -> bool:
         previous_by_sequence = {
             sequence: (record_id, revision)
-            for record_id, revision, sequence in self.manifest.segment_records(
-                previous.segment_id
+            for record_id, revision, sequence, _body_sha256 in (
+                self.manifest.segment_records(previous.segment_id)
             )
         }
         current_by_sequence = {
             sequence: (record_id, revision)
-            for record_id, revision, sequence in self.manifest.segment_records(
-                current.segment_id
+            for record_id, revision, sequence, _body_sha256 in (
+                self.manifest.segment_records(current.segment_id)
             )
         }
         overlapping = previous_by_sequence.keys() & current_by_sequence.keys()
@@ -647,7 +707,9 @@ class ParquetSegmentStorage:
         recovered_time_utc: int,
     ) -> list[RecoveryIssue]:
         try:
-            rows = pq.read_table(pa.BufferReader(content)).to_pylist()
+            rows = align_storage_table(
+                pq.read_table(pa.BufferReader(content))
+            ).to_pylist()
             records = tuple(StorageRecord.model_validate(row) for row in rows)
         except (pa.ArrowException, OSError, ValidationError) as error:
             return [
@@ -801,10 +863,7 @@ class ParquetSegmentStorage:
                 )
             )
         indexed = self.manifest.segment_records(entry.segment_id)
-        actual = tuple(
-            (record.record_id, record.revision, record.sequence_number)
-            for record in records
-        )
+        actual = tuple(record_index_row(record) for record in records)
         if indexed != actual:
             issues.append(
                 RecoveryIssue(
@@ -900,7 +959,7 @@ class DuckDBHistoryReader:
                     f"manifest byte size mismatch: {entry.relative_path}"
                 )
             try:
-                table = pq.read_table(pa.BufferReader(content))
+                table = align_storage_table(pq.read_table(pa.BufferReader(content)))
             except pa.ArrowException as error:
                 raise StorageReadError(
                     f"manifest segment is invalid Parquet: {entry.relative_path}"
@@ -912,22 +971,21 @@ class DuckDBHistoryReader:
             )
             indexed = set(indexed_records)
             for record in records:
-                index = (
-                    record.record_id,
-                    record.revision,
-                    record.sequence_number,
-                )
+                index = record_index_row(record)
                 if index not in indexed:
                     raise StorageReadError(
                         "manifest record/revision index is missing a replay row"
                     )
+                published_index: list[object] = [index[0], index[1], index[2]]
+                if index[3] is not None:
+                    published_index.append(index[3])
                 evidence.append(
                     {
                         "authorization_time_utc": entry.authorization_time_utc,
                         "entitlement_fingerprint": entry.entitlement_fingerprint,
                         "entitlement_snapshot_json": entry.entitlement_snapshot_json,
-                        "index": list(index),
-                        "record": record.model_dump(mode="json"),
+                        "index": published_index,
+                        "record": storage_record_canonical_payload(record),
                     }
                 )
         evidence.sort(
@@ -1066,7 +1124,9 @@ class DuckDBHistoryReader:
                         f"manifest byte size mismatch: {entry.relative_path}"
                     )
                 try:
-                    segment_table = pq.read_table(pa.BufferReader(content))
+                    segment_table = align_storage_table(
+                        pq.read_table(pa.BufferReader(content))
+                    )
                 except pa.ArrowException as error:
                     raise StorageReadError(
                         f"manifest segment is invalid Parquet: {entry.relative_path}"
@@ -1108,7 +1168,8 @@ class DuckDBHistoryReader:
                              correlation_id DESC, entitlement_policy DESC,
                              source DESC, source_symbol DESC,
                              canonical_symbol DESC, record_type DESC,
-                             data_classification DESC, payload_json DESC
+                             data_classification DESC, payload_json DESC,
+                             value_body_json DESC, value_body_sha256 DESC
                 ) = 1
                 """
                 if latest_revisions_only
@@ -1128,7 +1189,8 @@ class DuckDBHistoryReader:
                          canonical_symbol, source_symbol, sequence_number,
                          record_id, revision, correlation_id,
                          entitlement_policy, storage_layer, data_classification,
-                         record_type, payload_json
+                         record_type, payload_json, value_body_json,
+                         value_body_sha256
                 """,
                 [
                     layer,
@@ -1143,7 +1205,7 @@ class DuckDBHistoryReader:
         table: pa.Table,
         entry: SegmentManifestEntry,
         entitlement: ProviderEntitlement,
-        indexed_records: tuple[tuple[str, int, int], ...],
+        indexed_records: tuple[SegmentIndexRow, ...],
         as_of_utc: int,
     ) -> None:
         write_entitlement, expected_classification = (
@@ -1191,10 +1253,7 @@ class DuckDBHistoryReader:
                 )
         sequences = [record.sequence_number for record in records]
         expected_sequences = list(range(entry.sequence_start, entry.sequence_end + 1))
-        actual_index = tuple(
-            (record.record_id, record.revision, record.sequence_number)
-            for record in records
-        )
+        actual_index = tuple(record_index_row(record) for record in records)
         if (
             sequences != expected_sequences
             or actual_index != indexed_records
@@ -1216,7 +1275,7 @@ class DuckDBHistoryReader:
         table: pa.Table,
         entry: SegmentManifestEntry,
         entitlement: ProviderEntitlement,
-        indexed_records: tuple[tuple[str, int, int], ...],
+        indexed_records: tuple[SegmentIndexRow, ...],
         as_of_utc: int,
         available_from_utc: int,
         available_to_utc: int,
@@ -1263,11 +1322,7 @@ class DuckDBHistoryReader:
                 raise StorageReadError(
                     "manifest segment row identity does not match admission policy"
                 )
-            index = (
-                record.record_id,
-                record.revision,
-                record.sequence_number,
-            )
+            index = record_index_row(record)
             if index not in indexed:
                 raise StorageReadError(
                     "manifest record/revision index is missing a replay row"
@@ -1275,7 +1330,7 @@ class DuckDBHistoryReader:
         if not records:
             return pa.Table.from_pylist([], schema=storage_arrow_schema())
         return pa.Table.from_pylist(
-            [record.model_dump(mode="json") for record in records],
+            [storage_record_canonical_payload(record) for record in records],
             schema=storage_arrow_schema(),
         )
 

@@ -1302,7 +1302,7 @@ def test_existing_storage_schema_is_migrated_to_layer_scoped_index(
             LIMIT 1
             """
         )
-        assert next(migrated.connection.execute("PRAGMA user_version"))[0] == 2
+        assert next(migrated.connection.execute("PRAGMA user_version"))[0] == 3
 
     assert "storage_layer" in columns
 

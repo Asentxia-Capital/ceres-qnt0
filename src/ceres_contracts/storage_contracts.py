@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from .contracts import (
     CeresBaseModel,
@@ -97,6 +103,15 @@ def validate_json_object_payload(value: str) -> str:
     return value
 
 
+def value_body_digest(value_body_json: str) -> str:
+    """Checksum the exact value-body bytes stored with a StorageRecord."""
+
+    preserved = validate_json_object_payload(value_body_json)
+    if preserved != value_body_json:
+        raise ValueError("value_body_json was not preserved")
+    return hashlib.sha256(value_body_json.encode("utf-8")).hexdigest()
+
+
 class StorageRecord(CeresBaseModel):
     storage_layer: StorageLayer
     data_classification: Literal[
@@ -119,6 +134,8 @@ class StorageRecord(CeresBaseModel):
     available_time_utc: NanosecondTimestamp
     entitlement_policy: EntitlementPolicy
     payload_json: str = Field(min_length=2)
+    value_body_json: str | None = None
+    value_body_sha256: Sha256Checksum | None = None
 
     @model_validator(mode="after")
     def validate_storage_record(self) -> StorageRecord:
@@ -141,7 +158,54 @@ class StorageRecord(CeresBaseModel):
         self_payload = validate_json_object_payload(self.payload_json)
         if self_payload != self.payload_json:
             raise ValueError("payload_json was not preserved")
+        has_body = self.value_body_json is not None
+        has_digest = self.value_body_sha256 is not None
+        if has_body != has_digest:
+            raise ValueError("value body and checksum must be stored together")
+        if self.value_body_json is not None:
+            if value_body_digest(self.value_body_json) != self.value_body_sha256:
+                raise ValueError("value body checksum does not match value_body_json")
         return self
+
+    @model_serializer(mode="wrap")
+    def serialize_storage_record(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> dict[str, object]:
+        """Omit a null value-body pair from this record and every parent dump."""
+
+        data = handler(self)
+        excluded = storage_record_wire_exclude(self)
+        if excluded is None or not isinstance(data, dict):
+            return data
+        rendered = dict(data)
+        for field_name in excluded:
+            rendered.pop(field_name, None)
+        return rendered
+
+
+def storage_record_wire_exclude(record: StorageRecord) -> set[str] | None:
+    """Omit the value-body pair only when both fields are null.
+
+    Other nulls, such as ``source_symbol``, stay on the wire. A present body
+    keeps both fields so the checksum remains visible.
+    """
+
+    if record.value_body_json is None and record.value_body_sha256 is None:
+        return {"value_body_json", "value_body_sha256"}
+    return None
+
+
+def storage_record_canonical_payload(record: StorageRecord) -> dict[str, object]:
+    """Return the JSON object used for segment identity and replay input."""
+
+    return record.model_dump(mode="json")
+
+
+def storage_record_canonical_json(record: StorageRecord) -> str:
+    """Return the canonical JSON text used for segment ids."""
+
+    return record.model_dump_json()
 
 
 class SegmentManifestEntry(CeresBaseModel):

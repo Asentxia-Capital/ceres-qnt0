@@ -26,6 +26,7 @@ from .storage_contracts import (
     OutboxMessage,
     SegmentManifestEntry,
     StorageRecord,
+    storage_record_canonical_json,
 )
 from .storage_io import fsync_directory, fsync_file
 
@@ -37,7 +38,8 @@ LEDGER_TABLES: dict[LedgerKind, str] = {
     "audit": "audit_ledger",
 }
 NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
-STORAGE_SCHEMA_VERSION = 2
+STORAGE_SCHEMA_VERSION = 3
+SegmentIndexRow = tuple[str, int, int, str | None]
 LOGGER = logging.getLogger(__name__)
 
 
@@ -71,6 +73,8 @@ class SqliteStorage:
             flags |= apsw.SQLITE_OPEN_CREATE
         try:
             self.connection = apsw.Connection(str(self.path), flags=flags)
+            if read_only:
+                self._reject_newer_read_only_schema()
             if not read_only:
                 self._configure_connection()
                 if initialize:
@@ -81,6 +85,15 @@ class SqliteStorage:
             self._release_writer_lock()
             raise
         self.clock_ns = clock_ns
+
+    def _reject_newer_read_only_schema(self) -> None:
+        schema_version = int(next(self.connection.execute("PRAGMA user_version"))[0])
+        if schema_version > STORAGE_SCHEMA_VERSION:
+            from .storage_segments import StorageReadError
+
+            raise StorageReadError(
+                f"unsupported storage schema version: {schema_version}"
+            )
 
     def _configure_connection(self) -> None:
         self.connection.set_busy_timeout(5000)
@@ -277,6 +290,7 @@ class SqliteStorage:
                 revision INTEGER NOT NULL,
                 segment_id TEXT NOT NULL,
                 sequence_number INTEGER NOT NULL,
+                value_body_sha256 TEXT,
                 PRIMARY KEY (storage_layer, record_id, revision),
                 FOREIGN KEY (segment_id) REFERENCES segment_manifest(segment_id)
             ) WITHOUT ROWID
@@ -291,6 +305,7 @@ class SqliteStorage:
                 f"unsupported storage schema version: {schema_version}"
             )
         self._migrate_segment_records()
+        self._migrate_value_body_index()
         self._migrate_commit_timestamps()
         self.connection.execute(f"PRAGMA user_version={STORAGE_SCHEMA_VERSION}")
 
@@ -317,6 +332,7 @@ class SqliteStorage:
                     revision INTEGER NOT NULL,
                     segment_id TEXT NOT NULL,
                     sequence_number INTEGER NOT NULL,
+                    value_body_sha256 TEXT,
                     PRIMARY KEY (storage_layer, record_id, revision),
                     FOREIGN KEY (segment_id) REFERENCES segment_manifest(segment_id)
                 ) WITHOUT ROWID
@@ -359,6 +375,18 @@ class SqliteStorage:
                 ],
             )
             self.connection.execute("DROP TABLE segment_records_v0")
+
+    def _migrate_value_body_index(self) -> None:
+        columns = {
+            str(row[1])
+            for row in self.connection.execute("PRAGMA table_info(segment_records)")
+        }
+        if "value_body_sha256" in columns:
+            return
+        with self.transaction():
+            self.connection.execute(
+                "ALTER TABLE segment_records ADD COLUMN value_body_sha256 TEXT"
+            )
 
     def _migrate_commit_timestamps(self) -> None:
         for table in LEDGER_TABLES.values():
@@ -791,8 +819,8 @@ class SqliteStorage:
                 """
                 INSERT INTO segment_records
                     (storage_layer, record_id, revision, segment_id,
-                     sequence_number)
-                VALUES (?, ?, ?, ?, ?)
+                     sequence_number, value_body_sha256)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -801,6 +829,7 @@ class SqliteStorage:
                         record.revision,
                         entry.segment_id,
                         record.sequence_number,
+                        record.value_body_sha256,
                     )
                     for record in validated_records
                 ],
@@ -852,7 +881,7 @@ class SqliteStorage:
         ):
             raise StorageTransactionError("manifest available times must be ordered")
         canonical_rows = "\n".join(
-            record.model_dump_json() for record in records
+            storage_record_canonical_json(record) for record in records
         ).encode("utf-8")
         payload_digest = hashlib.sha256(canonical_rows).hexdigest()
         expected_path = f"{entry.storage_layer}/{entry.source}/{payload_digest}.parquet"
@@ -906,18 +935,36 @@ class SqliteStorage:
     def segment_records(
         self,
         segment_id: str,
-    ) -> tuple[tuple[str, int, int], ...]:
-        return tuple(
-            (str(row[0]), int(row[1]), int(row[2]))
-            for row in self.connection.execute(
-                """
-                SELECT record_id, revision, sequence_number
+    ) -> tuple[SegmentIndexRow, ...]:
+        columns = {
+            str(row[1])
+            for row in self.connection.execute("PRAGMA table_info(segment_records)")
+        }
+        if "value_body_sha256" in columns:
+            query = """
+                SELECT record_id, revision, sequence_number, value_body_sha256
                 FROM segment_records
                 WHERE segment_id = ?
                 ORDER BY sequence_number, record_id, revision
-                """,
-                (segment_id,),
+                """
+            return tuple(
+                (
+                    str(row[0]),
+                    int(row[1]),
+                    int(row[2]),
+                    None if row[3] is None else str(row[3]),
+                )
+                for row in self.connection.execute(query, (segment_id,))
             )
+        query = """
+            SELECT record_id, revision, sequence_number
+            FROM segment_records
+            WHERE segment_id = ?
+            ORDER BY sequence_number, record_id, revision
+            """
+        return tuple(
+            (str(row[0]), int(row[1]), int(row[2]), None)
+            for row in self.connection.execute(query, (segment_id,))
         )
 
     def integrity_check(self) -> tuple[str, ...]:

@@ -1,3 +1,6 @@
+R4 stores an optional value body on the same StorageRecord and Arrow row as the record, with the body checksum committed in the same manifest transaction. No body side file. Bodyless canonical JSON matches the pre-R4 wire, including checkpoint and disposition dumps. A read-only open of a version-2 manifest treats the missing checksum column as null. SQLite user_version 3 adds that nullable column. Code from before R4 cannot open a version-3 database; rolling that code back requires restoring a backup taken before the upgrade.
+TODO: verify blueprint §4 notes N16 and N20; that document is not in the repo at 84f89d8. Feature admission still takes bodies from its caller map.
+
 R1 adds effective-dated core equity calendars, CFE/VX records and VIX-family index identities.
 Changed paths: registry code/data, calendar tests and R1 docs; 2058 tests pass; protected files unchanged.
 Decision: verify the holiday date inventory; withhold unresolved CME/CFE hours and index dissemination facts.
