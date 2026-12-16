@@ -1,3 +1,9 @@
+R1 adds effective-dated core equity calendars, CFE/VX records and VIX-family index identities.
+Changed paths: registry code/data, calendar tests and R1 docs; 2058 tests pass; protected files unchanged.
+Decision: verify the holiday date inventory; withhold unresolved CME/CFE hours and index dissemination facts.
+Independent source audit PASS; next verify CI/Codex, then owner review at the exact PR head; do not merge.
+Use a fresh thread for the next work package; consult docs/r1-registry-calendar.md for remaining TODO items.
+
 Owner-confirmed (2026-12-15): L1 covers local quote-only connectivity and freshness diagnostics; canonical events, price output, and strict replay remain blocked.
 Implementation branch: feat/l1-moomoo-live-feed, based on main 4037fbcc83f688f15515c52dfd387f1ffdd18b67; WP-11b PR #18 is separate.
 Files: new src/ceres_feed_moomoo package and synthetic tests; approved pyproject.toml/uv.lock/test_p1_auth.py preview applied exactly; docs/data.md updated; no core schemas or rights grants changed.

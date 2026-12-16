@@ -1,0 +1,1023 @@
+{
+  "registry_version": "1",
+  "calendar_id": "cme-globex-equity-index:2026-12-15",
+  "series_id": "cme-globex-equity-index",
+  "revision_id": "cme-globex-equity-index:2026-12-15",
+  "timezone": "America/Chicago",
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/Chicago"
+  },
+  "effective_to_local": null,
+  "coverage_start": "2026-12-15",
+  "coverage_end": "2028-01-01",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "cme.holiday-calendar",
+  "holiday_note": null,
+  "evidence_note": "VERIFIED: complete official holiday date-range inventory for this bounded coverage. TODO: verify ES/NQ product-specific hours within those ranges. No pre-2026-12-11 backfill. RTH naming and the conflicting intraday halt remain unresolved.",
+  "sessions": [
+    {
+      "kind": "globex",
+      "status": "verified",
+      "fact_id": "cme.session.globex",
+      "windows": [
+        {
+          "start_weekday": 6,
+          "start_local": "17:00",
+          "end_weekday": 0,
+          "end_local": "15:15"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "15:30",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 0,
+          "start_local": "17:00",
+          "end_weekday": 1,
+          "end_local": "15:15"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "15:30",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "17:00",
+          "end_weekday": 2,
+          "end_local": "15:15"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "15:30",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "17:00",
+          "end_weekday": 3,
+          "end_local": "15:15"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "15:30",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "17:00",
+          "end_weekday": 4,
+          "end_local": "15:15"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "15:30",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 5:00 p.m. \u2013 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. \u2013 5:00 p.m. CT."
+        },
+        {
+          "url": "https://www.cmegroup.com/education/courses/event-contracts-underlying-markets/product-e-mini-s-and-p",
+          "accessed": "2026-12-11",
+          "quote": "The futures contract trades Sunday through Friday, from 5 p.m. to 4 p.m. Central Time (CT)."
+        },
+        {
+          "url": "https://www.cmegroup.com/trading/equity-index/fairvaluefaq.html",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME describes a mid-afternoon halt conflicting with its overview. The disputed interval is conservatively excluded."
+        }
+      ],
+      "note": "VERIFIED: conservative common open intervals only. The disputed intraday halt interval is excluded; no open permission is inferred there."
+    },
+    {
+      "kind": "maintenance",
+      "status": "verified",
+      "fact_id": "cme.session.maintenance",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "16:00",
+          "end_weekday": 0,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "16:00",
+          "end_weekday": 1,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "16:00",
+          "end_weekday": 2,
+          "end_local": "17:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "16:00",
+          "end_weekday": 3,
+          "end_local": "17:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 5:00 p.m. \u2013 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. \u2013 5:00 p.m. CT."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "rth",
+      "fact_id": "cme.session.rth"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "gth",
+      "fact_id": "cme.session.gth"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "curb",
+      "fact_id": "cme.session.curb"
+    },
+    {
+      "status": "todo-verify",
+      "windows": [],
+      "note": "CME Globex hours for these products are not named RTH, GTH, curb, or overnight.",
+      "citations": [],
+      "kind": "overnight",
+      "fact_id": "cme.session.overnight"
+    },
+    {
+      "kind": "midday-halt",
+      "status": "todo-verify",
+      "fact_id": "cme.session.midday-halt",
+      "windows": [],
+      "note": "The E-mini S&P 500 and Nasdaq-100 futures page describes a 4:00 p.m.-5:00 p.m. CT halt only. CME equity-index FAQ pages still describe a 4:15 p.m.-4:30 p.m. ET halt. Neither halt is applied.",
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 5:00 p.m. \u2013 4:00 p.m. Central Time (CT) with a trading halt from 4:00 p.m. \u2013 5:00 p.m. CT."
+        },
+        {
+          "url": "https://www.cmegroup.com/articles/faqs/micro-e-mini-equity-index-futures-frequently-asked-questions.html",
+          "accessed": "2026-12-11",
+          "quote": "Sunday \u2013 Friday 6:00 p.m. \u2013 5:00 p.m. ET with a trading halt from 4:15 p.m. \u2013 4:30 p.m. ET"
+        }
+      ]
+    }
+  ],
+  "holidays": [],
+  "citations": [
+    {
+      "url": "https://www.cmegroup.com/trading-hours",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+    }
+  ],
+  "session_exceptions": [
+    {
+      "date": "2026-12-24",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-24.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-24.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2026-12-25",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-25.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-25.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2026-12-26",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-26.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-26.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2026-12-31",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-31.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2026-12-31.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-01",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-01.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-01.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-02",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-02.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-02.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-03",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-03.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-03.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-17",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-17.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-17.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-18",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-18.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-18.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-19",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-19.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-01-19.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-14",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-14.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-14.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-15",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-15.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-15.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-16",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-16.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-02-16.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-26",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-26.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-26.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-27",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-27.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-27.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-28",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-28.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-03-28.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-05-30",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-05-30.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-05-30.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-05-31",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-05-31.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-05-31.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-01",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-01.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-01.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-17",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-17.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-17.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-18",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-18.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-06-18.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-04",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-04.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-04.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-05",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-05.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-05.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-06",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-06.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-07-06.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-05",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-05.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-05.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-06",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-06.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-06.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-07",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-07.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-09-07.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-24",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-24.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-24.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-25",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-25.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-25.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-26",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-26.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-11-26.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-12-24",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-24.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-24.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-12-25",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-25.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-25.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-12-26",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-26.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-26.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    },
+    {
+      "date": "2027-12-31",
+      "overrides": {
+        "globex": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-31.globex",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        },
+        "maintenance": {
+          "status": "todo-verify",
+          "fact_id": "cme.2027-12-31.maintenance",
+          "note": "TODO: verify. Official CME holiday range; ES/NQ product-specific hours were not retrieved. Weekly defaults are suppressed."
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.cmegroup.com/trading-hours",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify."
+        }
+      ],
+      "source_text": "VERIFIED: CME 2026/2027 Globex holiday date ranges. Product-specific hours remain TODO: verify.",
+      "early_close": false
+    }
+  ]
+}

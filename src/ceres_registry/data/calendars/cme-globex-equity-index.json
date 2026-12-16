@@ -9,7 +9,11 @@
     "time": "00:00",
     "timezone": "America/Chicago"
   },
-  "effective_to_local": null,
+  "effective_to_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/Chicago"
+  },
   "coverage_start": "2026-12-11",
   "coverage_end": "2027-12-11",
   "holiday_list": "unknown",

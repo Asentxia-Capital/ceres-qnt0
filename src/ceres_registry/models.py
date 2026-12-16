@@ -23,7 +23,15 @@ SessionKind = Literal[
     "midday-halt",
 ]
 _VERSIONED_ID = TypeAdapter(VersionedIdentifier)
-_ALLOWED_HOSTS = frozenset({"www.cboe.com", "cdn.cboe.com", "www.cmegroup.com"})
+_ALLOWED_HOSTS = frozenset(
+    {
+        "www.cboe.com",
+        "cdn.cboe.com",
+        "www.cmegroup.com",
+        "www.nyse.com",
+        "www.nasdaq.com",
+    }
+)
 
 
 class RegistryModel(BaseModel):
@@ -39,7 +47,9 @@ class Citation(RegistryModel):
     def validate_official_url(self) -> Citation:
         parsed = urlparse(self.url)
         if parsed.scheme != "https" or parsed.hostname not in _ALLOWED_HOSTS:
-            raise ValueError("citation must be an official Cboe or CME https URL")
+            raise ValueError(
+                "citation must be an allowlisted official exchange https URL"
+            )
         return self
 
 
@@ -124,6 +134,27 @@ class Holiday(RegistryModel):
         return self
 
 
+class SessionException(RegistryModel):
+    """Civil-date exceptions, including weekend and non-options sessions."""
+
+    date: str
+    overrides: dict[SessionKind, SessionOverride]
+    citations: tuple[Citation, ...]
+    source_text: str = Field(min_length=1)
+    early_close: bool = False
+
+    @model_validator(mode="after")
+    def validate_exception(self) -> SessionException:
+        dt.date.fromisoformat(self.date)
+        if not self.overrides or not self.citations:
+            raise ValueError("session exception requires overrides and citations")
+        if self.early_close:
+            rth = self.overrides.get("rth")
+            if rth is None or rth.status != "verified" or not rth.windows:
+                raise ValueError("early close requires a verified RTH window")
+        return self
+
+
 class CalendarDocument(RegistryModel):
     registry_version: Literal["1"]
     calendar_id: str
@@ -141,6 +172,7 @@ class CalendarDocument(RegistryModel):
     holiday_note: str | None = None
     sessions: tuple[SessionSpec, ...]
     holidays: tuple[Holiday, ...] = ()
+    session_exceptions: tuple[SessionException, ...] = ()
     citations: tuple[Citation, ...]
     evidence_note: str | None = None
 

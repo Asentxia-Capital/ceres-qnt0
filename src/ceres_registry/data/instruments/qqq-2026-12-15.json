@@ -1,0 +1,85 @@
+{
+  "registry_version": "1",
+  "evidence_note": "VERIFIED: core-session binding only. Other ETF facts remain TODO: verify; no historical session backfill.",
+  "series_id": "qqq",
+  "revision_id": "qqq:2026-12-15",
+  "instrument_id": "qqq:2026-12-15",
+  "canonical_symbol": "QQQ",
+  "source_symbol": "QQQ",
+  "product_type": "underlying",
+  "role": "context",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "qqq.currency",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "multiplier": {
+    "status": "todo-verify",
+    "fact_id": "qqq.multiplier",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "qqq.tick",
+    "tiers": [],
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "settlement_style": {
+    "status": "todo-verify",
+    "fact_id": "qqq.settlement-style",
+    "value": null,
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "settlement": {
+    "status": "todo-verify",
+    "fact_id": "qqq.settlement",
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "expiration": {
+    "status": "todo-verify",
+    "fact_id": "qqq.expiration",
+    "listing_type": "explicit-dates",
+    "dates": [],
+    "citations": [],
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "qqq.last-trading",
+    "note": "No official Cboe or CME specification for this ETF underlying was confirmed."
+  },
+  "session_calendar_series": "nasdaq-core",
+  "session": {
+    "status": "verified",
+    "fact_id": "qqq.session",
+    "value": "nasdaq-core",
+    "citations": [
+      {
+        "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+        "accessed": "2026-12-15",
+        "quote": "VERIFIED: Nasdaq US session hours and published 2026/2027 holidays and early closes."
+      }
+    ]
+  },
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "source": null,
+  "citations": [
+    {
+      "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: Nasdaq US session hours and published 2026/2027 holidays and early closes."
+    }
+  ]
+}

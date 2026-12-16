@@ -1,0 +1,355 @@
+{
+  "registry_version": "1",
+  "calendar_id": "nyse-arca-core:2026-12-15",
+  "series_id": "nyse-arca-core",
+  "revision_id": "nyse-arca-core:2026-12-15",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2026-12-15",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": null,
+  "coverage_start": "2026-12-15",
+  "coverage_end": "2028-01-01",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "nyse-arca-core.holidays",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "nyse-arca-core.session.rth",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "09:30",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "09:30",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "09:30",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "09:30",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "09:30",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ]
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.gth",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "gth"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.curb",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "curb"
+    },
+    {
+      "status": "todo-verify",
+      "fact_id": "nyse-arca-core.session.overnight",
+      "note": "TODO: verify. This calendar covers the core US session only; extended sessions are not encoded.",
+      "kind": "overnight"
+    }
+  ],
+  "holidays": [],
+  "session_exceptions": [
+    {
+      "date": "2026-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-12-24.rth",
+          "windows": [
+            {
+              "start_date": "2026-12-24",
+              "start_local": "09:30",
+              "end_date": "2026-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": true
+    },
+    {
+      "date": "2026-12-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2026-12-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-01",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-01-01.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-01-18",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-01-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-02-15",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-02-15.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-03-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-03-26.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-05-31",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-05-31.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-06-18",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-06-18.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-07-05",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-07-05.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-09-06",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-09-06.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-25",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-11-25.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    },
+    {
+      "date": "2027-11-26",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-11-26.rth",
+          "windows": [
+            {
+              "start_date": "2027-11-26",
+              "start_local": "09:30",
+              "end_date": "2027-11-26",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": true
+    },
+    {
+      "date": "2027-12-24",
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "nyse-arca-core.2027-12-24.rth",
+          "windows": []
+        }
+      },
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-15",
+          "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+        }
+      ],
+      "source_text": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates.",
+      "early_close": false
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.nyse.com/trade/hours-calendars",
+      "accessed": "2026-12-15",
+      "quote": "VERIFIED: NYSE Arca core hours and published 2026/2027 holiday and early-close dates."
+    }
+  ],
+  "evidence_note": "VERIFIED as of 2026-12-15; publication-date revision, not a historical start date. Coverage is bounded; unscheduled closures need a new revision."
+}

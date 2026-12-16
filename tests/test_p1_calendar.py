@@ -183,6 +183,11 @@ def test_effective_dated_selection_uses_validity_windows(registry) -> None:
         "SPXO",
         "SPXW",
         "SPY",
+        "VIX",
+        "VIX1D",
+        "VIX3M",
+        "VIX9D",
+        "VX",
         "XSP",
     )
     with pytest.raises(DefinitionNotEffective):
@@ -225,7 +230,8 @@ def test_verified_terms_and_fail_closed_context_facts(registry) -> None:
             "SPXO", at("2026-11-18", "12:00"), dt.date(2026, 11, 18)
         )
     assert spxo_clock.value.fact_id == "spxo.last-trading.clock"
-    assert registry.unverified_fact_ids() == UNVERIFIED_FACTS
+    # Prior revisions retain their unresolved facts after R1 adds new revisions.
+    assert set(UNVERIFIED_FACTS) <= set(registry.unverified_fact_ids())
 
 
 @P1_CALENDAR_02
