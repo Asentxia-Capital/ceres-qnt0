@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import importlib.metadata
 import inspect
@@ -33,7 +34,7 @@ from ceres_feed_moomoo import (
     load_config,
     session_expiration,
 )
-from ceres_feed_moomoo.feed import vendor_update_ns
+from ceres_feed_moomoo.feed import _number, vendor_update_ns
 from ceres_feed_moomoo.pacing import SharedSnapshotLimiter, SnapshotLimiter
 from ceres_feed_moomoo.sdk import _SdkGateway
 from ceres_registry import load_registry
@@ -452,7 +453,15 @@ def test_sdk_quote_calls_and_lifecycle_are_bounded(monkeypatch, setup_feed):
     ]
 
 
-def test_pinned_sdk_quote_import_without_creating_context():
+@pytest.fixture
+def sdk_home(monkeypatch, tmp_path):
+    """The SDK creates a log directory under the home folder when imported."""
+    for name in ("HOME", "USERPROFILE", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path))
+    return tmp_path
+
+
+def test_pinned_sdk_quote_import_without_creating_context(sdk_home):
     from moomoo import RET_OK, OpenQuoteContext
 
     assert importlib.metadata.version("moomoo-api") == "10.12.7208"
@@ -462,7 +471,7 @@ def test_pinned_sdk_quote_import_without_creating_context():
     assert callable(OpenQuoteContext.set_sync_query_connect_timeout)
 
 
-def test_pinned_sdk_response_wait_is_bounded_without_waiting():
+def test_pinned_sdk_response_wait_is_bounded_without_waiting(sdk_home):
     from moomoo.common.open_context_base import ReqInfo
 
     waits = []
@@ -566,3 +575,35 @@ def test_cli_prints_diagnostics_only(monkeypatch, setup_feed, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["canonical_admission"] == "blocked"
     assert result["sentinel_gate"]["analysis_permitted"] is False
+
+
+def test_sdk_gateway_touches_only_allowlisted_context_methods():
+    """The auth scan is a denylist; pin the exact context surface this package uses."""
+    package = ROOT / "src" / "ceres_feed_moomoo"
+    importers = []
+    for path in sorted(package.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else []
+            )
+            if any(name.split(".")[0] == "moomoo" for name in names):
+                importers.append(path.name)
+    assert set(importers) == {"sdk.py"}
+    tree = ast.parse((package / "sdk.py").read_text(encoding="utf-8"))
+    used = {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "_context"
+    }
+    assert used == {"get_market_snapshot", "set_sync_query_connect_timeout", "close"}
+
+
+def test_numeric_fields_reject_absurd_integers_as_feed_errors():
+    with pytest.raises(FeedError, match="invalid-numeric-field"):
+        _number(10**5000)

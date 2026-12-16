@@ -42,7 +42,7 @@ def _number(value: object) -> Decimal:
         raise FeedError("invalid-numeric-field")
     try:
         number = Decimal(str(value))
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):  # ValueError: str() of a huge int
         raise FeedError("invalid-numeric-field") from None
     if not number.is_finite() or number < 0:
         raise FeedError("invalid-numeric-field")
