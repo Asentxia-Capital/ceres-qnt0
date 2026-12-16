@@ -1,0 +1,221 @@
+"""Bar-indexed modified-z novelty gate.
+
+PROPOSAL: score the current bar against earlier bars only. The acceptance
+limit and the minimum reference length are caller inputs. Unknown novelty
+is a refusal, not a numeric score.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ceres_contracts.contracts import (
+    EXACT_DECIMAL_PATTERN,
+    CeresBaseModel,
+    ExactDecimal,
+)
+from ceres_features.catalog import FeatureSpec
+from ceres_features.models import FeatureIntegrityError, FeatureStatus
+
+# Iglewicz and Hoaglin consistency constant for the modified z statistic.
+MODIFIED_Z_CONSISTENCY = Decimal("0.6745")
+# Wire resolution so a published score stays inside the exact-decimal limit.
+PUBLISHED_QUANTUM = Decimal("1E-12")
+
+
+class NoveltyConfig(CeresBaseModel):
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    minimum_samples: int = Field(strict=True, ge=1)
+    abs_modified_z_limit: ExactDecimal
+
+    @model_validator(mode="after")
+    def validate_limit(self) -> NoveltyConfig:
+        if self.abs_modified_z_limit <= 0:
+            raise ValueError("abs_modified_z_limit must be positive")
+        return self
+
+
+class BarPoint(CeresBaseModel):
+    """One scalar already aligned to a bar index. The index is not a clock."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    bar_index: int = Field(strict=True, ge=0)
+    value: ExactDecimal
+
+
+class NoveltyDecision(CeresBaseModel):
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    status: FeatureStatus
+    modified_z: ExactDecimal | None = None
+    reason_codes: tuple[str, ...] = ()
+    reference_count: int = Field(strict=True, ge=0)
+    current_bar_index: int | None = Field(default=None, strict=True, ge=0)
+    current_excluded: bool = False
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> NoveltyDecision:
+        if self.reason_codes != tuple(sorted(set(self.reason_codes))):
+            raise ValueError("reason codes must be sorted and unique")
+        if (self.current_bar_index is None) == self.current_excluded:
+            raise ValueError("a current bar is recorded only when it is excluded")
+        if self.status == "OK":
+            if self.modified_z is None or self.reason_codes:
+                raise ValueError("an accepted score needs a value and no reason")
+        elif self.status == "OOD_ABSTAIN":
+            if not self.reason_codes:
+                raise ValueError("out-of-distribution needs a reason")
+        elif self.modified_z is not None or not self.reason_codes:
+            raise ValueError("unknown novelty needs reasons and no score")
+        return self
+
+
+OOD_FEATURE_SPEC = FeatureSpec(
+    name="ood.modified_z",
+    group="ood",
+    definition=(
+        "Modified z of the current bar scalar versus earlier bars only, "
+        "using median and median absolute deviation."
+    ),
+    inputs=(
+        "bar-indexed exact scalars",
+        "caller minimum sample",
+        "caller absolute modified-z limit",
+    ),
+    event_time_rule="The current bar index is excluded from the reference sample.",
+    warm_up="Fewer prior bars than the configured minimum leaves novelty unknown.",
+    missing_data_behavior=(
+        "A gap in bar indexes, a short sample, or a non-publishable score "
+        "abstains. No substitute scale is invented when dispersion is zero."
+    ),
+    cadence="Each newly indexed bar or explicit configuration change.",
+    version="feature:1",
+    tests=("P2-FEATURES-11", "tests/test_p2_features_state.py"),
+    owner="CERES",
+    rationale="PROPOSAL: unknown or extreme novelty abstains before conclusions.",
+    limitations=(
+        "The scored scalar is chosen by the caller. The limit and minimum "
+        "sample are not estimated from licensed history."
+    ),
+    expected_range="Finite modified z when accepted; otherwise no value.",
+)
+
+
+def sample_median(values: Sequence[Decimal]) -> Decimal:
+    """Median of a nonempty sample. An even count uses the mean of the middle pair."""
+    if not values:
+        raise FeatureIntegrityError("median needs a sample")
+    ranked = sorted(values)
+    middle = len(ranked) // 2
+    if len(ranked) % 2 == 1:
+        return ranked[middle]
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        return (ranked[middle - 1] + ranked[middle]) / Decimal(2)
+
+
+def modified_z_score(current: Decimal, reference: Sequence[Decimal]) -> Decimal | None:
+    """Return modified z, or None when a zero-width sample does not contain current.
+
+    ``reference`` must already exclude the current observation.
+    """
+    if not reference:
+        raise FeatureIntegrityError("modified z needs a reference sample")
+    center = sample_median(reference)
+    dispersion = sample_median(tuple(abs(value - center) for value in reference))
+    if dispersion == 0:
+        if current == center:
+            return Decimal("0")
+        return None
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        return MODIFIED_Z_CONSISTENCY * (current - center) / dispersion
+
+
+def publish_score(value: Decimal) -> Decimal | None:
+    """Quantize a finite score onto the exact-decimal wire, or refuse it."""
+    if not value.is_finite():
+        return None
+    published = value.quantize(PUBLISHED_QUANTUM, rounding=ROUND_HALF_EVEN)
+    if published == 0:
+        return Decimal("0")
+    if EXACT_DECIMAL_PATTERN.fullmatch(str(published)) is None:
+        return None
+    return published
+
+
+def _decision(
+    *,
+    status: FeatureStatus,
+    reasons: tuple[str, ...] = (),
+    score: Decimal | None = None,
+    reference_count: int,
+    current_bar_index: int | None,
+) -> NoveltyDecision:
+    return NoveltyDecision(
+        status=status,
+        modified_z=score,
+        reason_codes=reasons,
+        reference_count=reference_count,
+        current_bar_index=current_bar_index,
+        current_excluded=current_bar_index is not None,
+    )
+
+
+def evaluate_novelty(
+    points: Sequence[BarPoint], config: NoveltyConfig
+) -> NoveltyDecision:
+    """Score the highest bar index against every earlier index only."""
+    ranked = tuple(
+        sorted(points, key=lambda point: (point.bar_index, str(point.value)))
+    )
+    indexes = [point.bar_index for point in ranked]
+    if any(left == right for left, right in zip(indexes, indexes[1:], strict=False)):
+        raise FeatureIntegrityError("bar indexes must be unique")
+    if not ranked:
+        return _decision(
+            status="INSUFFICIENT_DATA",
+            reasons=("NOVELTY_UNKNOWN",),
+            reference_count=0,
+            current_bar_index=None,
+        )
+    current = ranked[-1]
+    prior = ranked[:-1]
+    if indexes != list(range(indexes[0], indexes[-1] + 1)):
+        return _decision(
+            status="INSUFFICIENT_DATA",
+            reasons=("BAR_INDEX_GAP",),
+            reference_count=len(prior),
+            current_bar_index=current.bar_index,
+        )
+    if len(prior) < config.minimum_samples:
+        return _decision(
+            status="INSUFFICIENT_DATA",
+            reasons=("NOVELTY_UNKNOWN",),
+            reference_count=len(prior),
+            current_bar_index=current.bar_index,
+        )
+    raw = modified_z_score(current.value, tuple(point.value for point in prior))
+    if raw is None:
+        return _decision(
+            status="OOD_ABSTAIN",
+            reasons=("ZERO_MAD_OUTSIDE",),
+            reference_count=len(prior),
+            current_bar_index=current.bar_index,
+        )
+    published = publish_score(raw)
+    if published is None or abs(published) > config.abs_modified_z_limit:
+        return _decision(
+            status="OOD_ABSTAIN",
+            reasons=("OUT_OF_DISTRIBUTION",),
+            score=published,
+            reference_count=len(prior),
+            current_bar_index=current.bar_index,
+        )
+    return _decision(
+        status="OK",
+        score=published,
+        reference_count=len(prior),
+        current_bar_index=current.bar_index,
+    )
