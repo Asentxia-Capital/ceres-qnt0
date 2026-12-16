@@ -13,6 +13,7 @@ from ceres_contracts.provider_governance import (
 )
 from ceres_registry import load_registry
 
+from .app_key import resolve_app_key_file
 from .feed import MoomooFeed
 from .models import FeedError, load_config
 
@@ -23,6 +24,11 @@ def main() -> int:
     parser.add_argument("--code-version", required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--governance-dir", type=Path, default=Path("config"))
+    parser.add_argument(
+        "--app-key-file",
+        type=Path,
+        help="local Moomoo App Key file (default: ~/.ceres/moomoo-app-key if present)",
+    )
     args = parser.parse_args()
     client = None
     try:
@@ -36,6 +42,7 @@ def main() -> int:
             ),
             registry=load_registry(),
             code_version=args.code_version,
+            app_key_file=resolve_app_key_file(args.app_key_file),
         )
         result = client.probe(correlation_id=f"moomoo:{uuid4().hex}")
         print(result.model_dump_json())

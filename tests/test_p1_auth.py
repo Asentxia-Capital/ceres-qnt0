@@ -450,7 +450,8 @@ def scan_moomoo_feed_source(source: str) -> None:
             if module == "moomoo" or module.startswith("moomoo."):
                 assert module == "moomoo" and node.level == 0
                 assert all(
-                    alias.name in {"OpenQuoteContext", "RET_OK"} for alias in node.names
+                    alias.name in {"OpenQuoteContext", "RET_OK", "SysConfig"}
+                    for alias in node.names
                 )
 
 
@@ -473,6 +474,7 @@ def test_moomoo_live_feed_quote_only_source() -> None:
         "from moomoo import OpenCryptoTradeContext",
         "from moomoo.trade.open_trade_context import OpenSecTradeContext",
         "from moomoo import SecurityFirm",
+        "from moomoo import OpenSecTradeContext, SysConfig",
         "ctx.place_order()",
         "ctx.modify_order()",
         "ctx.cancel_order()",
@@ -505,6 +507,7 @@ def test_moomoo_scan_probes_reject_unsafe_source(source: str) -> None:
     [
         "from moomoo import OpenQuoteContext, RET_OK",
         "from moomoo import OpenQuoteContext as QuoteContext",
+        "from moomoo import SysConfig",
         "ctx.get_market_snapshot(codes)",
         "ctx.get_stock_quote(codes)",
         "ctx.close()",

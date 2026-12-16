@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from numbers import Integral
+from pathlib import Path
 from threading import Lock
 from time import time_ns
 from typing import Protocol
@@ -160,6 +161,7 @@ class MoomooFeed:
         code_version: str,
         clock_ns: Callable[[], int] = time_ns,
         _gateway: _Gateway | None = None,
+        app_key_file: Path | None = None,
     ) -> None:
         self._config = FeedConfig.model_validate_json(config.model_dump_json())
         self._capabilities = SourceCapabilityMatrix.model_validate_json(
@@ -171,7 +173,7 @@ class MoomooFeed:
         self._registry = registry
         self._code_version = TypeAdapter(CodeVersion).validate_python(code_version)
         self._clock = clock_ns
-        self._gateway = _gateway or _SdkGateway(self._config)
+        self._gateway = _gateway or _SdkGateway(self._config, app_key_file)
         self._limiter = PROCESS_LIMITER
         self._local_limiter = SnapshotLimiter(
             config.snapshot_requests_per_window,
@@ -224,6 +226,8 @@ class MoomooFeed:
         self._limiter.reserve()
         try:
             rows = self._gateway.snapshot(codes)
+        except FeedError:
+            raise
         except Exception:
             raise FeedError("gateway-request-failed") from None
         received = self._now()

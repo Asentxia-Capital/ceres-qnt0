@@ -59,12 +59,31 @@ source-level and synthetic checks, not a measured live latency guarantee.
 ## Owner-run check
 
 **PROPOSAL** — From the clean, audited repository checkout, with the owner's
-already logged-in local OpenD running during an eligible RTH session:
+already logged-in local OpenD, or the moomoo desktop app's built-in API, running
+during an eligible RTH session:
 
 ```powershell
 uv sync --locked
 uv run python -m ceres_feed_moomoo --dry-run --code-version (git rev-parse HEAD)
 ```
+
+**PROPOSAL** — Desktop-app API with an App Key. Keep the key in a local file
+outside the repository, never in chat, logs, or commits. Either save it as
+`%USERPROFILE%\.ceres\moomoo-app-key`, or pass the file explicitly,
+for example the owner's env-style file that contains a `MOOMOO_APP_KEY=` line:
+
+```powershell
+uv run python -m ceres_feed_moomoo --dry-run --code-version (git rev-parse HEAD) --app-key-file "$env:USERPROFILE\.ceres\New Text Document.txt"
+```
+
+The file may be the bare key on one line, or env style: the value of
+`MOOMOO_APP_KEY=` is used and `#` comment and blank lines are
+ignored. The key must be 32 letters or digits. CERES passes it to
+`SysConfig.set_token` before opening the quote context, clears it on close,
+and never prints or stores it. Errors name the key file, never its contents.
+Without a key file, no token is set. The desktop host does not answer
+`get_global_state`; CERES does not use it. The host stays loopback only;
+the port comes from `port` in the config (default 11111).
 
 **VERIFIED (CLI behavior)** — This command makes real read-only snapshot calls;
 `--dry-run` means diagnostics only. It is not an offline fixture run. It prints

@@ -602,6 +602,24 @@ def test_sdk_gateway_touches_only_allowlisted_context_methods():
         and node.value.attr == "_context"
     }
     assert used == {"get_market_snapshot", "set_sync_query_connect_timeout", "close"}
+    # SysConfig is module-level SDK configuration; only set_token is allowed.
+    sysconfig_used = {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "SysConfig"
+    }
+    assert sysconfig_used <= {"set_token"}
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "moomoo"
+        for alias in node.names
+    }
+    assert imported <= {"OpenQuoteContext", "RET_OK", "SysConfig"}
+    for path in sorted(package.rglob("*.py")):
+        assert "get_global_state" not in path.read_text(encoding="utf-8")
 
 
 def test_numeric_fields_reject_absurd_integers_as_feed_errors():
