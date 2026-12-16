@@ -5,3 +5,6 @@
 .ruff_cache/
 __pycache__/
 *.py[cod]
+.ceres/
+*.env
+moomoo-app-key*

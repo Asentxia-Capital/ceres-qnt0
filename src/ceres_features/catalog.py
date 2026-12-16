@@ -119,7 +119,140 @@ def flow_feature_specs(
     )
 
 
-FEATURE_CATALOG: tuple[FeatureSpec, ...] = flow_feature_specs()
+def price_feature_specs(
+    atr_periods: tuple[int, ...] = (14,),
+) -> tuple[FeatureSpec, ...]:
+    """PROPOSAL: blueprint 8.1 definitions, parameterized ATR metadata."""
+    if any(type(p) is not int or p < 1 for p in atr_periods):
+        raise ValueError("ATR periods must be positive integers")
+    rows = [
+        (
+            "price.true_range",
+            "Maximum of high-low and absolute high/low minus prior close.",
+            "One prior close.",
+            "Nonnegative",
+        ),
+        (
+            "price.atr_ratio_fast_slow",
+            "Configured fast Wilder ATR divided by slow Wilder ATR.",
+            "Both configured ATR windows; positive denominator.",
+            "Nonnegative",
+        ),
+        (
+            "price.yz_sigma_ann",
+            "Yang-Zhang sample overnight/close variances and mean "
+            "Rogers-Satchell variance; explicit annualization.",
+            "Configured completed sessions plus one prior close; default 20.",
+            "Nonnegative",
+        ),
+        (
+            "price.yz_overnight_share",
+            "Overnight sample variance divided by total Yang-Zhang variance.",
+            "Yang-Zhang warm-up; positive total variance.",
+            "Zero through one",
+        ),
+        (
+            "price.breakout_state",
+            "Single-bar codes: none, rejected wick, buffered close, "
+            "reclaimed breakout; reclaim has priority.",
+            "ATR and a level confirmed strictly before bar start.",
+            "Integer codes zero through three",
+        ),
+        (
+            "price.orb_high",
+            "Maximum high of configured first completed RTH bars.",
+            "Configured ORB bar count, continuous from session start.",
+            "Positive",
+        ),
+        (
+            "price.orb_low",
+            "Minimum low of configured first completed RTH bars.",
+            "Configured ORB bar count, continuous from session start.",
+            "Positive",
+        ),
+        (
+            "price.orb_width",
+            "Opening-range high minus low.",
+            "Configured ORB bar count, continuous from session start.",
+            "Nonnegative",
+        ),
+        (
+            "price.noise_upper",
+            "Maximum of current open and prior close times one plus mean "
+            "absolute open-relative return at the matching bar index.",
+            "Exactly the preceding 14 RTH sessions with complete matching history.",
+            "Positive",
+        ),
+        (
+            "price.noise_lower",
+            "Minimum of current open and prior close times one minus mean "
+            "absolute open-relative return at the matching bar index.",
+            "Exactly the preceding 14 RTH sessions with complete matching history.",
+            "Finite; may be negative for extreme synthetic inputs",
+        ),
+    ]
+    for side in ("high", "low"):
+        rows.extend(
+            (
+                (
+                    f"price.swing_{side}_last",
+                    f"Latest strict {side} pivot with both configured flanks complete.",
+                    "Left/right windows; defaults two each.",
+                    "Positive",
+                ),
+                (
+                    f"price.bars_since_swing_{side}",
+                    f"Completed bars since the confirmed {side} pivot position.",
+                    "A confirmed pivot.",
+                    "Nonnegative integer",
+                ),
+            )
+        )
+    for period in sorted(set(atr_periods)):
+        rows.append(
+            (
+                f"price.atr_{period}",
+                f"Wilder ATR seeded by the mean of {period} true ranges, "
+                "then recursively smoothed.",
+                f"{period} true ranges plus one prior close.",
+                "Nonnegative",
+            )
+        )
+    return tuple(
+        FeatureSpec(
+            name=name,
+            group="price",
+            definition=definition,
+            inputs=(
+                "admitted completed bars",
+                "registry sessions",
+                "explicit clock",
+                "stream capability",
+                "price configuration",
+            ),
+            event_time_rule="Available completed bars only; corrections retain slots; "
+            "no session straddles.",
+            warm_up=warm,
+            missing_data_behavior="Refuse unavailable, unresolved, gapped, stale "
+            "or undefined inputs; never synthesize bars.",
+            cadence="Each admitted bar or explicit clock/configuration change.",
+            version="feature:1",
+            tests=("P2-FEATURES-07", "tests/test_p2_features_price.py"),
+            owner="CERES",
+            rationale="PROPOSAL: descriptive price structure from blueprint "
+            "sections 7 and 8.1.",
+            limitations="No AMSE lifecycle or predictive claim. Noise source: "
+            "https://concretumgroup.com/wp-content/uploads/2026/02/"
+            "Beat-the-Market.pdf; calendar TODO facts remain unavailable.",
+            expected_range=expected,
+        )
+        for name, definition, warm, expected in sorted(rows)
+    )
+
+
+FEATURE_CATALOG: tuple[FeatureSpec, ...] = tuple(
+    sorted(flow_feature_specs() + price_feature_specs(), key=lambda spec: spec.name)
+)
 
 
 def validate_catalog(catalog: Sequence[FeatureSpec]) -> None:

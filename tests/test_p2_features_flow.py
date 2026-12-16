@@ -684,9 +684,9 @@ def test_dag_correction_cutoff_cold_and_future_parity(split, size):
 def test_catalog_and_integrity(bindings):
     validate_catalog(FEATURE_CATALOG)
     assert len(flow_feature_specs(("spy",))) == 5
-    assert all(
-        s.group == "flow" and s.tests and s.expected_range for s in FEATURE_CATALOG
-    )
+    assert {s.name for s in flow_feature_specs()} <= {s.name for s in FEATURE_CATALOG}
+    assert any(s.group == "price" for s in FEATURE_CATALOG)
+    assert all(s.tests and s.expected_range for s in FEATURE_CATALOG)
     with pytest.raises(ValueError):
         flow_feature_specs(("SPY",))
     entry = quote(0)

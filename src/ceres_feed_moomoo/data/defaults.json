@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "host": "127.0.0.1",
+  "port": 11111,
+  "connect_timeout_seconds": 5,
+  "snapshot_requests_per_window": 60,
+  "snapshot_window_ns": 30000000000,
+  "max_codes_per_request": 400,
+  "strikes_each_side": 5,
+  "strike_increment": "5",
+  "max_vendor_age_ns": 5000000000,
+  "index_codes": ["US..SPX", "US..VIX", "US..VIX9D", "US..VIX1D", "US..VIX3M"],
+  "sentinel_thresholds": {
+    "schema_version": "1.0.0",
+    "heartbeat_timeout_ns": 5000000000,
+    "quote_staleness_ns": 5000000000,
+    "clock_drift_limit_ns": 5000000000,
+    "feed_delay_limit_ns": 5000000000,
+    "event_time_gap_limit_ns": 5000000000,
+    "sequence_gap_limit": 0,
+    "cross_source_disagreement_limit": "1",
+    "queue_depth_limit": 0,
+    "minimum_disk_free_bytes": 0
+  }
+}

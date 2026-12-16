@@ -412,3 +412,106 @@ def test_sqlite_guard_owner_override_is_logged(
         require_safe_sqlite((3, 49, 1), owner_override=True)
     assert "Owner override accepted" in caplog.text
     assert "3.49.1" in caplog.text
+
+
+def scan_moomoo_feed_source(source: str) -> None:
+    """Check CERES source; SDK internals are outside this static scan."""
+    forbidden = (*FORBIDDEN_CAPABILITY_TOKENS, "trade", "order")
+    assert not any(token in normalize_identifier(source) for token in forbidden)
+    blocked_modules = (
+        (set(FORBIDDEN_BROKER_MODULES) - {"moomoo"})
+        | set(FORBIDDEN_NETWORK_MODULES)
+        | {"importlib", "builtins"}
+    )
+    blocked_names = {
+        "__import__",
+        "getattr",
+        "setattr",
+        "eval",
+        "exec",
+        "globals",
+        "locals",
+        "vars",
+        "__dict__",
+        "__getattribute__",
+        "__getattr__",
+    }
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name):
+            assert node.id not in blocked_names
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in blocked_names
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] not in blocked_modules | {"moomoo"}
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            assert module.split(".")[0] not in blocked_modules
+            if module == "moomoo" or module.startswith("moomoo."):
+                assert module == "moomoo" and node.level == 0
+                assert all(
+                    alias.name in {"OpenQuoteContext", "RET_OK", "SysConfig"}
+                    for alias in node.names
+                )
+
+
+@P1_AUTH_01
+def test_moomoo_live_feed_quote_only_source() -> None:
+    paths = sorted((SOURCE_ROOT / "ceres_feed_moomoo").rglob("*.py"))
+    assert paths, "the approved quote feed must have source to scan"
+    for path in paths:
+        scan_moomoo_feed_source(path.read_text(encoding="utf-8"))
+
+
+@P1_AUTH_01
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from moomoo import *",
+        "import moomoo as sdk",
+        "from moomoo import OpenSecTradeContext as Context",
+        "from moomoo import OpenFutureTradeContext",
+        "from moomoo import OpenCryptoTradeContext",
+        "from moomoo.trade.open_trade_context import OpenSecTradeContext",
+        "from moomoo import SecurityFirm",
+        "from moomoo import OpenSecTradeContext, SysConfig",
+        "ctx.place_order()",
+        "ctx.modify_order()",
+        "ctx.cancel_order()",
+        "ctx.unlock_trade()",
+        "ctx.placeOrder()",
+        "from moomoo import unknown_api",
+        "from moomoo.quote.open_quote_context import OpenQuoteContext",
+        "from moomoo import __dict__",
+        "__import__('moomoo')",
+        "import importlib",
+        "from importlib import import_module as load",
+        "getattr(ctx, operation)()",
+        "ctx.__getattribute__(operation)()",
+        "ctx.__dict__[operation]()",
+        "globals()[operation]()",
+        "eval(operation)",
+        "import requests",
+        "from socket import socket",
+        "import ibapi",
+    ],
+)
+def test_moomoo_scan_probes_reject_unsafe_source(source: str) -> None:
+    with pytest.raises(AssertionError):
+        scan_moomoo_feed_source(source)
+
+
+@P1_AUTH_01
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from moomoo import OpenQuoteContext, RET_OK",
+        "from moomoo import OpenQuoteContext as QuoteContext",
+        "from moomoo import SysConfig",
+        "ctx.get_market_snapshot(codes)",
+        "ctx.get_stock_quote(codes)",
+        "ctx.close()",
+    ],
+)
+def test_moomoo_scan_probes_allow_quote_source(source: str) -> None:
+    scan_moomoo_feed_source(source)
