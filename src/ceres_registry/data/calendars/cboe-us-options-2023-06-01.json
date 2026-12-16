@@ -1,0 +1,64 @@
+{
+  "registry_version": "1",
+  "calendar_id": "cboe-us-options:2023-06-01",
+  "series_id": "cboe-us-options",
+  "revision_id": "cboe-us-options:2023-06-01",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2023-06-01",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "effective_to_local": {
+    "date": "2026-01-01",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "coverage_start": "2023-06-01",
+  "coverage_end": "2026-01-01",
+  "holiday_list": "unknown",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "todo-verify",
+  "holiday_fact_id": "cboe-us-options.holidays",
+  "holiday_note": "TODO: verify. The Cboe options holiday CSV accessed 2026-12-16 lists 2026-01-01 onward only. No complete official 2023-2025 holiday table was retrieved, so this revision does not apply a holiday list.",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "todo-verify",
+      "fact_id": "cboe-index.rth",
+      "windows": [],
+      "note": "TODO: verify. The current Cboe hours page was not confirmed as the 2023-2025 regular session."
+    },
+    {
+      "kind": "gth",
+      "status": "todo-verify",
+      "fact_id": "cboe-index.gth",
+      "windows": [],
+      "note": "TODO: verify. Global Trading Hours for 2023-2025 were not on the holiday CSV."
+    },
+    {
+      "kind": "curb",
+      "status": "todo-verify",
+      "fact_id": "cboe-index.curb",
+      "windows": [],
+      "note": "TODO: verify. Curb hours for 2023-2025 were not on the holiday CSV."
+    },
+    {
+      "kind": "overnight",
+      "status": "todo-verify",
+      "fact_id": "cboe-index.overnight",
+      "windows": [],
+      "note": "TODO: verify. No overnight session was confirmed for 2023-2025."
+    }
+  ],
+  "holidays": [],
+  "session_exceptions": [],
+  "citations": [
+    {
+      "url": "https://www.cboe.com/us/options/holidays/csv/",
+      "accessed": "2026-12-16",
+      "quote": "The generated Cboe options holiday CSV lists holidays from 2026-01-01. It does not list 2023, 2024, or 2025."
+    }
+  ],
+  "evidence_note": "Coverage revision from 2023-06-01 through 2026-01-01, when cboe-us-options:2026 begins. Holiday list is TODO: verify because the official CSV does not cover this window."
+}

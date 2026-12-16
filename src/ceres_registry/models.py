@@ -30,6 +30,9 @@ _ALLOWED_HOSTS = frozenset(
         "www.cmegroup.com",
         "www.nyse.com",
         "www.nasdaq.com",
+        "ir.theice.com",
+        "nasdaqtrader.com",
+        "www.nasdaqtrader.com",
     }
 )
 
