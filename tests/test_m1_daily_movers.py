@@ -27,6 +27,7 @@ from ceres_contracts.storage_contracts import (  # noqa: E402
     StorageRecord,
     value_body_digest,
 )
+from ceres_features.ood import NoveltyConfig  # noqa: E402
 from ceres_feed_thetadata.models import EodBar  # noqa: E402
 from ceres_ranking import (  # noqa: E402
     MOVER_FEATURE_SPECS,
@@ -588,6 +589,81 @@ def test_unrecognized_record_is_counted() -> None:
     )
     assert "UNSUPPORTED_RECORD" in snapshot.skipped_reasons
     assert all(row.tradability == "active" for row in snapshot.rows)
+
+
+def test_storage_envelope_cutoff_is_not_dropped() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    spy_days = _sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = _sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    board = _board("SPY", as_of)
+    stored = [
+        _storage(bar)
+        for bar in (
+            *_series("SPY", spy_days, start="400", step="1"),
+            *_series("QQQ", qqq_days, start="500", step="0.10"),
+        )
+    ]
+    held = f"bar:spy-{board.isoformat()}"
+    delayed = [
+        (
+            record.model_copy(update={"available_time_utc": as_of + 1})
+            if record.record_id == held
+            else record
+        )
+        for record in stored
+    ]
+    held_record = next(record for record in delayed if record.record_id == held)
+    body = json.loads(held_record.value_body_json or "")
+    assert held_record.available_time_utc > body["available_time_utc"]
+    snapshot = rank_daily_movers(
+        delayed,
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+    )
+    spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+    assert spy.session_date == board
+    assert spy.precedence_code == "STALE_PRIMARY"
+    assert spy.session_return is None
+
+
+def test_short_novelty_window_keeps_the_baseline_history() -> None:
+    registry = load_registry()
+    as_of = _as_of(dt.date(2027, 3, 2))
+    config = load_ranking_config().model_copy(
+        update={
+            "novelty": NoveltyConfig(
+                minimum_samples=10,
+                window=10,
+                abs_modified_z_limit=Decimal("3.5"),
+            )
+        }
+    )
+    snapshot = rank_daily_movers(
+        [
+            *_series(
+                "SPY",
+                _sessions("SPY", as_of, dt.date(2026, 12, 15)),
+                start="400",
+                step="1",
+            ),
+            *_series(
+                "QQQ",
+                _sessions("QQQ", as_of, dt.date(2026, 12, 15)),
+                start="500",
+                step="0.10",
+            ),
+        ],
+        registry=registry,
+        as_of_utc=as_of,
+        correlation_id="correlation-m1",
+        config=config,
+    )
+    spy = next(row for row in snapshot.rows if row.canonical_symbol == "SPY")
+    assert spy.tradability == "active"
+    assert spy.session_return is not None
+    assert "INSUFFICIENT_HISTORY" not in spy.reason_codes
 
 
 def test_ranking_defaults_ship_in_the_wheel(tmp_path: Path) -> None:

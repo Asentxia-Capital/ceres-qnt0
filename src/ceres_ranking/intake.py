@@ -166,6 +166,18 @@ def intake_storage_record(record: StorageRecord) -> Intake:
         return Intake(symbol=record.canonical_symbol, reason="SYMBOL_MISMATCH")
     if parsed.symbol == "" and claimed:
         return Intake(symbol=claimed, reason=parsed.reason)
+    if (
+        parsed.bar is not None
+        and record.available_time_utc > parsed.bar.available_time_utc
+    ):
+        # Replay admits a stored record at the envelope time. A later envelope
+        # cutoff must not be replaced by the earlier value-body stamp.
+        return Intake(
+            symbol=parsed.symbol,
+            bar=parsed.bar.model_copy(
+                update={"available_time_utc": record.available_time_utc}
+            ),
+        )
     return parsed
 
 

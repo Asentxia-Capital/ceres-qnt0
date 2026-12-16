@@ -352,18 +352,7 @@ def _rank_symbol(
             engine_codes=_engine_for(reason),
             skipped_reasons=skips,
         )
-    window = days[-(config.novelty.window + 2) :]
-    if len(window) < minimum:
-        return _abstain(
-            symbol=symbol,
-            source_symbol=source_symbol,
-            session_date=window[-1][0] if window else None,
-            session=session_name,
-            reasons=("INSUFFICIENT_HISTORY",),
-            revision=revision,
-            engine_codes=("CORE_INPUT_UNAVAILABLE",),
-            skipped_reasons=skips,
-        )
+    window = days
     visible: dict[dt.date, list[SessionBar]] = defaultdict(list)
     for item in usable:
         bar = item.bar
