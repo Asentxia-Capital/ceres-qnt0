@@ -135,8 +135,11 @@ class ThetaDataEodLoader:
             as_of_utc=as_of_utc,
         )
         url = build_url(self._config, path, query)
-        with self.gate, self.process_gate:
-            body = self._transport(url)
+        if self._transport is _loopback_get:
+            body = _loopback_get(url, loader_gate=self.gate)
+        else:
+            with self.gate, self.process_gate:
+                body = self._transport(url)
         rows = _decode_rows(body)
         if not rows:
             raise LoaderError("empty-report")

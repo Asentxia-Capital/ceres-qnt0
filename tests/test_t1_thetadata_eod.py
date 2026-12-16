@@ -1131,6 +1131,36 @@ def test_loaders_share_one_in_flight_gate() -> None:
     assert len(entered) == 5
 
 
+def test_loopback_get_takes_both_in_flight_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ceres_feed_thetadata import client as client_module
+
+    loader_gate = InFlightGate(1)
+    seen: dict[str, int] = {}
+
+    def fake_build_opener(*_args: object, **_kwargs: object) -> object:
+        seen["loader"] = loader_gate.current
+        seen["process"] = client_module._PROCESS_GATE.current
+        raise LoaderError("terminal-request-failed")
+
+    monkeypatch.setattr(client_module, "build_opener", fake_build_opener)
+    with pytest.raises(LoaderError, match="terminal-request-failed"):
+        _loopback_get(
+            "http://127.0.0.1:25503/v3/option/history/eod",
+            timeout_seconds=1,
+            loader_gate=loader_gate,
+        )
+    assert seen == {"loader": 1, "process": 1}
+    assert loader_gate.current == 0
+    with pytest.raises(LoaderError, match="in-flight-ungated"):
+        client_module._loopback_transfer(
+            "http://127.0.0.1:25503/v3/option/history/eod",
+            1,
+            loader_gate,
+        )
+
+
 def test_loopback_get_is_not_exported() -> None:
     import ceres_feed_thetadata as feed
 

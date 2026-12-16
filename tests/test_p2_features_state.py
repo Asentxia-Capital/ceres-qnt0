@@ -1386,6 +1386,80 @@ def test_empty_non_bar_capability_is_a_stream_mismatch(
     assert result.market_state.tradability == "abstain"
 
 
+def test_installed_layout_rejects_a_missing_registry(tmp_path: Path) -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    site = tmp_path / "site-packages"
+    shutil.copytree(
+        ROOT / "src" / "ceres_features",
+        site / "ceres_features",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("schema_version: '1.0.0'\nrecords: []\n", encoding="utf-8")
+    blank = tmp_path / "blank.yaml"
+    blank.write_text(" \n", encoding="utf-8")
+    script = tmp_path / "check_registry.py"
+    script.write_text(
+        "\n".join(
+            (
+                "import inspect",
+                "import os",
+                "from pathlib import Path",
+                "from ceres_features.models import FeatureIntegrityError",
+                "from ceres_features.state_engine import (",
+                "    assemble_prepared,",
+                "    registered_entitlement_policies,",
+                "    repo_entitlement_registry_path,",
+                "    set_entitlement_registry_path,",
+                ")",
+                "import test_p2_features_state as tests",
+                "anchor = repo_entitlement_registry_path",
+                "here = Path(inspect.getfile(anchor)).resolve()",
+                "assert 'site-packages' in here.parts, here",
+                "try:",
+                "    assemble_prepared(tests.prepared())",
+                "except FeatureIntegrityError as exc:",
+                "    assert str(exc) == 'entitlement-registry-missing'",
+                "else:",
+                "    raise SystemExit('missing registry published')",
+                "for label in ('CERES_EMPTY', 'CERES_BLANK'):",
+                "    try:",
+                "        registered_entitlement_policies(Path(os.environ[label]))",
+                "    except FeatureIntegrityError as exc:",
+                "        assert str(exc) == 'entitlement-registry-missing', label",
+                "    else:",
+                "        raise SystemExit(label)",
+                "set_entitlement_registry_path(Path(os.environ['CERES_REGISTRY']))",
+                "policies = registered_entitlement_policies()",
+                "assert 'entitlement:fred-risk-free' in policies",
+                "opened = assemble_prepared(tests.prepared())",
+                "assert opened.feature_set is not None",
+            )
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(site), str(ROOT / "src"), str(ROOT / "tests"))
+    )
+    env["CERES_EMPTY"] = str(empty)
+    env["CERES_BLANK"] = str(blank)
+    env["CERES_REGISTRY"] = str(ROOT / "config" / "entitlements.yaml")
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+
+
 def test_deterministic_modules_do_not_read_the_wall_clock() -> None:
     for name in ("ood.py", "state_engine.py"):
         source = (ROOT / "src" / "ceres_features" / name).read_text(encoding="utf-8")

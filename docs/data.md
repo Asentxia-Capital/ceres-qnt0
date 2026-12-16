@@ -344,8 +344,21 @@ baseline may substitute for that lineage.
 
 **Owner-revisitable default (Dec 16, 2026)** — Market-state quality is amber,
 not green, when tradability is degraded. A single entitlement policy that is
-not in `config/entitlements.yaml` abstains and does not publish a FeatureSet,
-the same way mixed entitlements abstain. Both are safe-side defaults.
+not in the configured entitlement registry abstains and does not publish a
+FeatureSet, the same way mixed entitlements abstain. Both are safe-side
+defaults. The registry location is explicit: an argument, a settings path,
+or the checkout default `config/entitlements.yaml`. A missing or empty
+registry raises `entitlement-registry-missing`. An installed copy does not
+carry `config/` and must be given the path.
+
+**VERIFIED (implementation, Dec 16, 2026)** — Each stream stores at most four
+retention windows of positive revision high-water marks
+(`4 * max_retained_observations_per_stream`). Marks for records still in the
+live window, the retained superseded keys, or the missing-body keys are kept
+first, so a later revision below the highest one seen is still refused.
+Room left in the cap keeps the most recently retired marks. Older retired
+marks are dropped and can no longer refuse a later row. A revision of zero
+is not stored.
 
 **PROPOSAL** — Data Sentinel states apply per dependency:
 

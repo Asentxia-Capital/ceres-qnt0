@@ -41,12 +41,54 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_feed_unusual_whales",
     )
 )
-# Each package's own read client may import urllib. No other file may.
-# ThetaData uses it for the loopback free end-of-day GET. Unusual Whales
-# uses it for the one flow-alert GET. socket, httpx, and requests stay banned.
-SANCTIONED_TRANSPORTS = {
-    "ceres_feed_thetadata/client.py": "urllib",
-    "ceres_feed_unusual_whales/client.py": "urllib",
+# Exact transport imports. One extra urllib import in either client fails.
+# `from urllib.parse` stays allowed only for parser names, never request
+# functions. socket, httpx, and requests stay banned in every file.
+PARSE_IMPORT_NAMES = frozenset(
+    {
+        "DefragResult",
+        "ParseResult",
+        "SplitResult",
+        "parse_qs",
+        "parse_qsl",
+        "quote",
+        "quote_plus",
+        "unquote",
+        "unquote_plus",
+        "urldefrag",
+        "urlencode",
+        "urljoin",
+        "urlparse",
+        "urlsplit",
+        "urlunparse",
+        "urlunsplit",
+    }
+)
+REQUEST_IMPORT_NAMES = frozenset(
+    {
+        "HTTPRedirectHandler",
+        "HTTPSHandler",
+        "HTTPHandler",
+        "OpenerDirector",
+        "ProxyHandler",
+        "Request",
+        "URLopener",
+        "build_opener",
+        "install_opener",
+        "urlopen",
+        "urlretrieve",
+    }
+)
+SANCTIONED_URLLIB_IMPORTS = {
+    "ceres_feed_thetadata/client.py": {
+        "from urllib.request import "
+        "HTTPRedirectHandler, ProxyHandler, Request, build_opener": 1,
+    },
+    "ceres_feed_unusual_whales/client.py": {
+        "import urllib.error": 1,
+        "import urllib.parse": 1,
+        "import urllib.request": 1,
+    },
 }
 FORBIDDEN_CAPABILITY_TOKENS = (
     "transmit",
@@ -184,6 +226,49 @@ def test_negative_capability_scan() -> None:
         scan_source_tree(source_dir)
 
 
+def urllib_import_signature(node: ast.AST) -> str | None:
+    """Canonical text of one urllib import, or None for other imports."""
+    if isinstance(node, ast.Import):
+        names = tuple(alias.name for alias in node.names)
+        if any(name == "urllib" or name.startswith("urllib.") for name in names):
+            return "import " + ", ".join(names)
+        return None
+    if not isinstance(node, ast.ImportFrom) or not node.module:
+        return None
+    if node.module != "urllib" and not node.module.startswith("urllib."):
+        return None
+    imported = tuple(alias.name for alias in node.names)
+    return f"from {node.module} import {', '.join(imported)}"
+
+
+def accept_urllib_import(
+    relative_key: str, node: ast.AST, counts: dict[str, int]
+) -> bool:
+    """Allow one exact transport import, or a parser-only urllib.parse import.
+
+    Returns False when the node is not a urllib import. An extra urllib
+    import, or a request function imported from urllib.parse, raises.
+    """
+    signature = urllib_import_signature(node)
+    if signature is None:
+        return False
+    if signature.startswith("from urllib.parse import "):
+        names = signature.removeprefix("from urllib.parse import ").split(", ")
+        if any(
+            name in REQUEST_IMPORT_NAMES or name not in PARSE_IMPORT_NAMES
+            for name in names
+        ):
+            raise AssertionError(signature)
+        return True
+    allowed = SANCTIONED_URLLIB_IMPORTS.get(relative_key, {})
+    limit = allowed.get(signature, 0)
+    seen = counts.get(signature, 0)
+    if seen >= limit:
+        raise AssertionError(signature)
+    counts[signature] = seen + 1
+    return True
+
+
 def scan_source_tree(source_dir: Path) -> None:
     forbidden_operations = set(FORBIDDEN_CAPABILITY_TOKENS)
 
@@ -228,6 +313,7 @@ def scan_source_tree(source_dir: Path) -> None:
             token in normalized_source for token in FORBIDDEN_CAPABILITY_TOKENS
         )
         tree = ast.parse(source)
+        import_counts: dict[str, int] = {}
         for node in ast.walk(tree):
             if isinstance(
                 node,
@@ -268,18 +354,18 @@ def scan_source_tree(source_dir: Path) -> None:
                     ):
                         assert_allowed_identifier(keyword.arg)
             if isinstance(node, ast.Import):
+                if accept_urllib_import(relative_key, node, import_counts):
+                    continue
                 modules = [alias.name.split(".")[0] for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                modules = (
-                    [] if node.module == "urllib.parse" else [node.module.split(".")[0]]
-                )
+                if accept_urllib_import(relative_key, node, import_counts):
+                    continue
+                modules = [node.module.split(".")[0]]
                 for alias in node.names:
                     assert_allowed_identifier(alias.name)
             else:
                 continue
-            sanctioned = SANCTIONED_TRANSPORTS.get(relative_key)
-            allowed_modules = set() if sanctioned is None else {sanctioned}
-            assert not (set(modules) - allowed_modules) & (
+            assert not set(modules) & (
                 set(FORBIDDEN_BROKER_MODULES) | set(FORBIDDEN_NETWORK_MODULES)
             )
 
@@ -524,3 +610,50 @@ def test_moomoo_scan_probes_reject_unsafe_source(source: str) -> None:
 )
 def test_moomoo_scan_probes_allow_quote_source(source: str) -> None:
     scan_moomoo_feed_source(source)
+
+
+def scan_import_text(relative_key: str, source: str) -> None:
+    counts: dict[str, int] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            accept_urllib_import(relative_key, node, counts)
+
+
+@P1_AUTH_01
+def test_extra_urllib_import_in_a_client_fails() -> None:
+    theta = (SOURCE_ROOT / "ceres_feed_thetadata" / "client.py").read_text(
+        encoding="utf-8"
+    )
+    whales = (SOURCE_ROOT / "ceres_feed_unusual_whales" / "client.py").read_text(
+        encoding="utf-8"
+    )
+    scan_import_text("ceres_feed_thetadata/client.py", theta)
+    scan_import_text("ceres_feed_unusual_whales/client.py", whales)
+    with pytest.raises(AssertionError, match="urllib.robotparser"):
+        scan_import_text(
+            "ceres_feed_thetadata/client.py",
+            theta + "\nimport urllib.robotparser\n",
+        )
+    with pytest.raises(AssertionError, match="urllib.request"):
+        scan_import_text(
+            "ceres_feed_unusual_whales/client.py",
+            whales + "\nimport urllib.request\n",
+        )
+
+
+@P1_AUTH_01
+def test_urllib_parse_cannot_import_request_functions() -> None:
+    with pytest.raises(AssertionError, match="urlopen"):
+        scan_import_text(
+            "ceres_registry/models.py",
+            "from urllib.parse import urlopen\n",
+        )
+    with pytest.raises(AssertionError, match="Request"):
+        scan_import_text(
+            "ceres_feed_thetadata/client.py",
+            "from urllib.parse import Request\n",
+        )
+    scan_import_text(
+        "ceres_registry/models.py",
+        "from urllib.parse import urlparse\n",
+    )

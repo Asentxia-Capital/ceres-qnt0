@@ -249,28 +249,28 @@ class FlowClient:
             newer_than_utc=newer_than_utc,
             older_than_utc=older_than_utc,
         )
-        delay_ns = admitted.delay_ns
-        secret = load_credential(self._config.api_key_env, environ, credential_file)
-        url = _flow_url(
-            self._config,
-            ticker,
-            newer_than_utc,
-            older_than_utc,
-        )
-        assert_official_url(url)
-        if secret and secret in url:
-            raise FlowError("request-failed")
-        prepared = PreparedGet(
-            "GET",
-            url,
-            (
-                ("Accept", "application/json"),
-                ("Authorization", "Bearer " + secret),
-            ),
-            self._config.timeout_seconds,
-            self._config.max_response_bytes,
-        )
         try:
+            delay_ns = admitted.delay_ns
+            secret = load_credential(self._config.api_key_env, environ, credential_file)
+            url = _flow_url(
+                self._config,
+                ticker,
+                newer_than_utc,
+                older_than_utc,
+            )
+            assert_official_url(url)
+            if secret and secret in url:
+                raise FlowError("request-failed")
+            prepared = PreparedGet(
+                "GET",
+                url,
+                (
+                    ("Accept", "application/json"),
+                    ("Authorization", "Bearer " + secret),
+                ),
+                self._config.timeout_seconds,
+                self._config.max_response_bytes,
+            )
             with PROCESS_IN_FLIGHT, self._gate:
                 self._budget.reserve()
                 try:
@@ -284,15 +284,15 @@ class FlowClient:
                     raise
                 except Exception:
                     raise FlowError("request-failed") from None
+            return _interpret(
+                response,
+                as_of_utc,
+                self._config.max_response_bytes,
+                delay_ns,
+                ticker,
+            )
         finally:
             _retire_ticket(admitted.ticket)
-        return _interpret(
-            response,
-            as_of_utc,
-            self._config.max_response_bytes,
-            delay_ns,
-            ticker,
-        )
 
 
 def _flow_url(

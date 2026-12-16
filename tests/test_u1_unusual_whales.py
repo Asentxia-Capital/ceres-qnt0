@@ -313,7 +313,7 @@ def test_package_is_in_the_wheel_and_the_auth_scan() -> None:
     auth = (ROOT / "tests" / "test_p1_auth.py").read_text(encoding="utf-8")
     block = auth.split("SCANNED_SOURCE_DIRS", 1)[1].split("FORBIDDEN", 1)[0]
     assert "ceres_feed_unusual_whales" in block
-    assert "SANCTIONED_TRANSPORTS" in auth
+    assert "SANCTIONED_URLLIB_IMPORTS" in auth
     assert "ceres_feed_unusual_whales/client.py" in auth
 
 
@@ -1083,6 +1083,20 @@ def test_classify_alert_requires_the_requested_ticker() -> None:
             availability_delay_ns=0,
             requested_ticker=None,
         )
+
+
+def test_credential_failure_retires_the_admission_ticket() -> None:
+    from ceres_feed_unusual_whales.client import _LIVE_TICKETS
+
+    before = dict(_LIVE_TICKETS)
+    client = _client()
+    with pytest.raises(FlowError, match="credential-missing"):
+        client.read_alerts(
+            as_of_utc=REGISTRY_AS_OF,
+            ticker="SPY",
+            environ={},
+        )
+    assert _LIVE_TICKETS == before
 
 
 def test_admission_ticket_is_single_use() -> None:
