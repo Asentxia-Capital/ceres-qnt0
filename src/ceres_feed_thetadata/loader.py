@@ -19,7 +19,7 @@ from ceres_contracts.provider_governance import (
 from ceres_contracts.storage_contracts import StorageRecord
 from ceres_registry import Registry
 
-from .availability import session_availability
+from .availability import open_session_dates, session_availability
 from .client import (
     INDEX_SYMBOLS,
     InFlightGate,
@@ -93,7 +93,7 @@ class ThetaDataEodLoader:
     ) -> tuple[EodBar, ...]:
         if not isinstance(correlation_id, str) or not correlation_id.strip():
             raise LoaderError("correlation-missing")
-        delay_seconds = self._admit(
+        delay_seconds, publication_local = self._admit(
             as_of_utc=as_of_utc,
             start_date=start_date,
             end_date=end_date,
@@ -122,10 +122,20 @@ class ThetaDataEodLoader:
                 query["strike"] = strike
             if right is not None:
                 query["right"] = right
+        open_days = open_session_dates(
+            self._registry,
+            canonical_symbol,
+            symbol,
+            start_date,
+            end_date,
+            as_of_utc=as_of_utc,
+        )
         url = build_url(self._config, path, query)
         with self.gate:
             body = self._transport(url)
         rows = _decode_rows(body)
+        if not rows:
+            raise LoaderError("empty-report")
         bars = [
             self._bar(
                 row,
@@ -138,6 +148,7 @@ class ThetaDataEodLoader:
                 as_of_utc=as_of_utc,
                 received_time_utc=received_time_utc,
                 delay_seconds=delay_seconds,
+                publication_local=publication_local,
             )
             for row in rows
         ]
@@ -153,6 +164,10 @@ class ThetaDataEodLoader:
                 ),
             )
         )
+        _require_unique(ordered)
+        present = {bar.session_date for bar in ordered}
+        if any(day not in present for day in open_days):
+            raise LoaderError("partial-report")
         return tuple(
             replace(bar, sequence_number=index) for index, bar in enumerate(ordered)
         )
@@ -161,18 +176,9 @@ class ThetaDataEodLoader:
         if not correlation_id:
             raise LoaderError("correlation-missing")
         policy = self._entitlement().entitlement_policy
-        identity = "-".join(
-            (
-                bar.canonical_symbol.lower(),
-                bar.session_date.strftime("%Y%m%d"),
-                "none" if bar.expiration is None else bar.expiration.strftime("%Y%m%d"),
-                "none" if bar.right is None else bar.right,
-                str(bar.sequence_number),
-            )
-        )
         return MarketEvent(
             schema_version="1.0.0",
-            event_id=f"bar:{identity}",
+            event_id=contract_event_id(bar),
             correlation_id=correlation_id,
             event_type="bar",
             source="thetadata",
@@ -192,8 +198,12 @@ class ThetaDataEodLoader:
         self,
         bar: EodBar,
         correlation_id: str,
+        *,
+        as_of_utc: int,
     ) -> StorageRecord:
         """In-memory normalized envelope. This method does not write storage."""
+        if not self._entitlement().allows_storage(as_of_utc):
+            raise LoaderError("storage-refused")
         event = self.to_market_event(bar, correlation_id)
         return StorageRecord(
             schema_version="1.0.0",
@@ -221,7 +231,7 @@ class ThetaDataEodLoader:
         as_of_utc: int,
         start_date: dt.date,
         end_date: dt.date,
-    ) -> int:
+    ) -> tuple[int, str]:
         if end_date < start_date:
             raise LoaderError("invalid-range")
         try:
@@ -273,13 +283,32 @@ class ThetaDataEodLoader:
         if (
             entitlement.trading != "forbidden"
             or entitlement.redistribution_right != "denied"
-            or entitlement.provider_payload_right == "allowed"
+            or entitlement.provider_payload_right != "denied"
             or entitlement.delay_seconds != feed.delay_seconds
         ):
             raise LoaderError("entitlement-refused")
         if not entitlement.reviewed_at_utc <= as_of_utc < entitlement.expires_at_utc:
             raise LoaderError("source-not-effective")
-        return feed.delay_seconds
+        publication = contract.report_publication_local
+        if publication is None:
+            raise LoaderError("publication-missing")
+        for field_name in ("event_time_utc", "provider_time_utc"):
+            mapping = next(
+                (
+                    item
+                    for item in contract.mappings
+                    if item.canonical_field == field_name
+                ),
+                None,
+            )
+            if (
+                mapping is None
+                or mapping.mapping_kind != "session-date"
+                or mapping.precision != "date-only"
+                or mapping.timezone != "America/New_York"
+            ):
+                raise LoaderError("timestamp-contract-mismatch")
+        return feed.delay_seconds, publication
 
     def _entitlement(self):
         matches = [
@@ -304,6 +333,7 @@ class ThetaDataEodLoader:
         as_of_utc: int,
         received_time_utc: int,
         delay_seconds: int,
+        publication_local: str,
     ) -> EodBar:
         if asset == "option":
             _require_fields(row, _OPTION_FIELDS)
@@ -326,13 +356,20 @@ class ThetaDataEodLoader:
         session_date = _report_date(row["created"])
         if session_date < start_date or session_date > end_date:
             raise LoaderError("report-outside-range")
+        open_price = _decimal(row["open"])
+        high = _decimal(row["high"])
+        low = _decimal(row["low"])
+        close = _decimal(row["close"])
+        _require_ohlc(open_price, high, low, close)
         availability = session_availability(
             self._registry,
             canonical_symbol,
             session_date,
+            vendor_symbol=symbol,
             as_of_utc=as_of_utc,
             delay_seconds=delay_seconds,
             received_time_utc=received_time_utc,
+            publication_local=publication_local,
         )
         return EodBar(
             asset=asset,
@@ -342,21 +379,74 @@ class ThetaDataEodLoader:
             expiration=row_expiration,
             strike=strike,
             right=right if isinstance(right, str) else None,
-            open=_decimal(row["open"]),
-            high=_decimal(row["high"]),
-            low=_decimal(row["low"]),
-            close=_decimal(row["close"]),
+            open=open_price,
+            high=high,
+            low=low,
+            close=close,
             volume=_count(row["volume"]),
             vendor_count=_count(row["count"]),
             close_utc=availability.close_utc,
             next_rth_open_utc=availability.next_rth_open_utc,
             formula_time_utc=availability.formula_time_utc,
-            event_time_utc=availability.close_utc,
-            provider_time_utc=availability.close_utc,
+            event_time_utc=availability.session_date_utc,
+            provider_time_utc=availability.session_date_utc,
             received_time_utc=received_time_utc,
             available_time_utc=availability.available_time_utc,
             sequence_number=0,
         )
+
+
+def contract_event_id(bar: EodBar) -> str:
+    """Identity of one contract session. A per-request sequence is not part of it."""
+    expiration = "none" if bar.expiration is None else bar.expiration.strftime("%Y%m%d")
+    strike = "none" if bar.strike is None else _plain_decimal(bar.strike)
+    right = bar.right or "none"
+    identity = "-".join(
+        (
+            bar.asset,
+            bar.source_symbol,
+            bar.session_date.strftime("%Y%m%d"),
+            expiration,
+            strike,
+            right,
+        )
+    )
+    return f"bar:{identity}"
+
+
+def _require_unique(bars: tuple[EodBar, ...]) -> None:
+    seen: set[tuple[dt.date, dt.date | None, str, str, str]] = set()
+    for bar in bars:
+        key = (
+            bar.session_date,
+            bar.expiration,
+            "none" if bar.strike is None else _plain_decimal(bar.strike),
+            bar.right or "none",
+            bar.source_symbol,
+        )
+        if key in seen:
+            raise LoaderError("duplicate-row")
+        seen.add(key)
+
+
+def _require_ohlc(
+    open_price: Decimal, high: Decimal, low: Decimal, close: Decimal
+) -> None:
+    if (
+        high < low
+        or high < open_price
+        or high < close
+        or low > open_price
+        or low > close
+    ):
+        raise LoaderError("invalid-bar")
+
+
+def _plain_decimal(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _refuse_network(_url: str) -> bytes:

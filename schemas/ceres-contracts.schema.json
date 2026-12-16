@@ -3136,6 +3136,18 @@
           "title": "Record Type",
           "type": "string"
         },
+        "report_publication_local": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Report Publication Local"
+        },
         "reviewed_at_utc": {
           "maximum": 9223372036854775807,
           "minimum": 0,

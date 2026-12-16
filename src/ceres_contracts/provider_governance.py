@@ -518,6 +518,7 @@ class ProviderTimestampContract(CeresBaseModel):
     mappings: tuple[TimestampMapping, ...]
     strict_replay_eligible: bool = Field(strict=True)
     availability_delay_seconds: int = Field(default=0, strict=True, ge=0)
+    report_publication_local: str | None = None
     unknown_intraday_availability: Literal["exclude-from-strict-replay"]
     verification_status: VerificationStatus
     evidence_refs: tuple[StrippedNonEmpty, ...]
@@ -528,6 +529,12 @@ class ProviderTimestampContract(CeresBaseModel):
     def validate_contract(self) -> ProviderTimestampContract:
         if self.expires_at_utc <= self.reviewed_at_utc:
             raise ValueError("expires_at_utc must follow reviewed_at_utc")
+        if self.report_publication_local is not None:
+            _require_hhmm(self.report_publication_local)
+        if self.source == "thetadata" and self.report_publication_local is None:
+            raise ValueError(
+                "thetadata availability requires a report publication time"
+            )
         fields = [mapping.canonical_field for mapping in self.mappings]
         if len(fields) != len(set(fields)):
             raise ValueError("timestamp canonical fields must be unique")
@@ -651,6 +658,22 @@ class ProviderTimestampContract(CeresBaseModel):
             and self.verification_status in APPROVED_VERIFICATION_STATUSES
             and self.reviewed_at_utc <= as_of_utc < self.expires_at_utc
         )
+
+
+def _require_hhmm(value: str) -> None:
+    hour_text, separator, minute_text = value.partition(":")
+    if (
+        separator != ":"
+        or not hour_text.isdigit()
+        or not minute_text.isdigit()
+        or len(minute_text) != 2
+        or not 1 <= len(hour_text) <= 2
+    ):
+        raise ValueError("report publication must be HH:MM")
+    hour = int(hour_text)
+    minute = int(minute_text)
+    if hour > 23 or minute > 59:
+        raise ValueError("report publication is out of range")
 
 
 class TimestampContractRegistry(CeresBaseModel):

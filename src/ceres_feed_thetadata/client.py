@@ -6,10 +6,15 @@ import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import SplitResult, urlencode, urlsplit
+from urllib.request import (
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 
-from .models import LoaderError, TerminalConfig
+from .models import IN_FLIGHT_CEILING, LoaderError, TerminalConfig
 
 # Official v3 samples: http://127.0.0.1:25503/v3/{option,stock}/history/eod
 # Subscriptions: FREE historical access is the EOD report for stocks and options.
@@ -36,13 +41,14 @@ def load_terminal_config(path: Path | None = None) -> TerminalConfig:
     payload = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise LoaderError("terminal-config-invalid")
+    limit = payload["max_in_flight"]
+    if type(limit) is not int or not 1 <= limit <= IN_FLIGHT_CEILING:
+        raise LoaderError("in-flight-cap")
     config = TerminalConfig(
-        max_in_flight=payload["max_in_flight"],
+        max_in_flight=limit,
         terminal_host=payload["terminal_host"],
         terminal_port=payload["terminal_port"],
     )
-    if type(config.max_in_flight) is not int or config.max_in_flight < 1:
-        raise LoaderError("terminal-config-invalid")
     config.base_url()
     return config
 
@@ -81,14 +87,52 @@ class InFlightGate:
         self._slots.release()
 
 
-def loopback_get(url: str, timeout_seconds: float = 30) -> bytes:
-    """GET a loopback URL. Tests inject a transport instead of calling this."""
-    parsed = urlsplit(url)
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1":
+class _RefuseRedirect(HTTPRedirectHandler):
+    """A redirect leaves the requested free end-of-day path. Refuse it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        raise LoaderError("redirect-refused")
+
+
+def _require_loopback_eod(parsed: SplitResult) -> None:
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         raise LoaderError("terminal-host-refused")
+    if parsed.path not in FREE_EOD_PATHS:
+        raise LoaderError("paid-endpoint-refused")
+
+
+def loopback_get(url: str, timeout_seconds: float = 30) -> bytes:
+    """GET one free end-of-day report on loopback. Redirects are refused.
+
+    Tests inject a transport instead of calling this. Environment proxies are
+    not used. The response URL is checked again after the transfer.
+    """
+    _require_loopback_eod(urlsplit(url))
+    opener = build_opener(ProxyHandler({}), _RefuseRedirect())
     request = Request(url, method="GET")
-    with urlopen(request, timeout=timeout_seconds) as response:
-        body = response.read()
+    try:
+        response = opener.open(request, timeout=timeout_seconds)
+    except LoaderError:
+        raise
+    except Exception:
+        raise LoaderError("terminal-request-failed") from None
+    with response:
+        body = _read_checked(response)
+    return body
+
+
+def _read_checked(response: object) -> bytes:
+    """Accept the body only when the final URL is still a free loopback report."""
+    final = response.geturl()  # type: ignore[attr-defined]
+    if not isinstance(final, str):
+        raise LoaderError("terminal-host-refused")
+    _require_loopback_eod(urlsplit(final))
+    body = response.read()  # type: ignore[attr-defined]
     if not isinstance(body, bytes):
         raise LoaderError("invalid-report")
     return body

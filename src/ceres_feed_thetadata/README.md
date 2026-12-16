@@ -19,11 +19,14 @@ fields (`bid`, `ask`, sizes, exchanges, and conditions). Raw response bytes
 are not retained.
 
 **VERIFIED (implementation)** — `available_time_utc` is the later of the next
-America/New_York RTH open from the registry calendar and the session close
-plus the declared delay on the `thetadata` free-plan row. The session close
-and the next open come from verified registry windows, including holidays and
-early closes. An unresolved window fails closed. Receipt cannot precede that
-instant. `as_of_utc` is injected and selects the registry revision.
+America/New_York RTH open from the registry calendar and the versioned
+`report_publication_local` on the timestamp contract plus the declared delay.
+The publication clock is the documented end-of-day generation time. It is not
+a constant in this package. The session close and the next open come from
+verified registry windows, including holidays and early closes. An unresolved
+window or a date outside calendar coverage fails closed. Receipt cannot
+precede availability. Event and provider times are the session date. `as_of_utc`
+is injected and selects the registry revision.
 
 **Owner-approved (Dec 16, 2026)** — At most four requests are in flight. The
 subscriptions page does not publish a FREE concurrency integer: the prose says

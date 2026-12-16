@@ -43,17 +43,24 @@ not connect to IBKR.
 
 **Owner-confirmed (Dec 14, 2026)** — ThetaData's enabled plan is the FREE
 plan: end of day only, history from 2023-06-01, a one-day delay, and no
-intraday. End-of-day data counts as available at the next America/New_York
-session, not at midnight UTC. Paid-only endpoints are refused.
+intraday. End-of-day data is available at the later of the next
+America/New_York RTH open and the versioned report publication time plus the
+declared delay, and not earlier than receipt. That publication time is 17:15
+ET on the session date, from the ThetaData end-of-day docs, and it lives on
+the timestamp contract rather than in loader code. This is not midnight UTC.
+Paid-only endpoints are refused.
 
 **VERIFIED (implementation)** — The free end-of-day loader sets
 `available_time_utc` to the later of the next America/New_York RTH open from
-the registry calendar and the session close plus the declared delay on the
-`thetadata` free-plan row. Receipt cannot precede that instant. The loader
-calls `require_registered_source` before a request, refuses dates before the
-row's history start, refuses paths other than the two FREE end-of-day
-reports, and keeps at most four requests in flight. It does not retain the
-raw response or the NBBO quote fields.
+the registry calendar and the timestamp contract's `report_publication_local`
+plus the declared delay on the `thetadata` free-plan row. Receipt cannot
+precede that instant. Event and provider times are the session date, not the
+close. The loader calls `require_registered_source` before a request, refuses
+dates before the row's history start, refuses paths other than the two FREE
+end-of-day reports, refuses an empty, partial, or duplicate report, and keeps
+at most four requests in flight. It does not retain the raw response or the
+NBBO quote fields. The packaged Cboe calendar does not cover 2023-06-01, so
+that history fails closed until coverage is extended.
 
 **TODO: verify** — Owner-run acceptance against a local Theta Terminal v3.
 The subscriptions page says both "20-requests/minute" in prose and "30

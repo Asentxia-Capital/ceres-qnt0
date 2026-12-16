@@ -9,6 +9,8 @@ from decimal import Decimal
 from typing import Literal
 
 Asset = Literal["stock", "option"]
+# Owner ceiling. The subscriptions page does not publish a FREE concurrency integer.
+IN_FLIGHT_CEILING = 4
 
 
 class LoaderError(ValueError):
@@ -20,6 +22,13 @@ class TerminalConfig:
     max_in_flight: int
     terminal_host: str
     terminal_port: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.max_in_flight) is not int
+            or not 1 <= self.max_in_flight <= IN_FLIGHT_CEILING
+        ):
+            raise LoaderError("in-flight-cap")
 
     def base_url(self) -> str:
         if self.terminal_host != "127.0.0.1":

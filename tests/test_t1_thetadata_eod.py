@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import sys
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -28,10 +29,19 @@ from ceres_feed_thetadata import (  # noqa: E402
     ThetaDataEodLoader,
     require_free_eod_path,
 )
-from ceres_feed_thetadata.client import load_terminal_config  # noqa: E402
+from ceres_feed_thetadata.client import (  # noqa: E402
+    _read_checked,
+    load_terminal_config,
+    loopback_get,
+)
 from ceres_feed_thetadata.loader import quoted_pairs  # noqa: E402
+from ceres_feed_thetadata.models import TerminalConfig  # noqa: E402
 from ceres_registry import UnverifiedFactError, load_registry  # noqa: E402
-from ceres_registry.timeutil import utc_ns_to_local  # noqa: E402
+from ceres_registry.timeutil import (  # noqa: E402
+    local_day_bounds,
+    local_to_utc_ns,
+    utc_ns_to_local,
+)
 from ceres_replay import (  # noqa: E402
     ReplayEngine,
     ReplayEvaluationContext,
@@ -252,14 +262,30 @@ def test_disabled_source_is_refused() -> None:
         )
 
 
+def _publication_local() -> str:
+    _entitlements, _capabilities, timestamps = _governance()
+    contract = next(item for item in timestamps.contracts if item.source == "thetadata")
+    assert contract.report_publication_local == "17:15"
+    return contract.report_publication_local
+
+
+def _published(day: dt.date) -> int:
+    return local_to_utc_ns(day, _publication_local(), NY)
+
+
 def test_weekend_holiday_half_day_and_dst_use_the_registry() -> None:
     friday, registry, as_of, url = _load_one(dt.date(2026, 7, 17), "SPX", "SPX")
     delay = _delay_ns()
+    friday_published = _published(friday.session_date)
+    session_start, _session_end = local_day_bounds(friday.session_date, NY)
+    assert friday.event_time_utc == session_start
+    assert friday.provider_time_utc == session_start
+    assert friday.event_time_utc < friday.close_utc
     assert friday.formula_time_utc == max(
-        friday.next_rth_open_utc, friday.close_utc + delay
+        friday.next_rth_open_utc, friday_published + delay
     )
     assert friday.formula_time_utc == friday.next_rth_open_utc
-    assert friday.next_rth_open_utc > friday.close_utc + delay
+    assert friday.next_rth_open_utc > friday_published + delay
     assert friday.available_time_utc == friday.formula_time_utc
     monday = utc_ns_to_local(friday.next_rth_open_utc, NY).date()
     assert monday == dt.date(2026, 7, 20)
@@ -285,14 +311,31 @@ def test_weekend_holiday_half_day_and_dst_use_the_registry() -> None:
     assert autumn.formula_time_utc == autumn.next_rth_open_utc
 
     regular, _, _, _ = _load_one(dt.date(2026, 7, 14), "SPX", "SPX")
-    assert regular.formula_time_utc == regular.close_utc + delay
+    regular_published = _published(regular.session_date)
+    assert regular.formula_time_utc == regular_published + delay
+    assert regular.formula_time_utc > regular.close_utc + delay
     assert regular.formula_time_utc > regular.next_rth_open_utc
 
-    half, _, _, half_url = _load_one(dt.date(2026, 12, 24), "QQQ", "QQQ", "stock")
+    half, registry, half_as_of, half_url = _load_one(
+        dt.date(2026, 12, 24), "QQQ", "QQQ", "stock"
+    )
     assert "/v3/stock/history/eod" in half_url
     assert half.formula_time_utc == half.next_rth_open_utc
     assert utc_ns_to_local(half.next_rth_open_utc, NY).date() == dt.date(2026, 12, 28)
-    assert half.close_utc < regular.close_utc or half.canonical_symbol == "QQQ"
+    calendar = registry.select_calendar("nasdaq-core", half_as_of)
+    early = next(
+        item
+        for item in calendar.document.session_exceptions
+        if item.date == "2026-12-24"
+    )
+    assert early.early_close is True
+    early_bounds = registry.rth_bounds_utc("QQQ", dt.date(2026, 12, 24), half_as_of)
+    full_bounds = registry.rth_bounds_utc("QQQ", dt.date(2026, 12, 16), half_as_of)
+    assert early_bounds is not None and full_bounds is not None
+    assert half.close_utc == early_bounds[1]
+    early_start, _early_end = local_day_bounds(dt.date(2026, 12, 24), NY)
+    full_start, _full_end = local_day_bounds(dt.date(2026, 12, 16), NY)
+    assert early_bounds[1] - early_start < full_bounds[1] - full_start
 
     def closed_transport(url: str) -> bytes:
         query = quoted_pairs(url)
@@ -319,7 +362,7 @@ def test_weekend_holiday_half_day_and_dst_use_the_registry() -> None:
                 correlation_id="correlation-t1",
                 expiration=dt.date(2026, 7, 17),
             )
-    with pytest.raises(UnverifiedFactError):
+    with pytest.raises(LoaderError, match="session-unverified"):
         closed.load(
             asset="option",
             symbol="SPX",
@@ -332,7 +375,7 @@ def test_weekend_holiday_half_day_and_dst_use_the_registry() -> None:
         )
 
 
-def test_in_flight_cap_is_four() -> None:
+def test_in_flight_cap_is_four(tmp_path: Path) -> None:
     config = load_terminal_config()
     assert config.max_in_flight == 4
     release = threading.Event()
@@ -346,23 +389,28 @@ def test_in_flight_cap_is_four() -> None:
             if len(entered) == 4:
                 held.set()
         release.wait(5)
-        return b"[]"
+        return json.dumps([_row(session)]).encode("utf-8")
 
     loader = _loader(transport)
     as_of = _as_of()
+    session = dt.date(2026, 7, 14)
+    bounds = load_registry().rth_bounds_utc("SPX", session, as_of)
+    assert bounds is not None
+    received = bounds[1]
     errors: list[BaseException] = []
 
     def run() -> None:
         try:
             loader.load(
-                asset="stock",
-                symbol="QQQ",
-                canonical_symbol="QQQ",
-                start_date=dt.date(2026, 12, 16),
-                end_date=dt.date(2026, 12, 16),
+                asset="option",
+                symbol="SPX",
+                canonical_symbol="SPX",
+                start_date=session,
+                end_date=session,
                 as_of_utc=as_of,
-                received_time_utc=as_of,
+                received_time_utc=received,
                 correlation_id="correlation-t1",
+                expiration=dt.date(2026, 7, 17),
             )
         except BaseException as error:  # noqa: BLE001
             errors.append(error)
@@ -382,9 +430,23 @@ def test_in_flight_cap_is_four() -> None:
     assert errors == []
     assert len(entered) == 5
     assert loader.gate.peak == 4
+    with pytest.raises(LoaderError, match="in-flight-cap"):
+        TerminalConfig(max_in_flight=8, terminal_host="127.0.0.1", terminal_port=25503)
+    overridden = tmp_path / "defaults.json"
+    overridden.write_text(
+        json.dumps(
+            {"max_in_flight": 8, "terminal_host": "127.0.0.1", "terminal_port": 25503}
+        ),
+        encoding="utf-8",
+    )
+    try:
+        with pytest.raises(LoaderError, match="in-flight-cap"):
+            load_terminal_config(overridden)
+    finally:
+        overridden.unlink()
 
 
-def _regular_pair(registry, as_of: int, delay: int):
+def _regular_pair(registry, as_of: int, delay: int, publication_local: str):
     day = dt.date(2027, 1, 4)
     previous = None
     while day < dt.date(2027, 6, 1):
@@ -396,16 +458,17 @@ def _regular_pair(registry, as_of: int, delay: int):
                 continue
             close = bounds[1]
             nxt = registry.next_rth_open_utc("SPX", close, as_of)
+            published = local_to_utc_ns(day, publication_local, NY)
         except (UnverifiedFactError, ValueError, LoaderError):
             previous = None
             day += dt.timedelta(days=1)
             continue
-        formula = max(nxt, close + delay)
-        if formula == close + delay and previous is not None:
+        formula = max(nxt, published + delay)
+        if formula == published + delay and previous is not None:
             prior_day, prior_close, prior_formula = previous
             if prior_day + dt.timedelta(days=1) == day and close <= prior_formula:
                 return prior_day, day, prior_close, close, prior_formula, formula
-        if formula == close + delay:
+        if formula == published + delay:
             previous = (day, close, formula)
         else:
             previous = None
@@ -557,7 +620,7 @@ def test_replay_hides_bars_until_available_time() -> None:
     as_of = _as_of()
     delay = _delay_ns()
     first, second, first_close, second_close, first_formula, second_formula = (
-        _regular_pair(registry, as_of, delay)
+        _regular_pair(registry, as_of, delay, _publication_local())
     )
     contract = next(item for item in timestamps.contracts if item.source == "thetadata")
     assert contract.reviewed_at_utc <= first_formula < contract.expires_at_utc
@@ -584,7 +647,6 @@ def test_replay_hides_bars_until_available_time() -> None:
     assert bars[1].available_time_utc == second_formula
     assert bars[0].received_time_utc == second_close
     assert first_close <= second_close
-    records = tuple(loader.to_storage_record(bar, "correlation-t1") for bar in bars)
     replay_entitlement = EntitlementRegistry(
         schema_version="1.0.0",
         records=(
@@ -600,6 +662,23 @@ def test_replay_hides_bars_until_available_time() -> None:
                 }
             ),
         ),
+    )
+    with pytest.raises(LoaderError, match="storage-refused"):
+        loader.to_storage_record(bars[0], "correlation-t1", as_of_utc=as_of)
+    storing = ThetaDataEodLoader(
+        capabilities=capabilities,
+        entitlements=replay_entitlement,
+        timestamps=timestamps,
+        registry=registry,
+        transport=transport,
+    )
+    records = tuple(
+        storing.to_storage_record(bar, "correlation-t1", as_of_utc=as_of)
+        for bar in bars
+    )
+    assert (
+        records[0].record_id
+        == storing.to_market_event(bars[0], "correlation-t1").event_id
     )
     authorization = SyntheticReplayAuthorization(
         schema_version="1.0.0",
@@ -647,6 +726,7 @@ def test_mapping_kind_stays_next_session() -> None:
     )
     assert available.mapping_kind == "next-session"
     assert "later of the next" in available.meaning
+    assert "report publication time" in available.meaning
     with pytest.raises(ValidationError):
         type(available).model_validate(
             {
@@ -654,3 +734,241 @@ def test_mapping_kind_stays_next_session() -> None:
                 "mapping_kind": "session-date-plus-declared-delay",
             }
         )
+
+
+def _open_load(body: bytes, start: dt.date, end: dt.date):
+    registry = load_registry()
+    as_of = _as_of()
+    bounds = registry.rth_bounds_utc("SPX", dt.date(2026, 7, 14), as_of)
+    assert bounds is not None
+    loader = _loader(lambda _url: body)
+    return loader.load(
+        asset="option",
+        symbol="SPX",
+        canonical_symbol="SPX",
+        start_date=start,
+        end_date=end,
+        as_of_utc=as_of,
+        received_time_utc=bounds[1],
+        correlation_id="correlation-t1",
+        expiration=dt.date(2026, 7, 17),
+    )
+
+
+def test_invalid_partial_empty_and_duplicate_reports_fail() -> None:
+    session = dt.date(2026, 7, 14)
+    with pytest.raises(LoaderError, match="empty-report"):
+        _open_load(b"[]", session, session)
+    with pytest.raises(LoaderError, match="invalid-bar"):
+        _open_load(
+            json.dumps([_row(session, high="0.40", low="1.00")]).encode(),
+            session,
+            session,
+        )
+    with pytest.raises(LoaderError, match="invalid-number"):
+        _open_load(
+            json.dumps([_row(session, close="-1")]).encode(),
+            session,
+            session,
+        )
+    with pytest.raises(LoaderError, match="duplicate-row"):
+        _open_load(
+            json.dumps([_row(session), _row(session, close="1.20")]).encode(),
+            session,
+            session,
+        )
+    with pytest.raises(LoaderError, match="partial-report"):
+        _open_load(
+            json.dumps([_row(session)]).encode(),
+            dt.date(2026, 7, 13),
+            dt.date(2026, 7, 17),
+        )
+
+
+def test_contract_ids_keep_strike_and_source_across_requests() -> None:
+    session = dt.date(2026, 7, 14)
+
+    def one(strike: str):
+        body = json.dumps([_row(session, strike=strike)]).encode()
+        bars = _open_load(body, session, session)
+        event = _loader(lambda _url: body).to_market_event(bars[0], "correlation-t1")
+        return bars[0], event
+
+    low_bar, low_event = one("5000")
+    high_bar, high_event = one("5100")
+    assert low_bar.sequence_number == 0
+    assert high_bar.sequence_number == 0
+    assert low_event.event_id != high_event.event_id
+    assert low_event.source_symbol == "SPX"
+    assert "SPX" in low_event.event_id
+    assert "5000" in low_event.event_id
+    assert "5100" in high_event.event_id
+    _again_bar, again_event = one("5000")
+    assert again_event.event_id == low_event.event_id
+
+
+def test_unknown_rights_and_mismatched_symbols_are_refused() -> None:
+    entitlements, capabilities, timestamps = _governance()
+    payload = entitlements.model_dump(mode="json")
+    record = next(item for item in payload["records"] if item["source"] == "thetadata")
+    record["provider_payload_right"] = "unknown"
+    unknown_payload = EntitlementRegistry.model_validate(payload)
+    as_of = _as_of()
+    session = dt.date(2026, 7, 14)
+
+    def refused(
+        registry_model: EntitlementRegistry, symbol: str, canonical: str
+    ) -> None:
+        called = False
+
+        def transport(_url: str) -> bytes:
+            nonlocal called
+            called = True
+            return b"[]"
+
+        loader = ThetaDataEodLoader(
+            capabilities=capabilities,
+            entitlements=registry_model,
+            timestamps=timestamps,
+            registry=load_registry(),
+            transport=transport,
+        )
+        with pytest.raises(LoaderError):
+            loader.load(
+                asset="option",
+                symbol=symbol,
+                canonical_symbol=canonical,
+                start_date=session,
+                end_date=session,
+                as_of_utc=as_of,
+                received_time_utc=as_of,
+                correlation_id="correlation-t1",
+            )
+        assert called is False
+
+    refused(unknown_payload, "SPX", "SPX")
+    raw = next(item for item in entitlements.records if item.source == "thetadata")
+    bypassed = type(raw).model_construct(
+        **{**raw.model_dump(), "redistribution_right": "unknown"}
+    )
+    refused(
+        EntitlementRegistry.model_construct(
+            schema_version="1.0.0",
+            records=(bypassed,),
+        ),
+        "SPX",
+        "SPX",
+    )
+    refused(entitlements, "QQQ", "SPX")
+
+
+def test_history_outside_calendar_coverage_names_the_gap() -> None:
+    called = False
+
+    def transport(_url: str) -> bytes:
+        nonlocal called
+        called = True
+        return b"[]"
+
+    loader = _loader(transport)
+    with pytest.raises(LoaderError, match="calendar coverage is missing"):
+        loader.load(
+            asset="option",
+            symbol="SPX",
+            canonical_symbol="SPX",
+            start_date=dt.date(2023, 6, 1),
+            end_date=dt.date(2023, 6, 1),
+            as_of_utc=_as_of(),
+            received_time_utc=_as_of(),
+            correlation_id="correlation-t1",
+        )
+    assert called is False
+
+
+class _ProbeServer(ThreadingHTTPServer):
+    def __init__(self, redirect: bool) -> None:
+        super().__init__(("127.0.0.1", 0), _ProbeHandler)
+        self.redirect = redirect
+        self.paths: list[str] = []
+
+
+class _ProbeHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        server = self.server
+        assert isinstance(server, _ProbeServer)
+        path = self.path.split("?", 1)[0]
+        server.paths.append(path)
+        if server.redirect and path in FREE_EOD_PATHS:
+            port = server.server_address[1]
+            self.send_response(302)
+            self.send_header(
+                "Location",
+                f"http://127.0.0.1:{port}/v3/option/history/quote",
+            )
+            self.end_headers()
+            return
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format: str, *_args: object) -> None:
+        return
+
+
+def _serve(redirect: bool):
+    server = _ProbeServer(redirect)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    return server, thread
+
+
+def _stop(server: _ProbeServer, thread: threading.Thread) -> None:
+    server.shutdown()
+    thread.join(5)
+
+
+def test_loopback_allows_only_free_eod_and_refuses_redirects(monkeypatch) -> None:
+    with pytest.raises(LoaderError, match="paid-endpoint-refused"):
+        loopback_get("http://127.0.0.1:1/v3/option/history/quote", timeout_seconds=1)
+    with pytest.raises(LoaderError, match="terminal-host-refused"):
+        loopback_get("http://localhost/v3/option/history/eod", timeout_seconds=1)
+
+    class _Final:
+        def geturl(self) -> str:
+            return "http://example.com/v3/option/history/eod"
+
+        def read(self) -> bytes:
+            return b"secret"
+
+    with pytest.raises(LoaderError, match="terminal-host-refused"):
+        _read_checked(_Final())
+
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("NO_PROXY", "")
+    server, thread = _serve(False)
+    try:
+        port = server.server_address[1]
+        body = loopback_get(
+            f"http://127.0.0.1:{port}/v3/option/history/eod",
+            timeout_seconds=2,
+        )
+        assert body == b"ok"
+        assert server.paths == ["/v3/option/history/eod"]
+    finally:
+        _stop(server, thread)
+
+    redirected, redirect_thread = _serve(True)
+    try:
+        port = redirected.server_address[1]
+        with pytest.raises(LoaderError, match="redirect-refused"):
+            loopback_get(
+                f"http://127.0.0.1:{port}/v3/stock/history/eod",
+                timeout_seconds=2,
+            )
+        assert redirected.paths == ["/v3/stock/history/eod"]
+    finally:
+        _stop(redirected, redirect_thread)
