@@ -873,6 +873,82 @@ def test_real_admission_missing_quote_body_refuses_continuity(bindings):
     assert values(cvd(side, bindings))["flow.cvd.es"].value == 1
 
 
+@pytest.mark.parametrize("target", [0, 2])
+def test_real_admission_correction_watermark_works_without_a_new_ordinary_quote(
+    bindings, target
+):
+    from p2_features_fixtures import make_config, make_disposition, make_storage_record
+
+    from ceres_features.watermark import admit
+
+    quotes = golden_quotes()[:3]
+    records = [
+        make_storage_record(
+            source="synthetic",
+            record_type="quote",
+            record_id=q.record_id,
+            canonical_symbol="ES",
+            event_time_utc=q.event_time_utc,
+            available_time_utc=q.event_time_utc + NS,
+            sequence_number=i + 1,
+        )
+        for i, q in enumerate(quotes)
+    ]
+    corrected = quotes[target].body.model_copy(
+        update={"revision": 1, "bid_size": Decimal(60)}
+    )
+    correction = make_storage_record(
+        source="synthetic",
+        record_type="quote",
+        record_id=corrected.record_id,
+        revision=1,
+        canonical_symbol="ES",
+        event_time_utc=quotes[target].event_time_utc,
+        available_time_utc=at() + 10 * NS,
+        sequence_number=10,
+    )
+    dispositions = [
+        make_disposition(record, arrival_index=i, order_index=i)
+        for i, record in enumerate(records)
+    ]
+    dispositions.append(
+        make_disposition(
+            correction,
+            classifications=("accepted", "correction"),
+            arrival_index=3,
+            order_index=3,
+        )
+    )
+    bodies = {("synthetic", "quote", q.record_id, 0): q.body for q in quotes}
+    bodies[("synthetic", "quote", corrected.record_id, 1)] = corrected
+    batch = admit(
+        [dispositions],
+        bodies,
+        as_of_utc=at() + 11 * NS,
+        config=make_config(capabilities=(capability(contiguous_quote_feed=True),)),
+    )
+    current = batch.logs[0].observations
+    marker = batch.watermark.streams[0]
+    assert marker.last_available_time_utc == at() + 3 * NS
+    assert max(q.available_time_utc for q in current) == at() + 10 * NS
+    data = inputs(
+        quotes=current,
+        quote_watermark=marker,
+        now=at() + 11 * NS,
+        trades=(
+            trade(
+                0,
+                "7129",
+                event_time_utc=at() + 11 * NS,
+                available_time_utc=at() + 11 * NS,
+            ),
+        ),
+        trade_capability=capability("trade"),
+    )
+    assert values(ofi_cks(data, bindings))["flow.ofi_cks.es"].value is not None
+    assert values(cvd(data, bindings))["flow.cvd.es"].value == 1
+
+
 @pytest.mark.parametrize("fault", ["missing", "count", "stream", "future"])
 def test_quote_watermark_is_required_and_must_match_the_visible_log(bindings, fault):
     data = inputs(quotes=golden_quotes())
@@ -891,6 +967,66 @@ def test_quote_watermark_is_required_and_must_match_the_visible_log(bindings, fa
     assert all(
         f.status == "INSUFFICIENT_DATA" and f.value is None for f in result.features
     )
+
+
+def test_real_admission_bar_correction_uses_ordinary_arrival_watermark(bindings):
+    from p2_features_fixtures import make_config, make_disposition, make_storage_record
+
+    from ceres_features.watermark import admit
+
+    entries = [bar(i, available=at() + (i + 1) * STEP + NS) for i in range(2)]
+    records = [
+        make_storage_record(
+            source="synthetic",
+            record_type="bar",
+            record_id=o.record_id,
+            canonical_symbol="ES",
+            event_time_utc=o.event_time_utc,
+            available_time_utc=o.available_time_utc,
+            sequence_number=o.sequence_number,
+        )
+        for o in entries
+    ]
+    corrected = entries[0].body.model_copy(
+        update={"sequence_number": 10, "available_time_utc": at() + 2 * STEP + 10 * NS}
+    )
+    correction = make_storage_record(
+        source="synthetic",
+        record_type="bar",
+        record_id=corrected.bar_id,
+        revision=1,
+        canonical_symbol="ES",
+        event_time_utc=corrected.event_time_utc,
+        available_time_utc=corrected.available_time_utc,
+        sequence_number=10,
+    )
+    dispositions = [
+        make_disposition(r, arrival_index=i, order_index=i)
+        for i, r in enumerate(records)
+    ]
+    dispositions.append(
+        make_disposition(
+            correction,
+            classifications=("accepted", "correction"),
+            arrival_index=2,
+            order_index=2,
+        )
+    )
+    bodies = {("synthetic", "bar", o.record_id, 0): o.body for o in entries}
+    bodies[("synthetic", "bar", corrected.bar_id, 1)] = corrected
+    now = correction.available_time_utc + NS
+    batch = admit(
+        [dispositions],
+        bodies,
+        as_of_utc=now,
+        config=make_config(capabilities=(capability("bar"),)),
+    )
+    marker = batch.watermark.streams[0]
+    assert marker.last_available_time_utc < max(
+        o.available_time_utc for o in batch.logs[0].observations
+    )
+    data = inputs(bars=batch.logs[0].observations, bar_watermark=marker, now=now)
+    assert bar_vwap_approx(data, bindings).features[0].value is not None
 
 
 @pytest.mark.parametrize(

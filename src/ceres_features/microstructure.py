@@ -262,11 +262,22 @@ def _admission_refusal(inputs, observations, key, watermark):
         )
         return status, watermark.degraded_reasons
     current = tuple(o for o in observations if o.available_time_utc <= inputs.as_of_utc)
-    if watermark.observation_count != len(
-        current
-    ) or watermark.last_available_time_utc != max(
-        (o.available_time_utc for o in current), default=None
-    ):
+    latest = max((o.available_time_utc for o in current), default=None)
+    ordinary = tuple(o for o in current if "correction" not in o.classifications)
+    if len(ordinary) == len(current):
+        matching_time = watermark.last_available_time_utc == latest
+    else:
+        # Admission keeps the last ordinary arrival in its watermark. Current
+        # corrected slots may be newer; their original arrival is not retained.
+        lower = max((o.available_time_utc for o in ordinary), default=None)
+        mark = watermark.last_available_time_utc
+        matching_time = (
+            mark is not None
+            and latest is not None
+            and mark <= latest
+            and (lower is None or mark >= lower)
+        )
+    if watermark.observation_count != len(current) or not matching_time:
         return "INSUFFICIENT_DATA", ("STREAM_WATERMARK_MISMATCH",)
     return None
 
