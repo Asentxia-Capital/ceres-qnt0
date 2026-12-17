@@ -11,7 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ceres_contracts.contracts import CeresBaseModel
 from ceres_features.canonical import model_sha256
@@ -23,6 +23,17 @@ class RankingConfig(CeresBaseModel):
     atr_period: int = Field(default=14, strict=True, ge=1)
     rvol_median_sessions: int = Field(default=20, strict=True, ge=1)
     novelty: NoveltyConfig = Field(default_factory=NoveltyConfig)
+    # D7. Unusual Whales stays off until a caller turns this on.
+    flow_enabled: bool = False
+    # D3. Tickers outside QQQ and SPY are ignored. True is rejected.
+    include_outside_universe: bool = False
+
+    @field_validator("flow_enabled", "include_outside_universe", mode="before")
+    @classmethod
+    def _strict_bool(cls, value: object) -> object:
+        if type(value) is not bool:
+            raise ValueError("must be a boolean")
+        return value
 
 
 def load_ranking_config(path: Path | None = None) -> RankingConfig:

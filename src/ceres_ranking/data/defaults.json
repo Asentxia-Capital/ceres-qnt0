@@ -7,5 +7,7 @@
     "minimum_samples": 10,
     "window": 30,
     "abs_modified_z_limit": "3.5"
-  }
+  },
+  "flow_enabled": false,
+  "include_outside_universe": false
 }
