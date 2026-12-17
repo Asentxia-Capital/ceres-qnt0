@@ -43,6 +43,7 @@ packages = [
   "src/ceres_feed_unusual_whales",
   "src/ceres_ranking",
   "src/ceres_bridge",
+  "src/ceres_adk_assistant",
 ]
 
 [tool.pytest.ini_options]

@@ -41,6 +41,7 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_feed_unusual_whales",
         "ceres_ranking",
         "ceres_bridge",
+        "ceres_adk_assistant",
     )
 )
 # Exact transport imports. One extra urllib import in either client fails.
@@ -90,6 +91,10 @@ SANCTIONED_URLLIB_IMPORTS = {
         "import urllib.error": 1,
         "import urllib.parse": 1,
         "import urllib.request": 1,
+    },
+    "ceres_adk_assistant/bridge_client.py": {
+        "from urllib.request import "
+        "HTTPRedirectHandler, ProxyHandler, Request, build_opener": 1,
     },
 }
 FORBIDDEN_CAPABILITY_TOKENS = (
