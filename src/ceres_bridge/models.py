@@ -26,6 +26,7 @@ AbstainReason = Literal[
     "not-zero-dte",
     "session-closed",
     "quant-rejected",
+    "clock-skew",
 ]
 PriceOrigin = Literal["completed-bar", "live-alerting-only", "unavailable"]
 
@@ -58,6 +59,7 @@ class SpxStateFrame(CeresBaseModel):
     schema_version: Literal["1.0.0"] = "1.0.0"
     frame_id: str = Field(pattern=r"^spx-frame:[0-9a-f]{64}\z")
     as_of_utc: NanosecondTimestamp
+    source_time_utc: NanosecondTimestamp
     correlation_id: str = Field(min_length=1)
     spx_price: ExactDecimal | None = None
     price_origin: PriceOrigin
@@ -95,6 +97,7 @@ class LadderQuote(CeresBaseModel):
     strike: ExactDecimal
     bid: ExactDecimal
     ask: ExactDecimal
+    source_time_utc: NanosecondTimestamp
 
     @model_validator(mode="after")
     def validate_quote(self) -> LadderQuote:
@@ -108,6 +111,7 @@ class LadderRequest(CeresBaseModel):
     sentinel: SentinelName
     feed: FeedState
     as_of_utc: NanosecondTimestamp
+    source_time_utc: NanosecondTimestamp
     correlation_id: str = Field(min_length=1)
     forward: ExactDecimal
     rate: ExactDecimal

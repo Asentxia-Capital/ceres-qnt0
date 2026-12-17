@@ -14,6 +14,7 @@ from ceres_ranking.plans import (
     build_spxw_intraday_plan,
 )
 from ceres_registry import Registry
+from ceres_registry.timeutil import source_clock_status
 
 from .ladder import build_spxw_ladder
 from .models import (
@@ -32,6 +33,10 @@ def _enqueue(
 ) -> None:
     enqueue = queue.Queue.put
     enqueue(updates, frame)
+
+
+def _source_is_live(source_time_utc: int) -> bool:
+    return source_clock_status(source_time_utc) == "ok"
 
 
 def _dequeue(
@@ -76,19 +81,18 @@ class BridgeStore:
             self._registry = registry
 
     def set_ladder(self, request: LadderRequest) -> None:
+        """Store a ladder. A non-GREEN sentinel is not replaced by the payload."""
         with self._lock:
             self._ladder = request
-            self._sentinel = request.sentinel
 
     def set_plan(self, inputs: SpxwIntradayInputs) -> None:
+        """Store a plan. A non-GREEN sentinel is not replaced by the payload."""
         with self._lock:
             self._plan = inputs
-            self._sentinel = inputs.sentinel
 
     def publish_frame(self, frame: SpxStateFrame) -> None:
         with self._lock:
             self._frame = frame
-            self._sentinel = frame.sentinel
             targets = list(self._subscribers)
         for subscriber in targets:
             _enqueue(subscriber, frame)
@@ -99,8 +103,23 @@ class BridgeStore:
         return frame
 
     def frame(self) -> SpxStateFrame | None:
+        """Return the snapshot only while Sentinel is GREEN and the source is live."""
         with self._lock:
-            return self._frame
+            sentinel = self._sentinel
+            frame = self._frame
+        if sentinel != "GREEN" or frame is None:
+            return None
+        if not _source_is_live(frame.source_time_utc):
+            return None
+        return frame
+
+    def admit_stream_frame(self, frame: SpxStateFrame) -> bool:
+        """True when this frame may be pushed on the read socket."""
+        with self._lock:
+            sentinel = self._sentinel
+        if sentinel != "GREEN":
+            return False
+        return _source_is_live(frame.source_time_utc)
 
     def subscribe(self) -> queue.Queue[SpxStateFrame | None]:
         updates: queue.Queue[SpxStateFrame | None] = queue.Queue()
@@ -152,6 +171,12 @@ class BridgeStore:
             request = self._ladder
             registry = self._registry
             sentinel = self._sentinel
+        if sentinel != "GREEN":
+            return SpxwLadderResponse(
+                status="abstain",
+                reason="sentinel-not-green",
+                sentinel=sentinel,
+            )
         if request is None or registry is None:
             return SpxwLadderResponse(
                 status="abstain",
@@ -165,18 +190,26 @@ class BridgeStore:
             inputs = self._plan
             registry = self._registry
             sentinel = self._sentinel
+        correlation = inputs.correlation_id if inputs is not None else "bridge:no-plan"
+        if sentinel != "GREEN":
+            return SpxwPlanResponse(
+                status="refused",
+                reason="sentinel-not-green",
+                sentinel=sentinel,
+                correlation_id=correlation,
+            )
         if inputs is None or registry is None:
             return SpxwPlanResponse(
                 status="refused",
                 reason="feed-unavailable",
                 sentinel=sentinel,
-                correlation_id="bridge:no-plan",
+                correlation_id=correlation,
             )
         built = build_spxw_intraday_plan(inputs, registry=registry)
         if isinstance(built, AdvisoryPlan):
             return SpxwPlanResponse(
                 status="ok",
-                sentinel=inputs.sentinel,
+                sentinel=sentinel,
                 correlation_id=inputs.correlation_id,
                 plan=built,
             )

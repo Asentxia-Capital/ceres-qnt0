@@ -15,6 +15,7 @@ from typing import Literal
 from pydantic import model_validator
 
 from ceres_contracts.contracts import CeresBaseModel, ExactDecimal, NanosecondTimestamp
+from ceres_registry.timeutil import source_clock_status
 
 from .feed import FeedError, _number, vendor_update_ns
 from .models import INDEX_CODES
@@ -29,6 +30,7 @@ class LiveAlertingQuote(CeresBaseModel):
     canonical_symbol: Literal["SPX", "SPXW"]
     source: Literal["moomoo"] = "moomoo"
     vendor_update_time_utc: NanosecondTimestamp
+    source_time_utc: NanosecondTimestamp
     received_time_utc: NanosecondTimestamp
     timestamp_origin: Literal["source_unknown"] = "source_unknown"
     admission: Literal["live-alerting-only"] = "live-alerting-only"
@@ -44,8 +46,8 @@ class LiveAlertingQuote(CeresBaseModel):
 
     @model_validator(mode="after")
     def validate_quote(self) -> LiveAlertingQuote:
-        if self.vendor_update_time_utc > self.received_time_utc:
-            raise ValueError("vendor update cannot follow receipt")
+        if self.source_time_utc != self.vendor_update_time_utc:
+            raise ValueError("source time is the vendor update time")
         if self.canonical_symbol == "SPX":
             if self.last_price is None or self.last_price <= 0:
                 raise ValueError("SPX admission needs a positive last price")
@@ -108,8 +110,11 @@ def admit_live_alerting_snapshot(
     if not isinstance(code, str):
         raise FeedError("snapshot-malformed")
     updated = vendor_update_ns(row.get("update_time"))
-    if updated > received_time_utc:
+    clock = source_clock_status(updated)
+    if clock == "clock-skew":
         raise FeedError("vendor-time-in-future")
+    if clock == "stale-feed":
+        raise FeedError("vendor-time-stale")
     if code in INDEX_CODES:
         if INDEX_CODES[code] != "SPX":
             raise FeedError("symbol-not-supported")
@@ -119,6 +124,7 @@ def admit_live_alerting_snapshot(
         return LiveAlertingQuote(
             canonical_symbol="SPX",
             vendor_update_time_utc=updated,
+            source_time_utc=updated,
             received_time_utc=received_time_utc,
             last_price=price,
         )
@@ -135,6 +141,7 @@ def admit_live_alerting_snapshot(
     return LiveAlertingQuote(
         canonical_symbol="SPXW",
         vendor_update_time_utc=updated,
+        source_time_utc=updated,
         received_time_utc=received_time_utc,
         bid_price=bid,
         ask_price=ask,

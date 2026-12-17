@@ -97,6 +97,7 @@ def compose_spx_state(
     *,
     bars: Sequence[Bar] = (),
     as_of_utc: int,
+    source_time_utc: int,
     correlation_id: str,
     sentinel: SentinelName,
     segmented: SegmentedBars | None = None,
@@ -136,6 +137,7 @@ def compose_spx_state(
     draft = {
         "schema_version": "1.0.0",
         "as_of_utc": as_of_utc,
+        "source_time_utc": source_time_utc,
         "correlation_id": correlation_id,
         "spx_price": None if spx_price is None else format(spx_price, "f"),
         "price_origin": origin,

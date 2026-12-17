@@ -54,6 +54,10 @@ from ceres_registry import load_registry
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class _ServerClock:
+    instant = 0
+
+
 def _ns(text: str) -> int:
     instant = dt.datetime.fromisoformat(text)
     delta = instant.astimezone(dt.UTC) - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -62,18 +66,38 @@ def _ns(text: str) -> int:
 
 
 NOW = _ns("2026-12-15T15:00:00+00:00")
+_ServerClock.instant = NOW
+
+
+@pytest.fixture(autouse=True)
+def _freeze_server_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _DateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:
+            fixed = dt.datetime.fromtimestamp(
+                _ServerClock.instant / 1_000_000_000, tz=dt.UTC
+            )
+            if tz is None:
+                return fixed.replace(tzinfo=None)
+            return fixed.astimezone(tz)
+
+    monkeypatch.setattr("ceres_registry.timeutil.dt.datetime", _DateTime)
+
+
 RATE = Decimal("0.05")
 FORWARD = Decimal("5000")
 STRIKE = Decimal("5000")
 
 
-def _get(app: object, path: str) -> httpx.Response:
+def _get(
+    app: object, path: str, headers: dict[str, str] | None = None
+) -> httpx.Response:
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://localhost"
         ) as client:
-            return await client.get(path)
+            return await client.get(path, headers=headers)
 
     return asyncio.run(run())
 
@@ -333,6 +357,7 @@ def _state_frame() -> SpxStateFrame:
         as_of_utc=100,
         correlation_id="corr:spx",
         sentinel="GREEN",
+        source_time_utc=NOW,
         segmented=_segmented(),
         breakout_levels=levels,
         atr_by_bar=(Decimal("1"),) * len(bars),
@@ -364,17 +389,22 @@ def test_spx_frame_combines_structure_state_and_novelty() -> None:
 
 def test_stream_pushes_each_completed_frame() -> None:
     store = BridgeStore()
+    store.set_sentinel("GREEN")
     app = _app(store)
     first = _state_frame()
     second = compose_spx_state(
         as_of_utc=200,
+        source_time_utc=NOW,
         correlation_id="corr:next",
         sentinel="AMBER",
         spx_price=Decimal("14"),
         price_origin="live-alerting-only",
     )
     store.publish_frame(first)
-    with TestClient(app) as client, client.websocket_connect("/v1/stream") as socket:
+    with (
+        TestClient(app) as client,
+        client.websocket_connect("ws://127.0.0.1/v1/stream") as socket,
+    ):
         opened = SpxStateFrame.model_validate(socket.receive_json())
         assert opened.frame_id == first.frame_id
         assert opened.breakout_state == 2
@@ -411,10 +441,19 @@ def _ladder_request(**overrides: object) -> LadderRequest:
         "sentinel": "GREEN",
         "feed": "fresh",
         "as_of_utc": NOW,
+        "source_time_utc": NOW,
         "correlation_id": "corr:ladder",
         "forward": FORWARD,
         "rate": RATE,
-        "quotes": (LadderQuote(right="call", strike=STRIKE, bid=bid, ask=ask),),
+        "quotes": (
+            LadderQuote(
+                right="call",
+                strike=STRIKE,
+                bid=bid,
+                ask=ask,
+                source_time_utc=NOW,
+            ),
+        ),
     }
     payload.update(overrides)
     return LadderRequest.model_validate(payload)
@@ -426,6 +465,7 @@ def _plan_inputs(**overrides: object) -> SpxwIntradayInputs:
         "sentinel": "GREEN",
         "feed": "fresh",
         "as_of_utc": NOW,
+        "source_time_utc": NOW,
         "correlation_id": "corr:plan",
         "right": "call",
         "strike": STRIKE,
@@ -444,6 +484,7 @@ def _plan_inputs(**overrides: object) -> SpxwIntradayInputs:
 
 def test_ladder_provenance_comes_from_ceres_quant() -> None:
     store = BridgeStore()
+    store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     store.set_ladder(_ladder_request())
     payload = _get(_app(store), "/v1/spxw/ladder").json()
@@ -494,6 +535,7 @@ def test_ladder_abstains_when_sentinel_is_not_green(sentinel: str) -> None:
 )
 def test_ladder_abstains_when_the_feed_is_not_fresh(feed: str, reason: str) -> None:
     store = BridgeStore()
+    store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     store.set_ladder(_ladder_request(feed=feed))
     payload = _get(_app(store), "/v1/spxw/ladder").json()
@@ -505,6 +547,7 @@ def test_ladder_abstains_when_the_feed_is_not_fresh(feed: str, reason: str) -> N
 
 def test_plan_route_returns_unsized_plan_or_refusal() -> None:
     store = BridgeStore()
+    store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     store.set_plan(_plan_inputs())
     app = _app(store)
@@ -583,7 +626,187 @@ def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
     assert "9.99" not in option.model_dump_json()
     stamped = vendor_update_ns("2026-12-15T10:00:00-05:00")
     assert stamped == option.vendor_update_time_utc
+    assert option.source_time_utc == option.vendor_update_time_utc
     feed_source = (ROOT / "src" / "ceres_feed_moomoo" / "feed.py").read_text(
         encoding="utf-8"
     )
     assert "admit_live_alerting_snapshot" not in feed_source
+
+
+def test_server_clock_rejects_stale_and_future_quotes() -> None:
+    store = BridgeStore()
+    store.set_sentinel("GREEN")
+    store.set_registry(load_registry())
+    app = _app(store)
+    store.set_plan(_plan_inputs(feed="fresh", source_time_utc=NOW - 16 * 1_000_000_000))
+    stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    assert stale.status == "refused"
+    assert stale.reason == "stale-feed"
+    assert stale.plan is None
+    store.set_ladder(
+        _ladder_request(feed="fresh", source_time_utc=NOW + 2 * 1_000_000_000)
+    )
+    skewed = SpxwLadderResponse.model_validate(_get(app, "/v1/spxw/ladder").json())
+    assert skewed.status == "abstain"
+    assert skewed.reason == "clock-skew"
+    assert skewed.rungs == ()
+    store.publish_frame(_state_frame())
+    _ServerClock.instant = NOW + 16 * 1_000_000_000
+    try:
+        assert _get(app, "/v1/spx/state").json() is None
+    finally:
+        _ServerClock.instant = NOW
+    aged = NOW - 20 * 1_000_000_000
+    with pytest.raises(FeedError, match="vendor-time-stale"):
+        admit_live_alerting_snapshot(
+            {
+                "code": "US..SPX",
+                "last_price": "5812.4",
+                "update_time": aged // 1_000_000,
+            },
+            received_time_utc=NOW,
+            opt_in=True,
+        )
+    with pytest.raises(FeedError, match="vendor-time-in-future"):
+        admit_live_alerting_snapshot(
+            {
+                "code": "US..SPX",
+                "last_price": "5812.4",
+                "update_time": (NOW + 2 * 1_000_000_000) // 1_000_000,
+            },
+            received_time_utc=NOW + 5 * 1_000_000_000,
+            opt_in=True,
+        )
+
+
+def test_sentinel_stays_non_green_across_later_payloads() -> None:
+    store = BridgeStore()
+    store.set_sentinel("GREEN")
+    store.set_registry(load_registry())
+    app = _app(store)
+    store.set_plan(_plan_inputs())
+    store.set_ladder(_ladder_request())
+    store.publish_frame(_state_frame())
+    assert SpxwPlanResponse.model_validate(
+        _get(app, "/v1/spxw/plan").json()
+    ).status == ("ok")
+    store.set_sentinel("RED")
+    store.set_plan(_plan_inputs(sentinel="GREEN"))
+    store.set_ladder(_ladder_request(sentinel="GREEN"))
+    store.publish_frame(_state_frame())
+    plan = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    ladder = SpxwLadderResponse.model_validate(_get(app, "/v1/spxw/ladder").json())
+    assert plan.status == "refused"
+    assert plan.reason == "sentinel-not-green"
+    assert plan.sentinel == "RED"
+    assert plan.plan is None
+    assert ladder.status == "abstain"
+    assert ladder.reason == "sentinel-not-green"
+    assert ladder.sentinel == "RED"
+    assert ladder.rungs == ()
+    assert _get(app, "/v1/spx/state").json() is None
+    assert store.health().sentinel == "RED"
+
+
+def test_host_and_origin_and_bind_address_are_allowlisted() -> None:
+    app = _app()
+    attacker = _get(app, "/v1/health", headers={"host": "attacker.example"})
+    assert attacker.status_code == 403
+    evil = _get(app, "/v1/health", headers={"origin": "http://evil.example"})
+    assert evil.status_code == 403
+    allowed = _get(
+        app,
+        "/v1/health",
+        headers={"origin": "http://127.0.0.1:8765"},
+    )
+    assert allowed.status_code == 200
+
+    async def bound(server: tuple[str, int]) -> int:
+        seen: list[int] = []
+
+        async def receive() -> dict[str, object]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: dict[str, object]) -> None:
+            if message["type"] == "http.response.start":
+                seen.append(int(message["status"]))
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/v1/health",
+            "raw_path": b"/v1/health",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1:8765")],
+            "client": ("127.0.0.1", 1234),
+            "server": server,
+        }
+        await app(scope, receive, send)
+        return seen[0]
+
+    assert asyncio.run(bound(("0.0.0.0", 8765))) == 403
+    assert asyncio.run(bound(("127.0.0.1", 8765))) == 200
+    from starlette.testclient import WebSocketDenialResponse
+
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDenialResponse) as failure:
+            with client.websocket_connect(
+                "ws://127.0.0.1/v1/stream",
+                headers={"origin": "http://evil.example"},
+            ):
+                pass
+        assert failure.value.status_code == 403
+
+
+def test_stream_upgrades_on_a_real_uvicorn_server() -> None:
+    import json
+    import socket
+
+    import uvicorn
+    import websockets
+
+    port_sock = socket.socket()
+    port_sock.bind(("127.0.0.1", 0))
+    port = port_sock.getsockname()[1]
+    port_sock.close()
+    store = BridgeStore()
+    store.set_sentinel("GREEN")
+    app = _app(store)
+    frame = _state_frame()
+
+    async def session() -> None:
+        config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="error",
+            ws="websockets",
+        )
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve())
+        try:
+            for _ in range(50):
+                if server.started:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("uvicorn did not start")
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v1/stream"
+            ) as websocket:
+                store.publish_frame(frame)
+                raw = await asyncio.wait_for(websocket.recv(), timeout=2)
+                body = SpxStateFrame.model_validate(json.loads(raw))
+                assert body.frame_id == frame.frame_id
+                store.set_sentinel("RED")
+                store.publish_frame(frame)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(websocket.recv(), timeout=0.6)
+        finally:
+            server.should_exit = True
+            await task
+
+    asyncio.run(session())

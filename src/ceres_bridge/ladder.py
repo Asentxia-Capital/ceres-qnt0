@@ -20,6 +20,7 @@ from ceres_quant import (
 from ceres_quant.implied_vol import DEFAULT_XTOL
 from ceres_ranking.plans import resolve_spxw_zero_dte
 from ceres_registry import Registry, RegistryError, UnverifiedFactError
+from ceres_registry.timeutil import source_clock_status
 
 from .models import (
     AbstainReason,
@@ -186,10 +187,19 @@ def build_spxw_ladder(
         return _abstain(request.sentinel, "stale-feed")
     if request.feed != "fresh" or not request.quotes:
         return _abstain(request.sentinel, "feed-unavailable")
+    stamps = (
+        request.source_time_utc,
+        *(quote.source_time_utc for quote in request.quotes),
+    )
+    for stamp in stamps:
+        clock = source_clock_status(stamp)
+        if clock == "stale-feed" or clock == "clock-skew":
+            return _abstain(request.sentinel, clock)
     found = resolve_spxw_zero_dte(registry, request.as_of_utc)
     if isinstance(found, str):
         reason: AbstainReason = (
-            found if found in {"calendar-unavailable", "not-zero-dte", "session-closed"}
+            found
+            if found in {"calendar-unavailable", "not-zero-dte", "session-closed"}
             else "calendar-unavailable"
         )
         return _abstain(request.sentinel, reason)

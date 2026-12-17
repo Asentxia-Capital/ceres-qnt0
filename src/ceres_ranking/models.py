@@ -349,7 +349,7 @@ class AdvisoryPlan(CeresBaseModel):
     liquidity_note: str = Field(min_length=1)
     size_state: Literal["not-sized"] = "not-sized"
     target_session: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\z")
-    session_lag_trading_days: int = Field(strict=True, ge=1)
+    session_lag_trading_days: int = Field(strict=True, ge=0)
     max_target_session_lag_days: int = Field(default=1, strict=True, ge=1)
     expires_at_utc: NanosecondTimestamp
     actionability: Literal["suggestion-owner-manual"] = "suggestion-owner-manual"
@@ -371,6 +371,10 @@ class AdvisoryPlan(CeresBaseModel):
             ordered = self.stop_underlying > band.high >= band.low > first > second
         if not ordered:
             raise ValueError("stop must sit outside the entry band")
+        if self.session_lag_trading_days == 0 and not (
+            self.dte == 0 and self.horizon == "intraday"
+        ):
+            raise ValueError("only a same-day intraday plan may have zero session lag")
         if self.session_lag_trading_days > self.max_target_session_lag_days:
             raise ValueError("session lag exceeds the plan cap")
         try:

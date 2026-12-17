@@ -106,9 +106,10 @@ not change those core contracts, timestamp rows, or entitlement grants.
 **PROPOSAL** — `admit_live_alerting_snapshot` is a separate opt-in helper.
 The default client does not call it. With `opt_in=True` it accepts an SPX
 or SPXW snapshot, keeps the vendor update time, and tags the quote
-`source_unknown` / `live-alerting-only`. Strict replay stays ineligible and
-no canonical event is emitted. Vendor IV and greek fields on the row are
-not copied.
+`source_unknown` / `live-alerting-only`. The vendor update time is the quote
+source time and is checked against the process clock. Strict replay stays
+ineligible and no canonical event is emitted. Vendor IV and greek fields
+on the row are not copied.
 
 **PROPOSAL** — Roll back by removing/disabling this optional package and stopping
 the diagnostic client. No core schema or stored market-data migration exists.

@@ -127,8 +127,9 @@ snapshot for alerting. The quote keeps the vendor update time and is tagged
 `source_unknown` / `live-alerting-only`. It is excluded from strict replay.
 The diagnostics client stays the default and still emits no canonical event.
 The local read-only bridge (`ceres_bridge`) serves GET and WebSocket reads
-on loopback. SPXW premium, implied volatility, and greeks on that bridge
-come from `ceres_quant`. Plans stay unsized.
+on loopback. Each read checks the process clock and the current sentinel.
+SPXW premium, implied volatility, and greeks on that bridge come from
+`ceres_quant`. Plans stay unsized.
 
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, and any coverage, pacing, license, or cost fact that the registry still marks unknown.
 

@@ -46,6 +46,7 @@ from ceres_registry import (
     RegistryError,
     UnverifiedFactError,
 )
+from ceres_registry.timeutil import source_clock_status
 from ceres_replay.models import canonical_payload_bytes
 
 from .availability import effective_available_utc
@@ -105,9 +106,7 @@ PLAN_FEATURE_SPECS = (
     FeatureSpec(
         name="rank.spxw_intraday_plan",
         group="chain",
-        definition=(
-            "One unsized SPXW 0DTE long call or long put, or a typed refusal."
-        ),
+        definition=("One unsized SPXW 0DTE long call or long put, or a typed refusal."),
         inputs=(
             "SPX spot, forward, and session range",
             "SPXW bid and ask",
@@ -816,6 +815,7 @@ SpxwRefusalReason = Literal[
     "levels-unavailable",
     "quant-rejected",
     "delta-outside-band",
+    "clock-skew",
 ]
 
 
@@ -826,6 +826,7 @@ class SpxwIntradayInputs(CeresBaseModel):
     sentinel: Literal["GREEN", "AMBER", "RED", "UNKNOWN"]
     feed: Literal["fresh", "stale", "unavailable"]
     as_of_utc: NanosecondTimestamp
+    source_time_utc: NanosecondTimestamp
     correlation_id: str = Field(min_length=1)
     right: Literal["call", "put"]
     strike: ExactDecimal
@@ -853,10 +854,11 @@ class SpxwPlanRefusal(CeresBaseModel):
 def resolve_spxw_zero_dte(
     registry: Registry, as_of_utc: int
 ) -> tuple[dt.date, int] | str:
-    """Today's SPXW expiration and RTH end, or a refusal reason.
+    """Today's SPXW expiration and last-trade clock, or a refusal reason.
 
-    The session must be open, must be an expiration, and must still have
-    time left before the verified RTH end.
+    Expiring SPXW stops at the registry last-trade time (the verified Cboe
+    cutoff), which is earlier than the index RTH end. At or after that
+    clock the session is closed. The session must be an expiration.
     """
     try:
         instrument = registry.select_instrument("SPXW", as_of_utc)
@@ -870,12 +872,12 @@ def resolve_spxw_zero_dte(
             return "calendar-unavailable"
         if not registry.is_expiration("SPXW", as_of_utc, day):
             return "not-zero-dte"
-        window = registry.rth_bounds_utc("SPXW", day, as_of_utc)
+        expiry_clock = registry.last_trading_end_utc("SPXW", as_of_utc, day)
     except (CalendarCoverageError, RegistryError, UnverifiedFactError):
         return "calendar-unavailable"
-    if window is None or window[1] <= as_of_utc:
+    if expiry_clock <= as_of_utc:
         return "session-closed"
-    return day, window[1]
+    return day, expiry_clock
 
 
 def _spxw_levels(
@@ -996,6 +998,9 @@ def build_spxw_intraday_plan(
         return refuse("stale-feed")
     if inputs.feed != "fresh":
         return refuse("feed-unavailable")
+    clock = source_clock_status(inputs.source_time_utc)
+    if clock == "stale-feed" or clock == "clock-skew":
+        return refuse(clock)
     found = resolve_spxw_zero_dte(registry, inputs.as_of_utc)
     if isinstance(found, str):
         return refuse(found)
@@ -1059,7 +1064,7 @@ def build_spxw_intraday_plan(
             ),
             "size_state": "not-sized",
             "target_session": day.isoformat(),
-            "session_lag_trading_days": 1,
+            "session_lag_trading_days": 0,
             "max_target_session_lag_days": ranking.max_target_session_lag_days,
             "expires_at_utc": expiry_clock,
             "actionability": "suggestion-owner-manual",

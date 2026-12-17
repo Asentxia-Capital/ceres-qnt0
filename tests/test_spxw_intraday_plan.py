@@ -5,9 +5,12 @@ from __future__ import annotations
 import datetime as dt
 import math
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from ceres_bridge.ladder import build_spxw_ladder
+from ceres_bridge.models import LadderQuote, LadderRequest
 from ceres_quant import (
     exact_from_float,
     greeks_european,
@@ -24,6 +27,7 @@ from ceres_ranking import (
     resolve_spxw_zero_dte,
 )
 from ceres_registry import load_registry
+from ceres_registry.timeutil import local_to_utc_ns
 
 
 def _ns(text: str) -> int:
@@ -34,6 +38,28 @@ def _ns(text: str) -> int:
 
 
 NOW = _ns("2026-12-15T15:00:00+00:00")
+_NY = ZoneInfo("America/New_York")
+
+
+class _ServerClock:
+    instant = NOW
+
+
+@pytest.fixture(autouse=True)
+def _freeze_server_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _DateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:
+            fixed = dt.datetime.fromtimestamp(
+                _ServerClock.instant / 1_000_000_000, tz=dt.UTC
+            )
+            if tz is None:
+                return fixed.replace(tzinfo=None)
+            return fixed.astimezone(tz)
+
+    monkeypatch.setattr("ceres_registry.timeutil.dt.datetime", _DateTime)
+
+
 RATE = Decimal("0.05")
 FORWARD = Decimal("5000")
 STRIKE = Decimal("5000")
@@ -71,6 +97,7 @@ def _inputs(**overrides: object) -> SpxwIntradayInputs:
         "sentinel": "GREEN",
         "feed": "fresh",
         "as_of_utc": NOW,
+        "source_time_utc": NOW,
         "correlation_id": "corr:spxw-plan",
         "right": "call",
         "strike": STRIKE,
@@ -101,7 +128,7 @@ def test_green_fresh_plan_is_unsized_black76() -> None:
     assert plan.contract.strike == STRIKE
     assert plan.expires_at_utc == expiry
     assert plan.target_session == day.isoformat()
-    assert plan.session_lag_trading_days == 1
+    assert plan.session_lag_trading_days == 0
     assert plan.entry_band_underlying.low == LOW
     assert plan.entry_band_underlying.high == HIGH
     assert plan.stop_underlying < plan.entry_band_underlying.low
@@ -182,6 +209,73 @@ def test_closed_session_refuses_without_a_plan() -> None:
     assert isinstance(refused, SpxwPlanRefusal)
     assert refused.reason in {"calendar-unavailable", "not-zero-dte", "session-closed"}
     assert refused.plan is None
+
+
+def test_fresh_flag_does_not_hide_a_stale_or_future_quote() -> None:
+    stale = build_spxw_intraday_plan(
+        _inputs(feed="fresh", source_time_utc=NOW - 16 * 1_000_000_000),
+        registry=load_registry(),
+    )
+    assert isinstance(stale, SpxwPlanRefusal)
+    assert stale.reason == "stale-feed"
+    assert stale.plan is None
+    skewed = build_spxw_intraday_plan(
+        _inputs(feed="fresh", source_time_utc=NOW + 2 * 1_000_000_000),
+        registry=load_registry(),
+    )
+    assert isinstance(skewed, SpxwPlanRefusal)
+    assert skewed.reason == "clock-skew"
+    assert skewed.plan is None
+
+
+def test_expiring_spxw_stops_at_the_registry_last_trade() -> None:
+    registry = load_registry()
+    day = dt.date(2026, 12, 15)
+    before = local_to_utc_ns(day, "15:59", _NY)
+    last_trade = local_to_utc_ns(day, "16:00", _NY)
+    still_rth = local_to_utc_ns(day, "16:05", _NY)
+    opened = resolve_spxw_zero_dte(registry, before)
+    assert isinstance(opened, tuple)
+    assert opened[1] == last_trade
+    window = registry.rth_bounds_utc("SPXW", day, before)
+    assert window is not None and window[1] > last_trade
+    assert resolve_spxw_zero_dte(registry, last_trade) == "session-closed"
+    assert resolve_spxw_zero_dte(registry, still_rth) == "session-closed"
+    _ServerClock.instant = still_rth
+    try:
+        refused = build_spxw_intraday_plan(
+            _inputs(as_of_utc=still_rth, source_time_utc=still_rth),
+            registry=registry,
+        )
+        ladder = build_spxw_ladder(
+            LadderRequest(
+                sentinel="GREEN",
+                feed="fresh",
+                as_of_utc=still_rth,
+                source_time_utc=still_rth,
+                correlation_id="corr:after-last-trade",
+                forward=FORWARD,
+                rate=RATE,
+                quotes=(
+                    LadderQuote(
+                        right="call",
+                        strike=STRIKE,
+                        bid=Decimal("1"),
+                        ask=Decimal("2"),
+                        source_time_utc=still_rth,
+                    ),
+                ),
+            ),
+            registry=registry,
+        )
+    finally:
+        _ServerClock.instant = NOW
+    assert isinstance(refused, SpxwPlanRefusal)
+    assert refused.reason == "session-closed"
+    assert refused.plan is None
+    assert ladder.status == "abstain"
+    assert ladder.reason == "session-closed"
+    assert ladder.rungs == ()
 
 
 def test_delta_outside_the_configured_band_refuses() -> None:

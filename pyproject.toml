@@ -17,6 +17,7 @@ dependencies = [
   "pyyaml>=6,<7",
   "tzdata>=2025.2",
   "uvicorn>=0.32,<1",
+  "websockets>=13,<17",
 ]
 
 [dependency-groups]
