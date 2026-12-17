@@ -59,13 +59,32 @@ abstains on keeps that abstention and is not given a rank.
 
 An alert is left out when its vendor time is missing, unparseable, after
 `as_of_utc`, outside the ranked session, or still inside the injected
-availability delay. Malformed rows that outnumber bullish, bearish, and
-unclassified tags make the page `FLOW_MALFORMED_HEAVY`. Tickers other than
-QQQ and SPY are ignored. `include_outside_universe: true` is rejected so a
-flow alert cannot add a row.
+availability delay. A mapping that holds a float or Decimal, or any other
+unreadable value, still counts for the ticker named by its exact string
+`ticker` when that ticker is QQQ or SPY. That row is malformed. Malformed
+rows that outnumber bullish, bearish, and unclassified tags make the page
+`FLOW_MALFORMED_HEAVY`. One valid bullish SPY alert beside two SPY alerts
+with float or Decimal premiums is malformed-heavy, `no-view`, and
+`price-only`. The unreadable value is hashed as tagged text so the
+checksum stays stable. Tickers other than QQQ and SPY are ignored.
+`include_outside_universe: true` is rejected so a flow alert cannot add a
+row. `flow_enabled` and `include_outside_universe` are strict booleans:
+`"true"` and `1` are rejected.
+
+`flow_admitted` is a strict bool. `"true"` and `1` raise `RankingError`.
+When flow is on and `flow_admitted` is true, each universe ticker is
+checked with the offline Unusual Whales admission rules (enabled flag,
+role, delivery mode, display right, and the timestamp contract) against
+`governance_dir`. The caller delay must equal that contract delay. A delay
+of zero is refused unless the contract permits zero. The checked-in
+Unusual Whales row is `enabled: false` and has no timestamp contract, so
+the repository `config/` does not admit flow: the join stays
+`FLOW_NOT_ADMITTED`, `no-view`, and `price-only`, and the price ranking
+remains `degraded`.
 
 When flow is on and the injected Sentinel state is RED or UNKNOWN, the join
 abstains under WP-11h `SENTINEL_RED_OR_UNKNOWN`. Amber keeps the agreement
 and records `SENTINEL_AMBER`. Sentinel is not applied while flow is off.
-`inputs_sha256` covers the flow config, the injected delay, the sentinel
-state, and the alert payload.
+`inputs_sha256` covers the flow config, the injected delay, the admission
+flag, the sentinel state, and the alert payload, including the tagged form
+of an unreadable alert.

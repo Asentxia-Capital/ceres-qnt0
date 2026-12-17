@@ -912,7 +912,9 @@ def test_ranking_package_has_no_network_imports() -> None:
                 assert node.func.id not in {"urlopen", "socket", "system"}
     assert not modules & _FORBIDDEN
     assert whale <= {
+        "ceres_feed_unusual_whales.admission",
         "ceres_feed_unusual_whales.errors",
+        "ceres_feed_unusual_whales.models",
         "ceres_feed_unusual_whales.score",
         "ceres_feed_unusual_whales.timeutil",
     }

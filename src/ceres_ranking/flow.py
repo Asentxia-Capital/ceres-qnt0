@@ -18,9 +18,19 @@ A price abstention is not promoted into a ranked ``flow-only`` row.
 Malformed rows that outnumber bullish, bearish, and unclassified tags are
 ``FLOW_MALFORMED_HEAVY``. Premium size does not add a vote. Alerts with a
 missing or unparseable vendor time are malformed and are not treated as
-available. Alerts after ``as_of_utc`` or outside the ranked session are
-excluded. The U1 scorer also drops an alert whose vendor time plus the
-injected delay is still after ``as_of_utc``.
+available. A mapping that cannot be read, including one that holds a float
+or Decimal premium, is still attached to its exact string ticker when that
+ticker is in the universe. It counts as malformed for that ticker and is
+hashed as a tagged text form. Alerts after ``as_of_utc`` or outside the
+ranked session are excluded. The U1 scorer also drops an alert whose vendor
+time plus the injected delay is still after ``as_of_utc``.
+
+``flow_admitted`` must be a real bool. When flow is on and that flag is
+true, each universe ticker is checked with the offline Unusual Whales
+admission rules against ``governance_dir``. The caller delay must equal the
+admitted contract delay. Zero is refused unless that contract says zero.
+The checked-in Unusual Whales row is disabled, so the repository
+``config/`` does not admit flow.
 
 Every non-abstained row is ``degraded`` with ``DELAYED_SOURCE``. The price
 is a prior session's delayed end-of-day print, so the join is never active.
@@ -39,16 +49,25 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from ceres_contracts.contracts import CeresBaseModel, ExactDecimal, NanosecondTimestamp
+from ceres_contracts.provider_governance import (
+    EntitlementRegistry,
+    SourceCapabilityMatrix,
+    TimestampContractRegistry,
+    load_yaml_model,
+)
 from ceres_features.catalog import FeatureSpec
+from ceres_feed_unusual_whales.admission import admitted_delay_ns
 from ceres_feed_unusual_whales.errors import FlowError
+from ceres_feed_unusual_whales.models import FlowConfig, load_config
 from ceres_feed_unusual_whales.score import score_flow_payload
 from ceres_feed_unusual_whales.timeutil import vendor_time_ns
 from ceres_registry import Registry
 from ceres_replay.models import canonical_payload_bytes
 
+from .availability import resolve_governance_dir
 from .config import RankingConfig, load_ranking_config, ranking_config_sha256
 from .models import MOVERS_UNIVERSE, MoverRow, RankingError
 from .rank import rank_daily_movers
@@ -288,8 +307,13 @@ def join_price_and_flow(
 
     ``flow_alerts`` is either a list of alert objects or a U1 page
     ``{"data": [...]}``. Nothing in this function opens a connection.
-    ``governance_dir`` is forwarded to the price ranker.
+    ``flow_admitted`` must be a bool. When flow is on and it is true, each
+    universe ticker is admitted with the offline Unusual Whales check
+    against ``governance_dir``. The caller delay must match that contract.
+    ``governance_dir`` is also forwarded to the price ranker.
     """
+    if type(flow_admitted) is not bool:
+        raise RankingError("flow-admitted-invalid")
     if sentinel not in _SENTINELS:
         raise RankingError("sentinel-unknown")
     ranking = config or load_ranking_config()
@@ -304,12 +328,19 @@ def join_price_and_flow(
         config=ranking,
         governance_dir=governance_dir,
     )
+    admitted_by = _admitted_tickers(
+        ranking,
+        flow_admitted,
+        delay,
+        as_of_utc,
+        governance_dir,
+    )
     prepared = _prepare_alerts(flow_alerts)
     views = {
         row.canonical_symbol: _view_for(
             row,
             ranking=ranking,
-            admitted=flow_admitted,
+            admitted=admitted_by[row.canonical_symbol],
             prepared=prepared,
             as_of_utc=as_of_utc,
             delay=delay,
@@ -354,6 +385,77 @@ def join_price_and_flow(
     return FlowJoinSnapshot.model_validate(draft)
 
 
+def _admitted_tickers(
+    ranking: RankingConfig,
+    admitted: bool,
+    delay: int | None,
+    as_of_utc: int,
+    governance_dir: Path | None,
+) -> dict[str, bool]:
+    closed = {symbol: False for symbol in MOVERS_UNIVERSE}
+    if not ranking.flow_enabled or not admitted:
+        return closed
+    found = _contract_delays(governance_dir, as_of_utc)
+    approved = [item for item in found.values() if item is not None]
+    if delay is None or (approved and any(item != delay for item in approved)):
+        raise RankingError("flow-delay-rejected")
+    return {symbol: found[symbol] is not None for symbol in MOVERS_UNIVERSE}
+
+
+def _contract_delays(
+    governance_dir: Path | None, as_of_utc: int
+) -> dict[str, int | None]:
+    bundle = _governance_bundle(governance_dir)
+    if bundle is None:
+        return {symbol: None for symbol in MOVERS_UNIVERSE}
+    capabilities, entitlements, timestamps = bundle
+    config = _request_config()
+    found: dict[str, int | None] = {}
+    for symbol in MOVERS_UNIVERSE:
+        try:
+            found[symbol] = admitted_delay_ns(
+                config,
+                capabilities,
+                entitlements,
+                timestamps,
+                as_of_utc=as_of_utc,
+                ticker=symbol,
+            )
+        except FlowError:
+            found[symbol] = None
+    return found
+
+
+def _governance_bundle(
+    governance_dir: Path | None,
+) -> (
+    tuple[SourceCapabilityMatrix, EntitlementRegistry, TimestampContractRegistry] | None
+):
+    directory = resolve_governance_dir(governance_dir)
+    paths = (
+        directory / "source-capabilities.yaml",
+        directory / "entitlements.yaml",
+        directory / "timestamp-contracts.yaml",
+    )
+    if any(not path.is_file() for path in paths):
+        return None
+    try:
+        return (
+            load_yaml_model(paths[0], SourceCapabilityMatrix),
+            load_yaml_model(paths[1], EntitlementRegistry),
+            load_yaml_model(paths[2], TimestampContractRegistry),
+        )
+    except (OSError, ValueError, ValidationError):
+        return None
+
+
+def _request_config() -> FlowConfig:
+    payload = load_config().model_dump(mode="json")
+    payload["enabled"] = True
+    payload["tickers"] = list(MOVERS_UNIVERSE)
+    return FlowConfig.model_validate(payload)
+
+
 def _delay(enabled: bool, value: int | None) -> int | None:
     if not enabled:
         return value if type(value) is int and value >= 0 else None
@@ -375,8 +477,17 @@ def _prepare_alerts(flow_alerts: object | None) -> _Prepared:
     for row in rows:
         plain = _plain(row)
         if plain is _BAD or not isinstance(plain, dict):
-            canonical.append({"unreadable": True})
-            unreadable += 1
+            wire = _wire(row)
+            if not isinstance(wire, dict):
+                wire = {"unreadable": "value"}
+            canonical.append(wire)
+            ticker = row.get("ticker") if isinstance(row, Mapping) else None
+            if type(ticker) is str and ticker in by_ticker:
+                by_ticker[ticker].append({"malformed": True})
+            elif type(ticker) is str:
+                outside += 1
+            else:
+                unreadable += 1
             continue
         canonical.append(plain)
         ticker = plain.get("ticker")
@@ -430,6 +541,28 @@ def _plain(value: object) -> object:
     if value is None or type(value) in (str, int, bool):
         return value
     return _BAD
+
+
+def _wire(value: object) -> object:
+    """JSON-safe stand-in. Float and Decimal keep a stable text form."""
+    if isinstance(value, Mapping):
+        built: dict[str, object] = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                return {"unreadable": "key"}
+            built[key] = _wire(item)
+        return built
+    if isinstance(value, (list, tuple)):
+        return [_wire(item) for item in value]
+    if value is None or type(value) in (str, int, bool):
+        return value
+    if type(value) is float:
+        if value != value or value in (float("inf"), float("-inf")):
+            return {"unreadable": "float"}
+        return {"unreadable": "float", "text": format(value, ".17g")}
+    if type(value) is Decimal:
+        return {"unreadable": "Decimal", "text": format(value, "f")}
+    return {"unreadable": "value"}
 
 
 def _view_for(

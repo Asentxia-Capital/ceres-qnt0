@@ -4,22 +4,33 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
+import yaml
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.append(str(_SRC))
 
 import test_m1_daily_movers as price  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
 
+from ceres_contracts.provider_governance import (  # noqa: E402
+    EntitlementRegistry,
+    SourceCapabilityMatrix,
+    TimestampContractRegistry,
+    load_yaml_model,
+)
 from ceres_ranking import (  # noqa: E402
     FLOW_FEATURE_SPECS,
+    RankingConfig,
     RankingError,
     join_price_and_flow,
     load_ranking_config,
@@ -147,6 +158,142 @@ def _enabled():
     return load_ranking_config().model_copy(update={"flow_enabled": True})
 
 
+def _live_governance() -> Path:
+    return _cached_live_governance()
+
+
+@lru_cache(maxsize=1)
+def _cached_live_governance() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="m2-flow-live-"))
+    return _admitting_dir(root, 0)
+
+
+def _admitting_dir(directory: Path, delay_seconds: int) -> Path:
+    source = Path(__file__).resolve().parents[1] / "config"
+    if directory.exists():
+        shutil.rmtree(directory)
+    shutil.copytree(source, directory)
+    _write_admitted(directory, delay_seconds)
+    return directory
+
+
+def _write_admitted(root: Path, delay_seconds: int) -> None:
+    """Copy of the repo registries with an explicit test admission for QQQ and SPY."""
+    capabilities = load_yaml_model(
+        root / "source-capabilities.yaml", SourceCapabilityMatrix
+    )
+    entitlements = load_yaml_model(root / "entitlements.yaml", EntitlementRegistry)
+    timestamps = load_yaml_model(
+        root / "timestamp-contracts.yaml", TimestampContractRegistry
+    )
+    freshness = "live" if delay_seconds == 0 else "delayed"
+    delivery = "live" if delay_seconds == 0 else "delayed"
+    cap_payload = capabilities.model_dump(mode="json")
+    row = next(
+        item for item in cap_payload["rows"] if item["source"] == "unusual-whales"
+    )
+    row["enabled"] = True
+    row["role"] = "primary-live"
+    row["intraday"] = True
+    row["ingestion"] = "owner-api"
+    row["feeds"] = [
+        {
+            "schema_version": "1.0.0",
+            "instrument": instrument,
+            "freshness": freshness,
+            "delay_seconds": delay_seconds,
+            "notes": "Synthetic admission fixture.",
+        }
+        for instrument in ("qqq", "spy")
+    ]
+    capabilities = SourceCapabilityMatrix.model_validate(cap_payload)
+    ent_payload = entitlements.model_dump(mode="json")
+    record = next(
+        item for item in ent_payload["records"] if item["source"] == "unusual-whales"
+    )
+    record.update(
+        {
+            "storage_right": "allowed",
+            "provider_payload_right": "allowed",
+            "display_right": "allowed",
+            "delivery_mode": delivery,
+            "delay_seconds": delay_seconds,
+            "live_history_schema_consistent": "yes",
+        }
+    )
+    entitlements = EntitlementRegistry.model_validate(ent_payload)
+    time_payload = timestamps.model_dump(mode="json")
+    for instrument in ("qqq", "spy"):
+        time_payload["contracts"].append(_flow_contract(instrument, delay_seconds))
+    timestamps = TimestampContractRegistry.model_validate(time_payload)
+    documents = {
+        "source-capabilities.yaml": capabilities,
+        "entitlements.yaml": entitlements,
+        "timestamp-contracts.yaml": timestamps,
+    }
+    for name, model in documents.items():
+        text = yaml.safe_dump(model.model_dump(mode="json"), sort_keys=False)
+        (root / name).write_text(text, encoding="utf-8")
+
+
+def _flow_contract(instrument: str, delay_seconds: int) -> dict[str, object]:
+    def mapping(
+        field: str,
+        kind: str,
+        meaning: str,
+        *,
+        precision: str = "unknown",
+        timezone: str = "unknown",
+        source_field: str | None = None,
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "schema_version": "1.0.0",
+            "canonical_field": field,
+            "mapping_kind": kind,
+            "meaning": meaning,
+            "precision": precision,
+            "timezone": timezone,
+        }
+        if source_field is not None:
+            payload["source_field"] = source_field
+        return payload
+
+    return {
+        "schema_version": "1.0.0",
+        "contract_id": f"timestamp:unusual-whales-{instrument}",
+        "source": "unusual-whales",
+        "record_type": instrument,
+        "mappings": [
+            mapping("event_time_utc", "unavailable", "Synthetic event time is unset."),
+            mapping(
+                "provider_time_utc", "unavailable", "Synthetic provider time is unset."
+            ),
+            mapping(
+                "received_time_utc",
+                "system-receipt",
+                "Synthetic receipt boundary.",
+                precision="nanosecond",
+                timezone="UTC",
+            ),
+            mapping(
+                "available_time_utc",
+                "source-field",
+                "Synthetic availability is created_at plus the declared delay.",
+                precision="nanosecond",
+                timezone="UTC",
+                source_field="created_at",
+            ),
+        ],
+        "strict_replay_eligible": False,
+        "availability_delay_seconds": delay_seconds,
+        "unknown_intraday_availability": "exclude-from-strict-replay",
+        "verification_status": "owner-confirmed",
+        "evidence_refs": [],
+        "reviewed_at_utc": 1797206400000000000,
+        "expires_at_utc": 1828742400000000000,
+    }
+
+
 def _assert_published_rows_are_delayed(snapshot) -> None:
     """A published join is delayed end-of-day evidence, never an active row."""
     for row in snapshot.rows:
@@ -162,6 +309,9 @@ def _assert_published_rows_are_delayed(snapshot) -> None:
 
 
 def _join(spy, qqq, alerts, **kwargs):
+    config = kwargs.get("config") or load_ranking_config()
+    if config.flow_enabled and "governance_dir" not in kwargs:
+        kwargs["governance_dir"] = _live_governance()
     snapshot = join_price_and_flow(
         [*spy, *qqq],
         registry=load_registry(),
@@ -196,6 +346,104 @@ def test_flow_defaults_are_off() -> None:
     assert config.include_outside_universe is False
     text = " ".join(spec.missing_data_behavior.lower() for spec in FLOW_FEATURE_SPECS)
     assert "not" in text
+
+
+def test_flow_flags_reject_non_bools() -> None:
+    with pytest.raises(ValidationError):
+        RankingConfig(flow_enabled="true")
+    with pytest.raises(ValidationError):
+        RankingConfig(flow_enabled=1)
+    with pytest.raises(ValidationError):
+        RankingConfig(include_outside_universe="true")
+    with pytest.raises(ValidationError):
+        RankingConfig(include_outside_universe=1)
+
+
+def test_flow_admitted_rejects_non_bools() -> None:
+    for value in ("true", 1):
+        with pytest.raises(RankingError, match="flow-admitted-invalid"):
+            _join(
+                _rising("SPY", "1"),
+                _rising("QQQ", "1"),
+                [_alert("SPY", _mid("SPY"))],
+                flow_admitted=value,
+                flow_availability_delay_ns=0,
+                config=_enabled(),
+            )
+
+
+def test_real_config_does_not_admit_flow() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    joined = _join(
+        _rising("SPY", "1"),
+        _rising("QQQ", "1"),
+        [_alert("SPY", _mid("SPY")), _alert("QQQ", _mid("QQQ"))],
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=_enabled(),
+        governance_dir=repo / "config",
+    )
+    for row in joined.rows:
+        assert "FLOW_NOT_ADMITTED" in row.reason_codes
+        assert row.flow_direction == "no-view"
+        assert row.agreement == "price-only"
+        assert row.tradability == "degraded"
+        assert row.precedence_code == "DEGRADED"
+        assert row.session_return is not None
+        assert row.flow_counts is None
+
+
+def test_zero_delay_is_refused_when_the_contract_is_delayed(tmp_path: Path) -> None:
+    directory = _admitting_dir(tmp_path / "delayed", 600)
+    with pytest.raises(RankingError, match="flow-delay-rejected"):
+        _join(
+            _rising("SPY", "1"),
+            _rising("QQQ", "1"),
+            [_alert("SPY", _mid("SPY"))],
+            flow_admitted=True,
+            flow_availability_delay_ns=0,
+            config=_enabled(),
+            governance_dir=directory,
+        )
+
+
+@pytest.mark.parametrize("premium", [30.0, Decimal("30")])
+def test_unreadable_premium_counts_toward_malformed_heavy(premium: object) -> None:
+    alerts = [
+        _alert("SPY", _mid("SPY"), chain="GOOD"),
+        _alert("SPY", _mid("SPY"), chain="BAD-A"),
+        _alert("SPY", _mid("SPY"), chain="BAD-B"),
+    ]
+    alerts[1]["total_ask_side_prem"] = premium
+    alerts[2]["total_ask_side_prem"] = premium
+    joined = _join(
+        _rising("SPY", "1"),
+        _rising("QQQ", "1"),
+        alerts,
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=_enabled(),
+    )
+    spy = _rows(joined)["SPY"]
+    assert "FLOW_MALFORMED_HEAVY" in spy.reason_codes
+    assert spy.flow_direction == "no-view"
+    assert spy.agreement == "price-only"
+    assert spy.flow_counts is not None
+    assert spy.flow_counts.malformed_count == 2
+    assert spy.tradability == "degraded"
+    other = [dict(item) for item in alerts]
+    replacement = 31.0 if type(premium) is float else Decimal("31")
+    other[1]["total_ask_side_prem"] = replacement
+    other[2]["total_ask_side_prem"] = replacement
+    second = _join(
+        _rising("SPY", "1"),
+        _rising("QQQ", "1"),
+        other,
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=_enabled(),
+    )
+    assert second.inputs_sha256 != joined.inputs_sha256
 
 
 def test_disabled_flow_keeps_the_price_ranking_and_marks_it_degraded() -> None:
@@ -438,21 +686,15 @@ def test_future_and_out_of_window_alerts_do_not_vote() -> None:
     assert spy.flow_counts.bullish_count == 0
     assert spy.flow_counts.excluded_window_count >= 1
 
-    held = _join(
-        _rising("SPY", "1"),
-        _rising("QQQ", "1"),
-        [_alert("SPY", _mid("SPY"))],
-        flow_admitted=True,
-        flow_availability_delay_ns=_AS_OF,
-        config=_enabled(),
-    )
-    spy = _rows(held)["SPY"]
-    assert spy.flow_direction == "no-view"
-    assert "FLOW_INSUFFICIENT" in spy.reason_codes
-    assert spy.flow_counts is not None
-    assert spy.flow_counts.bullish_count == 0
-    assert spy.flow_counts.excluded_after_as_of_count >= 1
-    assert spy.tradability == "degraded"
+    with pytest.raises(RankingError, match="flow-delay-rejected"):
+        _join(
+            _rising("SPY", "1"),
+            _rising("QQQ", "1"),
+            [_alert("SPY", _mid("SPY"))],
+            flow_admitted=True,
+            flow_availability_delay_ns=_AS_OF,
+            config=_enabled(),
+        )
 
 
 def test_malformed_mixed_unclassified_and_insufficient_are_no_view() -> None:
@@ -844,7 +1086,9 @@ enabled = join_price_and_flow(
     flow_availability_delay_ns=0,
     config=load_ranking_config().model_copy(update={"flow_enabled": True}),
 )
-assert any(row.agreement == "confirmed" for row in enabled.rows)
+assert all("FLOW_NOT_ADMITTED" in row.reason_codes for row in enabled.rows)
+assert all(row.flow_direction == "no-view" for row in enabled.rows)
+assert all(row.agreement == "price-only" for row in enabled.rows)
 assert all(row.tradability == "degraded" for row in enabled.rows)
 # email.utils imports socket via importlib.metadata. That is not a client.
 banned = (

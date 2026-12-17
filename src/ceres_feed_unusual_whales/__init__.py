@@ -1,9 +1,11 @@
 """Fixture-only Unusual Whales flow read and fill-side evidence.
 
-The read client stays unloaded until a caller asks for it. Importing the
-scorer does not import ``urllib.request``.
+The read client stays unloaded until a caller asks for it. ``admit_read``
+comes from the offline admission module. Importing the scorer does not
+import ``urllib.request``.
 """
 
+from .admission import admit_read
 from .errors import FlowError
 from .models import AlertTag, DirectionScore, FlowConfig, load_config
 from .score import classify_alert, score_flow_payload
@@ -31,7 +33,6 @@ _CLIENT_EXPORTS = frozenset(
         "FlowClient",
         "PreparedGet",
         "UrllibTransport",
-        "admit_read",
         "assert_official_url",
     }
 )
@@ -45,7 +46,6 @@ def __getattr__(name: str):
         FlowClient,
         PreparedGet,
         UrllibTransport,
-        admit_read,
         assert_official_url,
     )
 
@@ -53,7 +53,6 @@ def __getattr__(name: str):
         "FlowClient": FlowClient,
         "PreparedGet": PreparedGet,
         "UrllibTransport": UrllibTransport,
-        "admit_read": admit_read,
         "assert_official_url": assert_official_url,
     }
     globals().update(exports)
