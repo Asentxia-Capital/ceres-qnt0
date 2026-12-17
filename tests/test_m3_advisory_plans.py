@@ -171,7 +171,12 @@ def _priced(
     return exact_from_float(outcome.price)
 
 
-def _desk(spy, qqq, options, **kwargs):
+def _desk(spy, qqq, options, *, lag_cap: int | None = None, **kwargs):
+    if lag_cap is not None:
+        base = kwargs.pop("config", None) or load_ranking_config()
+        kwargs["config"] = base.model_copy(
+            update={"max_target_session_lag_days": lag_cap}
+        )
     snapshot = build_advisory_plans(
         [*spy, *qqq],
         option_bars=options,
@@ -208,7 +213,7 @@ def canonical_plan_bytes() -> bytes:
     clock = _expiry_clock("SPY", expiry, flow._AS_OF)
     premium = _priced("SPY", "call", spot, spot, valuation, clock)
     option = _option("SPY", session, expiry, spot, "call", premium, 1000, flow._AS_OF)
-    snapshot = _desk(spy, qqq, [option])
+    snapshot = _desk(spy, qqq, [option], lag_cap=2)
     return snapshot.model_dump_json().encode()
 
 
@@ -222,11 +227,14 @@ def test_plan_defaults_are_versioned_and_strict() -> None:
     assert config.premium_stop_pct == Decimal("0.50")
     assert config.min_option_volume == 100
     assert config.allow_spreads is False
-    assert config.max_target_session_lag_days == 2
+    assert config.max_target_session_lag_days == 1
     with pytest.raises(ValidationError):
         RankingConfig(allow_spreads="true")
     with pytest.raises(ValidationError):
         RankingConfig(allow_spreads=1)
+    for rejected in (True, False, 1.0, "1", 0, -1):
+        with pytest.raises(ValidationError):
+            RankingConfig(max_target_session_lag_days=rejected)
 
 
 def test_spreads_are_refused() -> None:
@@ -329,6 +337,7 @@ def test_intraday_and_swing_use_their_dte_windows() -> None:
             _qualified("SPY", spy, "call", near),
             _qualified("SPY", spy, "call", far, volume=5000),
         ],
+        lag_cap=2,
     )
     plan = _rows(intraday)["SPY"].plan
     assert plan is not None
@@ -353,6 +362,7 @@ def test_intraday_and_swing_use_their_dte_windows() -> None:
         flow_admitted=True,
         flow_availability_delay_ns=0,
         config=flow._enabled(),
+        lag_cap=2,
         governance_dir=flow._live_governance(),
     )
     chosen = _rows(swing)["SPY"].plan
@@ -440,6 +450,16 @@ def test_monday_release_targets_the_session_still_ahead() -> None:
     spot = _close_of(spy, "SPY", session)
     premium = _priced("SPY", "call", spot, spot, monday_end, trade_end)
     option = _option("SPY", session, trade_day, spot, "call", premium, 1000, as_of)
+    closed = build_advisory_plans(
+        [*spy, *qqq],
+        registry=_registry(),
+        as_of_utc=as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    assert _rows(closed)["SPY"].plan is None
+    assert _rows(closed)["SPY"].plan_reasons == ("PLAN_STALE_TARGET",)
+    assert closed.no_trade is True
     snapshot = build_advisory_plans(
         [*spy, *qqq],
         option_bars=[option],
@@ -447,6 +467,9 @@ def test_monday_release_targets_the_session_still_ahead() -> None:
         as_of_utc=as_of,
         correlation_id="correlation-m3",
         rate=_RATE,
+        config=load_ranking_config().model_copy(
+            update={"max_target_session_lag_days": 2}
+        ),
     )
     plan = _rows(snapshot)["SPY"].plan
     assert plan is not None
@@ -454,6 +477,7 @@ def test_monday_release_targets_the_session_still_ahead() -> None:
     assert plan.expires_at_utc > as_of
     assert plan.target_session == "2027-03-03"
     assert plan.session_lag_trading_days == 2
+    assert plan.max_target_session_lag_days == 2
     assert plan.dte == 0
     assert plan.contract.expiry == trade_day
     assert snapshot.no_trade is False
@@ -491,7 +515,7 @@ def test_expired_contract_and_exhausted_calendar_publish_no_plan() -> None:
     )
     assert chosen is None
     assert failed is False
-    refused = _desk(spy, qqq, [expired])
+    refused = _desk(spy, qqq, [expired], lag_cap=2)
     assert _rows(refused)["SPY"].plan is None
     assert _rows(refused)["SPY"].plan_reasons == ("PLAN_NO_CONTRACT",)
     assert refused.no_trade is True
@@ -554,12 +578,12 @@ def test_loader_errors_skip_one_bar_and_keep_the_page() -> None:
         volume=9000,
         received_time_utc=good.close_utc - 1,
     )
-    kept = _desk([*spy, closed], qqq, [good, early_receipt])
+    kept = _desk([*spy, closed], qqq, [good, early_receipt], lag_cap=2)
     plan = _rows(kept)["SPY"].plan
     assert plan is not None
     assert plan.contract.strike == good.strike
     assert kept.no_trade is False
-    skipped = _desk([*spy, closed], qqq, [early_receipt])
+    skipped = _desk([*spy, closed], qqq, [early_receipt], lag_cap=2)
     assert skipped.rows
     assert _rows(skipped)["SPY"].plan is None
     assert _rows(skipped)["SPY"].plan_reasons == ("PLAN_NO_CONTRACT",)
@@ -581,7 +605,7 @@ def test_stale_option_bar_is_not_priced_against_the_ranked_spot() -> None:
         "SPY", stale_day, trade_day, spot, "call", premium, 5000, flow._AS_OF
     )
     assert stale.session_date < session
-    snapshot = _desk(spy, qqq, [stale])
+    snapshot = _desk(spy, qqq, [stale], lag_cap=2)
     row = _rows(snapshot)["SPY"]
     assert row.plan is None
     assert row.plan_reasons == ("PLAN_NO_CONTRACT",)
@@ -652,6 +676,9 @@ def test_session_lag_allows_one_and_two_days_and_refuses_three() -> None:
         as_of_utc=stale_as_of,
         correlation_id="correlation-m3",
         rate=_RATE,
+        config=load_ranking_config().model_copy(
+            update={"max_target_session_lag_days": 2}
+        ),
     )
     assert _rows(stale)["SPY"].session_date == friday
     assert _rows(stale)["SPY"].plan is None
@@ -674,12 +701,37 @@ def _sample_quant() -> QuantValues:
     )
 
 
+def _hand_plan(expires_at_utc: int, **overrides) -> AdvisoryPlan:
+    payload = {
+        "horizon": "intraday",
+        "right": "call",
+        "contract": OptionContract(
+            root="SPY", expiry=dt.date(2027, 3, 2), strike=Decimal("100")
+        ),
+        "dte": 0,
+        "entry_band_underlying": UnderlyingBand(
+            low=Decimal("100"), high=Decimal("110")
+        ),
+        "stop_underlying": Decimal("90"),
+        "target_ladder_underlying": (Decimal("112"), Decimal("120")),
+        "premium_stop_pct": Decimal("0.50"),
+        "quant_values": _sample_quant(),
+        "liquidity_note": "volume only",
+        "target_session": "2027-03-02",
+        "session_lag_trading_days": 1,
+        "expires_at_utc": expires_at_utc,
+        "manual_execution_note": "The owner enters every trade by hand.",
+    }
+    payload.update(overrides)
+    return AdvisoryPlan(**payload)
+
+
 def test_stop_sits_outside_the_entry_band() -> None:
     spy = flow._rising("SPY", "1")
     qqq = flow._rising("QQQ", "1")
     session = flow._boards()["SPY"]
     trade_day, _end = _next("SPY", session, flow._AS_OF)
-    call_page = _desk(spy, qqq, [_qualified("SPY", spy, "call", trade_day)])
+    call_page = _desk(spy, qqq, [_qualified("SPY", spy, "call", trade_day)], lag_cap=2)
     call = _rows(call_page)["SPY"].plan
     assert call is not None and call.right == "call"
     band = call.entry_band_underlying
@@ -690,7 +742,10 @@ def test_stop_sits_outside_the_entry_band() -> None:
     down_spy = flow._falling("SPY")
     down_qqq = flow._falling("QQQ")
     put_page = _desk(
-        down_spy, down_qqq, [_qualified("SPY", down_spy, "put", trade_day)]
+        down_spy,
+        down_qqq,
+        [_qualified("SPY", down_spy, "put", trade_day)],
+        lag_cap=2,
     )
     put = _rows(put_page)["SPY"].plan
     assert put is not None and put.right == "put"
@@ -699,47 +754,26 @@ def test_stop_sits_outside_the_entry_band() -> None:
     first, second = put.target_ladder_underlying
     assert put_band.low > first > second
 
+    clock = _expiry_clock("SPY", dt.date(2027, 3, 2), flow._AS_OF)
     with pytest.raises(ValidationError):
-        AdvisoryPlan(
-            horizon="intraday",
-            right="call",
-            contract=OptionContract(
-                root="SPY", expiry=trade_day, strike=Decimal("100")
-            ),
-            dte=0,
-            entry_band_underlying=UnderlyingBand(
-                low=Decimal("100"), high=Decimal("110")
-            ),
-            stop_underlying=Decimal("105"),
-            target_ladder_underlying=(Decimal("112"), Decimal("120")),
-            premium_stop_pct=Decimal("0.50"),
-            quant_values=_sample_quant(),
-            liquidity_note="volume only",
-            target_session="2027-03-02",
-            session_lag_trading_days=1,
-            expires_at_utc=1,
-            manual_execution_note="The owner enters every trade by hand.",
-        )
-    valid = dict(
-        horizon="intraday",
-        right="call",
-        contract=OptionContract(root="SPY", expiry=trade_day, strike=Decimal("100")),
-        dte=0,
-        entry_band_underlying=UnderlyingBand(low=Decimal("100"), high=Decimal("110")),
-        stop_underlying=Decimal("90"),
-        target_ladder_underlying=(Decimal("112"), Decimal("120")),
-        premium_stop_pct=Decimal("0.50"),
-        liquidity_note="volume only",
-        target_session="2027-03-02",
-        session_lag_trading_days=1,
-        expires_at_utc=1,
-        manual_execution_note="The owner enters every trade by hand.",
-    )
+        _hand_plan(clock, stop_underlying=Decimal("105"))
     with pytest.raises(ValidationError):
-        AdvisoryPlan(**valid, quant_values=None)
-    assert AdvisoryPlan(**valid, quant_values=_sample_quant()).quant_values.premium == (
-        Decimal("1")
+        _hand_plan(clock, quant_values=None)
+    with pytest.raises(ValidationError):
+        _hand_plan(clock, session_lag_trading_days=2)
+    with pytest.raises(ValidationError):
+        _hand_plan(clock, session_lag_trading_days=7)
+    with pytest.raises(ValidationError):
+        _hand_plan(clock, max_target_session_lag_days=True)
+    with pytest.raises(ValidationError):
+        _hand_plan(clock, target_session="2027-03-03")
+    assert _hand_plan(clock).quant_values.premium == Decimal("1")
+    widened = _hand_plan(
+        clock,
+        session_lag_trading_days=2,
+        max_target_session_lag_days=2,
     )
+    assert widened.session_lag_trading_days == 2
 
 
 def test_future_option_bars_do_not_qualify_and_quant_values_match() -> None:
@@ -771,7 +805,7 @@ def test_future_option_bars_do_not_qualify_and_quant_values_match() -> None:
         flow._AS_OF,
         available=flow._AS_OF + 1,
     )
-    snapshot = _desk(spy, qqq, [good, future, hidden])
+    snapshot = _desk(spy, qqq, [good, future, hidden], lag_cap=2)
     plan = _rows(snapshot)["SPY"].plan
     assert plan is not None
     assert plan.contract.strike == good.strike
@@ -850,7 +884,7 @@ def test_unsolved_quant_omits_the_plan() -> None:
         1000,
         flow._AS_OF,
     )
-    snapshot = _desk(spy, qqq, [broken])
+    snapshot = _desk(spy, qqq, [broken], lag_cap=2)
     row = _rows(snapshot)["SPY"]
     assert row.plan is None
     assert row.plan_reasons == ("PLAN_QUANT_FAILED",)
@@ -873,8 +907,8 @@ def test_inputs_hash_changes_with_the_option_bar_and_is_seed_stable() -> None:
         1001,
         flow._AS_OF,
     )
-    left = _desk(spy, qqq, [first])
-    right = _desk(spy, qqq, [second])
+    left = _desk(spy, qqq, [first], lag_cap=2)
+    right = _desk(spy, qqq, [second], lag_cap=2)
     assert left.inputs_sha256 != right.inputs_sha256
     repo = Path(__file__).resolve().parents[1]
     env_base = os.environ.copy()

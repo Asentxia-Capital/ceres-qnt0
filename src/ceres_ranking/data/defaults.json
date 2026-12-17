@@ -18,5 +18,5 @@
   "premium_stop_pct": "0.50",
   "min_option_volume": 100,
   "allow_spreads": false,
-  "max_target_session_lag_days": 2
+  "max_target_session_lag_days": 1
 }

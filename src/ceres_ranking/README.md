@@ -112,8 +112,9 @@ band. `target_session` is the ISO date of the next open session whose
 registry RTH end is after `as_of_utc`, including holidays and early closes.
 `session_lag_trading_days` counts those open sessions. Friday to Monday is
 `1`. Monday to Wednesday under the Tuesday 17:15 ET release is `2`. The
-versioned cap is `max_target_session_lag_days` (default `2`); a larger lag
-is `PLAN_STALE_TARGET`. A calendar or registry failure is
+versioned cap is `max_target_session_lag_days` (default `1`, the next
+session only). A lag of `2`, including a Tuesday 17:15 ET release, is
+`PLAN_STALE_TARGET` unless the caller raises the cap. A calendar or registry failure is
 `PLAN_CALENDAR_UNAVAILABLE`. An end that is not after `as_of_utc` is
 `PLAN_EXPIRED`. `quant_values` is required on a plan. `no_trade` stays true
 while every plan is absent. Every non-abstained row stays `degraded` with

@@ -404,6 +404,7 @@ def _plan_row(
         "size_state": "not-sized",
         "target_session": trade_day.isoformat(),
         "session_lag_trading_days": lag,
+        "max_target_session_lag_days": ranking.max_target_session_lag_days,
         "expires_at_utc": expires_at,
         "actionability": "suggestion-owner-manual",
         "manual_execution_note": _MANUAL_NOTE,

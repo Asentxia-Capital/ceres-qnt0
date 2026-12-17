@@ -45,9 +45,11 @@ A plan is attached only when all of these hold:
 - RED, UNKNOWN, and `SENTINEL_RED_OR_UNKNOWN` publish `PLAN_SENTINEL`.
 - `target_session` resolves, its RTH end is strictly after `as_of_utc`, and
   `session_lag_trading_days` is from 1 through `max_target_session_lag_days`
-  (default `2`). A larger lag is `PLAN_STALE_TARGET`. An end that is not
-  after `as_of_utc` is `PLAN_EXPIRED`. A calendar or registry lookup
-  failure, including missing coverage, is `PLAN_CALENDAR_UNAVAILABLE`.
+  (default `1`, the next open session only). A larger lag is
+  `PLAN_STALE_TARGET`. An evening delayed end-of-day run whose target is
+  two sessions ahead fails closed unless the caller raises the cap. An end
+  that is not after `as_of_utc` is `PLAN_EXPIRED`. A calendar or registry
+  lookup failure, including missing coverage, is `PLAN_CALENDAR_UNAVAILABLE`.
 
 Direction is the price direction, except `flow-only`, which uses the flow
 direction. Up selects a call. Down selects a put.
@@ -66,10 +68,15 @@ strictly after the ranked session whose RTH end is strictly after
 `as_of_utc`. `session_lag_trading_days` counts the open registry sessions
 after the ranked session through `target_session`, inclusive. Friday to
 Monday is `1`. Monday to Wednesday, when the Tuesday 17:15 ET free-plan
-release is already past Tuesday's close, is `2`. A lag above
-`max_target_session_lag_days` is refused. `expires_at_utc` is that
-session's verified RTH end. A holiday is skipped. An early close uses that
-day's shorter end. No clock hour is hardcoded.
+release is already past Tuesday's close, is `2`. The default cap is `1`,
+so that Monday release fails closed with `PLAN_STALE_TARGET` unless the
+caller sets `max_target_session_lag_days` to at least `2`. The builder
+copies that cap onto `AdvisoryPlan`, which rejects a lag outside
+`1 <= session_lag_trading_days <= max_target_session_lag_days`.
+`expires_at_utc` is that session's verified RTH end, and its
+`America/New_York` civil date must equal `target_session`. A holiday is
+skipped. An early close uses that day's shorter end. No clock hour is
+hardcoded.
 
 For both horizons, `expires_at_utc` is the end of `target_session`. A swing
 plan may name a contract with two to seven calendar days of life, but the
@@ -93,7 +100,8 @@ the caller-supplied rate. Delta is the Black-76 European delta from
 price and not a Greek, so the desk does not invent a lattice delta. If the
 solve fails, that contract is skipped. If none remain inside `delta_band`
 `[0.30, 0.60]`, the row is `PLAN_NO_CONTRACT` or `PLAN_QUANT_FAILED` and
-`quant_values` is omitted with the plan. Tie-break is absolute delta closest
+`plan` is `None`. `quant_values` is required on every `AdvisoryPlan` and
+is absent only when `plan` itself is `None`. Tie-break is absolute delta closest
 to the band midpoint, then highest volume, then nearest expiry, then strike
 ascending.
 

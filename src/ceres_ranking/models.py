@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 
@@ -337,6 +338,7 @@ class AdvisoryPlan(CeresBaseModel):
     size_state: Literal["not-sized"] = "not-sized"
     target_session: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\z")
     session_lag_trading_days: int = Field(strict=True, ge=1)
+    max_target_session_lag_days: int = Field(default=1, strict=True, ge=1)
     expires_at_utc: NanosecondTimestamp
     actionability: Literal["suggestion-owner-manual"] = "suggestion-owner-manual"
     manual_execution_note: str = Field(min_length=1)
@@ -357,8 +359,16 @@ class AdvisoryPlan(CeresBaseModel):
             ordered = self.stop_underlying > band.high >= band.low > first > second
         if not ordered:
             raise ValueError("stop must sit outside the entry band")
+        if self.session_lag_trading_days > self.max_target_session_lag_days:
+            raise ValueError("session lag exceeds the plan cap")
         try:
-            dt.date.fromisoformat(self.target_session)
+            named = dt.date.fromisoformat(self.target_session)
         except ValueError as error:
             raise ValueError("target session must be an ISO date") from error
+        instant = dt.datetime.fromtimestamp(
+            self.expires_at_utc // 1_000_000_000, tz=dt.UTC
+        )
+        expiry_day = instant.astimezone(ZoneInfo("America/New_York")).date()
+        if expiry_day != named:
+            raise ValueError("expires_at_utc must fall on target_session")
         return self
