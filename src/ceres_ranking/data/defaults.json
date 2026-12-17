@@ -9,5 +9,14 @@
     "abs_modified_z_limit": "3.5"
   },
   "flow_enabled": false,
-  "include_outside_universe": false
+  "include_outside_universe": false,
+  "delta_band": ["0.30", "0.60"],
+  "intraday_dte": [0, 1],
+  "swing_dte": [2, 7],
+  "stop_atr_mult": "0.5",
+  "target_atr_mults": ["1.0", "2.0"],
+  "premium_stop_pct": "0.50",
+  "min_option_volume": 100,
+  "allow_spreads": false,
+  "max_target_session_lag_days": 1
 }

@@ -88,3 +88,34 @@ and records `SENTINEL_AMBER`. Sentinel is not applied while flow is off.
 `inputs_sha256` covers the flow config, the injected delay, the admission
 flag, the sentinel state, and the alert payload, including the tagged form
 of an unreadable alert.
+
+## Advisory plans
+
+`build_advisory_plans` reads the joined rows and may attach one unsized
+plan. The output contract is `docs/signal-desk-ranking-contract.md`. A plan
+exists only for a non-abstained `confirmed`, `price-only`, or `flow-only`
+row while Sentinel is GREEN or AMBER. `conflict`, `none`, abstentions, and
+RED or UNKNOWN publish `plan=None`. There is no forced pick count:
+`no_trade` is true when every plan is absent.
+
+The horizon is `intraday` unless agreement is `confirmed` and both the
+5-session and 20-session structures match that direction. Contract
+selection uses the option end-of-day bar from the ranked session, inside
+the DTE window, at or above `min_option_volume`, whose absolute delta from
+`ceres_quant` sits in `delta_band`. The option expiry clock must be after
+`as_of_utc`. Premium and implied volatility come from the American lattice.
+Delta comes from the European Greek function at that volatility. A bar that
+is not yet available at `as_of_utc` is left out. One bar that fails the
+free-plan clock is skipped. Spreads are refused. `size_state` is
+`not-sized`. The stop sits strictly outside the ranked session's low/high
+band. `target_session` is the ISO date of the next open session whose
+registry RTH end is after `as_of_utc`, including holidays and early closes.
+`session_lag_trading_days` counts those open sessions. Friday to Monday is
+`1`. Monday to Wednesday under the Tuesday 17:15 ET release is `2`. The
+versioned cap is `max_target_session_lag_days` (default `1`, the next
+session only). A lag of `2`, including a Tuesday 17:15 ET release, is
+`PLAN_STALE_TARGET` unless the caller raises the cap. A calendar or registry failure is
+`PLAN_CALENDAR_UNAVAILABLE`. An end that is not after `as_of_utc` is
+`PLAN_EXPIRED`. `quant_values` is required on a plan. `no_trade` stays true
+while every plan is absent. Every non-abstained row stays `degraded` with
+`DELAYED_SOURCE`.

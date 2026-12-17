@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 
@@ -255,4 +256,119 @@ class MoversSnapshot(CeresBaseModel):
         ranks = tuple(sorted(row.rank for row in active))
         if ranks != tuple(range(1, len(active) + 1)):
             raise ValueError("active ranks must be contiguous from 1")
+        return self
+
+
+class OptionContract(CeresBaseModel):
+    """One long call or long put. No spread legs and no contract count."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    root: str = Field(min_length=1)
+    expiry: dt.date
+    strike: ExactDecimal
+
+
+class UnderlyingBand(CeresBaseModel):
+    """Low and high of the underlying entry zone."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    low: ExactDecimal
+    high: ExactDecimal
+
+    @model_validator(mode="after")
+    def validate_band(self) -> UnderlyingBand:
+        if self.low <= 0 or self.high < self.low:
+            raise ValueError("entry band must be positive and ordered")
+        return self
+
+
+class QuantValues(CeresBaseModel):
+    """Premium, IV, and delta copied from ``ceres_quant`` outcomes.
+
+    Premium and implied volatility come from the American lattice. Delta
+    comes from the European Greek function at that volatility. This record
+    does not recompute either number.
+    """
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    formula_version: Literal["quant:1"] = "quant:1"
+    source: Literal["ceres-quant"] = "ceres-quant"
+    premium_model: Literal["crr-american"] = "crr-american"
+    iv_model: Literal["crr-american"] = "crr-american"
+    delta_model: Literal["black76-european"] = "black76-european"
+    style: Literal["american"] = "american"
+    steps: int = Field(strict=True, ge=1)
+    rate: ExactDecimal
+    spot: ExactDecimal
+    strike: ExactDecimal
+    implied_volatility: ExactDecimal
+    premium: ExactDecimal
+    delta: ExactDecimal
+    solver: Literal["brent-bracketed"] = "brent-bracketed"
+    solver_iterations: int = Field(strict=True, ge=0)
+    dividend_model: Literal["none"] = "none"
+    valuation_time_utc: NanosecondTimestamp
+    expiry_time_utc: NanosecondTimestamp
+
+    @model_validator(mode="after")
+    def validate_values(self) -> QuantValues:
+        if self.valuation_time_utc >= self.expiry_time_utc:
+            raise ValueError("valuation must precede the option expiry clock")
+        if self.premium < 0 or self.implied_volatility <= 0:
+            raise ValueError("premium and volatility must be usable")
+        if self.rate < 0 or self.spot <= 0 or self.strike <= 0:
+            raise ValueError("rate, spot, and strike must be usable")
+        return self
+
+
+class AdvisoryPlan(CeresBaseModel):
+    """One unsized advisory plan. The owner enters every trade by hand."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    horizon: Literal["intraday", "swing"]
+    right: Literal["call", "put"]
+    contract: OptionContract
+    dte: int = Field(strict=True, ge=0)
+    entry_band_underlying: UnderlyingBand
+    stop_underlying: ExactDecimal
+    target_ladder_underlying: tuple[ExactDecimal, ExactDecimal]
+    premium_stop_pct: ExactDecimal
+    quant_values: QuantValues
+    liquidity_note: str = Field(min_length=1)
+    size_state: Literal["not-sized"] = "not-sized"
+    target_session: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\z")
+    session_lag_trading_days: int = Field(strict=True, ge=1)
+    max_target_session_lag_days: int = Field(default=1, strict=True, ge=1)
+    expires_at_utc: NanosecondTimestamp
+    actionability: Literal["suggestion-owner-manual"] = "suggestion-owner-manual"
+    manual_execution_note: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_plan(self) -> AdvisoryPlan:
+        if self.stop_underlying <= 0:
+            raise ValueError("stop must be positive")
+        if any(target <= 0 for target in self.target_ladder_underlying):
+            raise ValueError("targets must be positive")
+        if not 0 < self.premium_stop_pct <= 1:
+            raise ValueError("premium stop percent must be inside (0, 1]")
+        band = self.entry_band_underlying
+        first, second = self.target_ladder_underlying
+        if self.right == "call":
+            ordered = self.stop_underlying < band.low <= band.high < first < second
+        else:
+            ordered = self.stop_underlying > band.high >= band.low > first > second
+        if not ordered:
+            raise ValueError("stop must sit outside the entry band")
+        if self.session_lag_trading_days > self.max_target_session_lag_days:
+            raise ValueError("session lag exceeds the plan cap")
+        try:
+            named = dt.date.fromisoformat(self.target_session)
+        except ValueError as error:
+            raise ValueError("target session must be an ISO date") from error
+        instant = dt.datetime.fromtimestamp(
+            self.expires_at_utc // 1_000_000_000, tz=dt.UTC
+        )
+        expiry_day = instant.astimezone(ZoneInfo("America/New_York")).date()
+        if expiry_day != named:
+            raise ValueError("expires_at_utc must fall on target_session")
         return self
