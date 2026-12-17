@@ -27,8 +27,12 @@ checksum, and the injected `as_of_utc`.
 ## Flow join
 
 Flow is off in `data/defaults.json` (`flow_enabled`). While it is off, every
-ticker's flow side is `no-view` with reason `FLOW_DISABLED`, and the joined
-row is `degraded`. The price snapshot from `rank_daily_movers` is unchanged.
+ticker's flow side is `no-view` with reason `FLOW_DISABLED`. The price
+snapshot from `rank_daily_movers` is unchanged.
+
+Every non-abstained joined row is `degraded` with reason `DELAYED_SOURCE`.
+The price is a prior session's delayed end-of-day print, so the join is
+never `active`.
 
 `price_direction` is `up` or `down` only when the price trend is that state.
 `unchanged`, `mixed`, and a missing trend are `flat`. U1 `bullish-tagged`
@@ -62,6 +66,6 @@ flow alert cannot add a row.
 
 When flow is on and the injected Sentinel state is RED or UNKNOWN, the join
 abstains under WP-11h `SENTINEL_RED_OR_UNKNOWN`. Amber keeps the agreement
-and marks the row degraded. Sentinel is not applied while flow is off.
+and records `SENTINEL_AMBER`. Sentinel is not applied while flow is off.
 `inputs_sha256` covers the flow config, the injected delay, the sentinel
 state, and the alert payload.

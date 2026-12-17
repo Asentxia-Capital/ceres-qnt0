@@ -147,8 +147,22 @@ def _enabled():
     return load_ranking_config().model_copy(update={"flow_enabled": True})
 
 
+def _assert_published_rows_are_delayed(snapshot) -> None:
+    """A published join is delayed end-of-day evidence, never an active row."""
+    for row in snapshot.rows:
+        assert row.tradability != "active"
+        assert row.precedence_code != "ACTIVE"
+        if row.tradability == "abstain":
+            assert row.rank is None
+            continue
+        assert row.tradability == "degraded"
+        assert row.precedence_code == "DEGRADED"
+        assert "DELAYED_SOURCE" in row.reason_codes
+        assert row.rank is not None
+
+
 def _join(spy, qqq, alerts, **kwargs):
-    return join_price_and_flow(
+    snapshot = join_price_and_flow(
         [*spy, *qqq],
         registry=load_registry(),
         as_of_utc=_AS_OF,
@@ -156,6 +170,8 @@ def _join(spy, qqq, alerts, **kwargs):
         flow_alerts=alerts,
         **kwargs,
     )
+    _assert_published_rows_are_delayed(snapshot)
+    return snapshot
 
 
 def _rows(snapshot):
@@ -197,6 +213,7 @@ def test_disabled_flow_keeps_the_price_ranking_and_marks_it_degraded() -> None:
         correlation_id="correlation-m2",
         flow_alerts=[_alert("SPY", _mid("SPY"))],
     )
+    _assert_published_rows_are_delayed(joined)
     assert {row.canonical_symbol for row in priced.rows} == {"QQQ", "SPY"}
     for priced_row in priced.rows:
         row = _rows(joined)[priced_row.canonical_symbol]
@@ -206,6 +223,7 @@ def test_disabled_flow_keeps_the_price_ranking_and_marks_it_degraded() -> None:
         assert row.flow_direction == "no-view"
         assert row.flow_counts is None
         assert "FLOW_DISABLED" in row.reason_codes
+        assert "DELAYED_SOURCE" in row.reason_codes
         assert row.agreement == "price-only"
         assert row.price_direction == "up"
         assert row.session_return == priced_row.session_return
@@ -231,8 +249,9 @@ def test_agreement_confirmed_up_and_down() -> None:
     assert rows["QQQ"].agreement == "confirmed"
     assert rows["QQQ"].price_direction == "up"
     assert rows["QQQ"].flow_direction == "up"
-    assert rows["QQQ"].tradability == "active"
-    assert rows["QQQ"].reason_codes == ()
+    assert rows["QQQ"].tradability == "degraded"
+    assert rows["QQQ"].precedence_code == "DEGRADED"
+    assert rows["QQQ"].reason_codes == ("DELAYED_SOURCE",)
     assert rows["SPY"].agreement == "confirmed"
     assert rows["SPY"].price_direction == "down"
     assert rows["SPY"].flow_direction == "down"
@@ -258,7 +277,9 @@ def test_agreement_price_only_flow_only_conflict_and_none() -> None:
     assert rows["QQQ"].price_direction == "flat"
     assert rows["QQQ"].trend_state == "mixed"
     assert rows["QQQ"].flow_direction == "up"
-    assert rows["QQQ"].tradability == "active"
+    assert rows["QQQ"].tradability == "degraded"
+    assert rows["QQQ"].precedence_code == "DEGRADED"
+    assert rows["QQQ"].reason_codes == ("DELAYED_SOURCE",)
 
     conflict = _join(
         _rising("SPY", "1"),
@@ -270,8 +291,9 @@ def test_agreement_price_only_flow_only_conflict_and_none() -> None:
     )
     rows = _rows(conflict)
     assert rows["SPY"].agreement == "conflict"
-    assert rows["SPY"].reason_codes == ("CONFLICT",)
-    assert rows["SPY"].tradability == "active"
+    assert rows["SPY"].reason_codes == ("CONFLICT", "DELAYED_SOURCE")
+    assert rows["SPY"].tradability == "degraded"
+    assert rows["SPY"].precedence_code == "DEGRADED"
     assert rows["SPY"].rank is not None
     assert {row.ticker for row in conflict.rows} == {"QQQ", "SPY"}
 
@@ -693,3 +715,154 @@ def test_inputs_hash_changes_with_the_flow_payload_and_is_seed_stable() -> None:
         outputs.append(completed.stdout)
     assert outputs[0] == outputs[1]
     assert b'"agreement":"confirmed"' in outputs[0]
+
+
+def test_ranking_import_does_not_load_the_flow_client() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo / "src")
+    env["PYTHONHASHSEED"] = "0"
+    script = """
+import datetime as dt
+import sys
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import ceres_ranking
+from ceres_ranking import join_price_and_flow, load_ranking_config
+from ceres_ranking.availability import effective_available_utc
+from ceres_ranking.models import SessionBar
+from ceres_registry import load_registry
+from ceres_registry.timeutil import local_day_bounds
+
+registry = load_registry()
+zone = ZoneInfo("America/New_York")
+as_of = local_day_bounds(dt.date(2027, 3, 2), zone)[0]
+limit = dt.datetime.fromtimestamp(as_of // 1_000_000_000, tz=dt.UTC).date()
+
+
+def sessions(symbol):
+    found = []
+    day = dt.date(2026, 12, 15)
+    while True:
+        bounds = registry.rth_bounds_utc(symbol, day, as_of)
+        if bounds is not None and bounds[1] <= as_of:
+            found.append((day, bounds))
+        if day >= limit:
+            break
+        day += dt.timedelta(days=1)
+    return found
+
+
+def bars(symbol, step):
+    built = []
+    price = Decimal("400")
+    previous = None
+    for index, (day, bounds) in enumerate(sessions(symbol)):
+        close = price
+        open_ = close if previous is None else previous
+        end = bounds[1]
+        visible = effective_available_utc(
+            registry,
+            symbol,
+            day,
+            as_of_utc=end,
+            received_time_utc=end,
+        )
+        built.append(
+            SessionBar(
+                canonical_symbol=symbol,
+                source_symbol=symbol,
+                session_date=day,
+                open=open_,
+                high=max(open_, close),
+                low=min(open_, close),
+                close=close,
+                volume=Decimal(1000 + index),
+                event_time_utc=end,
+                provider_time_utc=end,
+                received_time_utc=end,
+                available_time_utc=visible,
+                sequence_number=0,
+                source="synthetic",
+            )
+        )
+        previous = close
+        price += Decimal(step)
+    return built
+
+
+def stamp(ns):
+    seconds, rem = divmod(ns, 1_000_000_000)
+    text = dt.datetime.fromtimestamp(seconds, tz=dt.UTC).strftime(
+        "%Y-%m-%dT%H:%M:%S"
+    )
+    if rem:
+        text += "." + f"{rem:09d}".rstrip("0")
+    return text + "Z"
+
+
+spy = bars("SPY", "1")
+qqq = bars("QQQ", "1")
+disabled = join_price_and_flow(
+    [*spy, *qqq],
+    registry=registry,
+    as_of_utc=as_of,
+    correlation_id="probe",
+)
+assert all(row.tradability == "degraded" for row in disabled.rows)
+assert all("DELAYED_SOURCE" in row.reason_codes for row in disabled.rows)
+board = next(row for row in disabled.rows if row.ticker == "SPY")
+start, end = registry.rth_bounds_utc("SPY", board.session_date, as_of)
+created = stamp(start + (end - start) // 2)
+enabled = join_price_and_flow(
+    [*spy, *qqq],
+    registry=registry,
+    as_of_utc=as_of,
+    correlation_id="probe",
+    flow_alerts=[
+        {
+            "ticker": "SPY",
+            "type": "call",
+            "option_chain": "SPY",
+            "created_at": created,
+            "has_multileg": False,
+            "total_ask_side_prem": "30",
+            "total_bid_side_prem": "10",
+        },
+        {
+            "ticker": "QQQ",
+            "type": "call",
+            "option_chain": "QQQ",
+            "created_at": created,
+            "has_multileg": False,
+            "total_ask_side_prem": "30",
+            "total_bid_side_prem": "10",
+        },
+    ],
+    flow_admitted=True,
+    flow_availability_delay_ns=0,
+    config=load_ranking_config().model_copy(update={"flow_enabled": True}),
+)
+assert any(row.agreement == "confirmed" for row in enabled.rows)
+assert all(row.tradability == "degraded" for row in enabled.rows)
+# email.utils imports socket via importlib.metadata. That is not a client.
+banned = (
+    "ceres_feed_unusual_whales.client",
+    "ceres_feed_thetadata.client",
+    "urllib.request",
+    "http.client",
+)
+loaded = [name for name in banned if name in sys.modules]
+if loaded:
+    raise SystemExit("loaded " + ",".join(loaded))
+assert ceres_ranking.join_price_and_flow is join_price_and_flow
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+    )
+    assert completed.returncode == 0, completed.stderr.decode()

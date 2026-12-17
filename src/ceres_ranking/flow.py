@@ -22,10 +22,11 @@ available. Alerts after ``as_of_utc`` or outside the ranked session are
 excluded. The U1 scorer also drops an alert whose vendor time plus the
 injected delay is still after ``as_of_utc``.
 
+Every non-abstained row is ``degraded`` with ``DELAYED_SOURCE``. The price
+is a prior session's delayed end-of-day print, so the join is never active.
 When flow is enabled and Sentinel is RED or UNKNOWN, WP-11h
 ``SENTINEL_RED_OR_UNKNOWN`` abstains the joined rows. Amber keeps the
-agreement and marks the row degraded. Sentinel is not applied while flow
-is disabled.
+agreement. Sentinel is not applied while flow is disabled.
 """
 
 from __future__ import annotations
@@ -155,7 +156,7 @@ class RankedTicker(CeresBaseModel):
     flow_direction: FlowDirection
     agreement: Agreement
     flow_counts: FlowCounts | None = None
-    tradability: Literal["active", "degraded", "abstain"]
+    tradability: Literal["degraded", "abstain"]
     precedence_code: str = Field(min_length=1)
     reason_codes: tuple[str, ...] = ()
     rank: int | None = Field(default=None, strict=True, ge=1)
@@ -189,19 +190,13 @@ class RankedTicker(CeresBaseModel):
                 raise ValueError("a down flow view needs a bearish vote")
             if self.flow_counts.bullish_count:
                 raise ValueError("a down flow view cannot include a bullish vote")
-        if self.tradability == "active":
-            if self.agreement not in {"confirmed", "conflict", "flow-only"}:
-                raise ValueError("an active join needs a directional flow view")
-            if self.precedence_code != "ACTIVE" or self.rank is None:
-                raise ValueError("an active join uses ACTIVE and a rank")
-            expected = ("CONFLICT",) if self.agreement == "conflict" else ()
-            if self.reason_codes != expected:
-                raise ValueError("an active join records only a conflict")
-        elif self.tradability == "degraded":
+        if self.precedence_code == "ACTIVE":
+            raise ValueError("delayed end-of-day join cannot use ACTIVE")
+        if self.tradability == "degraded":
             if self.precedence_code != "DEGRADED" or self.rank is None:
                 raise ValueError("a degraded join uses DEGRADED and a rank")
-            if not self.reason_codes:
-                raise ValueError("a degraded join names a reason")
+            if "DELAYED_SOURCE" not in self.reason_codes:
+                raise ValueError("a delayed end-of-day join records DELAYED_SOURCE")
         elif self.rank is not None or not self.reason_codes:
             raise ValueError("an abstention publishes reasons and no rank")
         return self
@@ -266,7 +261,7 @@ class _Draft:
     flow_direction: FlowDirection
     agreement: Agreement
     flow_counts: FlowCounts | None
-    tradability: Literal["active", "degraded", "abstain"]
+    tradability: Literal["degraded", "abstain"]
     precedence_code: str
     reason_codes: tuple[str, ...]
     session_return: Decimal | None
@@ -601,12 +596,11 @@ def _draft(
         if price.tradability == "abstain":
             tradability = "abstain"
             precedence = price.precedence_code
-        elif flow_direction == "no-view" or sentinel == "AMBER":
+        else:
+            # The price print is prior-session delayed end-of-day data.
             tradability = "degraded"
             precedence = "DEGRADED"
-        else:
-            tradability = "active"
-            precedence = "ACTIVE"
+            reasons = tuple(sorted(set(reasons) | {"DELAYED_SOURCE"}))
     return _Draft(
         ticker=price.canonical_symbol,
         session_date=price.session_date,
