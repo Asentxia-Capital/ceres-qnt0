@@ -36,7 +36,7 @@ from ceres_ranking import (  # noqa: E402
 )
 from ceres_ranking.availability import effective_available_utc  # noqa: E402
 from ceres_ranking.models import SessionBar  # noqa: E402
-from ceres_registry import load_registry  # noqa: E402
+from ceres_registry import CalendarCoverageError, load_registry  # noqa: E402
 from ceres_registry.timeutil import local_day_bounds, local_to_utc_ns  # noqa: E402
 
 _ZONE = ZoneInfo("America/New_York")
@@ -317,19 +317,33 @@ def test_stale_primary_and_unverified_session_abstain() -> None:
     assert spy.precedence_code == "STALE_PRIMARY"
     assert spy.session_return is None
 
-    early = _as_of(dt.date(2026, 12, 12))
+    early_anchor = _as_of(dt.date(2027, 3, 2))
+    spy_calendar = registry.select_calendar("nyse-arca-core", early_anchor).document
+    qqq_calendar = registry.select_calendar("nasdaq-core", early_anchor).document
+    assert spy_calendar.coverage_end == qqq_calendar.coverage_end
+    assert spy_calendar.coverage_start == qqq_calendar.coverage_start
+    uncovered_day = dt.date.fromisoformat(spy_calendar.coverage_end)
+    uncovered = _as_of(uncovered_day)
+    for symbol in ("SPY", "QQQ"):
+        with pytest.raises(CalendarCoverageError):
+            registry.rth_bounds_utc(symbol, uncovered_day, uncovered)
     unknown = rank_daily_movers(
         [],
         registry=registry,
-        as_of_utc=early,
+        as_of_utc=uncovered,
         correlation_id="correlation-m1",
     )
     assert {row.precedence_code for row in unknown.rows} == {"CORE_INPUT_UNAVAILABLE"}
     assert {row.reason_codes for row in unknown.rows} == {("SESSION_UNKNOWN",)}
 
-    later = _as_of(dt.date(2026, 12, 16))
-    opening = registry.rth_bounds_utc("SPY", dt.date(2026, 12, 15), later)
+    first_day = dt.date.fromisoformat(spy_calendar.coverage_start)
+    readable = _as_of(first_day + dt.timedelta(days=1))
+    opening = registry.rth_bounds_utc("SPY", first_day, readable)
     assert opening is not None
+    before_coverage = first_day - dt.timedelta(days=1)
+    for symbol in ("SPY", "QQQ"):
+        with pytest.raises(CalendarCoverageError):
+            registry.rth_bounds_utc(symbol, before_coverage, readable)
     incomplete = rank_daily_movers(
         [],
         registry=registry,
