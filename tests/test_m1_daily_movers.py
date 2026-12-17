@@ -898,6 +898,7 @@ def test_ranking_package_has_no_network_imports() -> None:
     block = auth.split("SCANNED_SOURCE_DIRS", 1)[1].split("FORBIDDEN", 1)[0]
     assert '"ceres_ranking"' in block
     modules: set[str] = set()
+    whale: set[str] = set()
     for path in sorted(_SOURCE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -905,10 +906,16 @@ def test_ranking_package_has_no_network_imports() -> None:
                 modules.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 modules.add(node.module.split(".")[0])
+                if node.module.startswith("ceres_feed_unusual_whales"):
+                    whale.add(node.module)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 assert node.func.id not in {"urlopen", "socket", "system"}
     assert not modules & _FORBIDDEN
-    assert "ceres_feed_unusual_whales" not in modules
+    assert whale <= {
+        "ceres_feed_unusual_whales.errors",
+        "ceres_feed_unusual_whales.score",
+        "ceres_feed_unusual_whales.timeutil",
+    }
 
 
 def _storage(bar: SessionBar) -> StorageRecord:

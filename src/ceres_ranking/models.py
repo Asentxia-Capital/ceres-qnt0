@@ -1,4 +1,4 @@
-"""Immutable daily-movers snapshot. No flow and no trade plan."""
+"""Immutable daily-movers price snapshot. Flow join lives in ``flow.py``."""
 
 from __future__ import annotations
 

@@ -23,6 +23,10 @@ class RankingConfig(CeresBaseModel):
     atr_period: int = Field(default=14, strict=True, ge=1)
     rvol_median_sessions: int = Field(default=20, strict=True, ge=1)
     novelty: NoveltyConfig = Field(default_factory=NoveltyConfig)
+    # D7. Unusual Whales stays off until a caller turns this on.
+    flow_enabled: bool = False
+    # D3. Tickers outside QQQ and SPY are ignored. True is rejected.
+    include_outside_universe: bool = False
 
 
 def load_ranking_config(path: Path | None = None) -> RankingConfig:
