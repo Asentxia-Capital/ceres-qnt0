@@ -1,0 +1,780 @@
+"""Advisory plans. Synthetic bars only. Premium and delta come from quant."""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.append(str(_SRC))
+
+import test_m1_daily_movers as price  # noqa: E402
+import test_m2_flow_join as flow  # noqa: E402
+
+from ceres_feed_thetadata.models import EodBar  # noqa: E402
+from ceres_quant import (  # noqa: E402
+    DEFAULT_AMERICAN_STEPS,
+    crr_price,
+    exact_from_float,
+    greeks_european,
+    solve_iv_american,
+    years_between_utc_ns,
+)
+from ceres_ranking import (  # noqa: E402
+    RankingConfig,
+    RankingError,
+    build_advisory_plans,
+    load_ranking_config,
+)
+from ceres_ranking.availability import effective_available_utc  # noqa: E402
+from ceres_registry import load_registry  # noqa: E402
+
+_RATE = Decimal("0.05")
+_VOL = 0.20
+
+
+def _registry():
+    return load_registry()
+
+
+def _next(symbol: str, session: dt.date, as_of: int) -> tuple[dt.date, int]:
+    registry = _registry()
+    bounds = registry.rth_bounds_utc(symbol, session, as_of)
+    assert bounds is not None
+    opened = registry.next_rth_open_utc(symbol, bounds[1], as_of)
+    day = session + dt.timedelta(days=1)
+    for _ in range(12):
+        window = registry.rth_bounds_utc(symbol, day, as_of)
+        if window is not None and window[0] == opened:
+            return day, window[1]
+        day += dt.timedelta(days=1)
+    raise AssertionError("no next session")
+
+
+def _expiry_clock(symbol: str, day: dt.date, as_of: int) -> int:
+    window = _registry().rth_bounds_utc(symbol, day, as_of)
+    assert window is not None
+    return window[1]
+
+
+def _shift(day: dt.date, symbol: str, as_of: int, sessions: int) -> dt.date:
+    cursor = day
+    left = sessions
+    while left:
+        cursor += dt.timedelta(days=1)
+        if _registry().rth_bounds_utc(symbol, cursor, as_of) is not None:
+            left -= 1
+    return cursor
+
+
+def _close_of(bars, symbol: str, session: dt.date) -> Decimal:
+    found = [
+        bar
+        for bar in bars
+        if bar.canonical_symbol == symbol and bar.session_date == session
+    ]
+    assert found
+    return found[-1].close
+
+
+def _option(
+    symbol: str,
+    session: dt.date,
+    expiration: dt.date,
+    strike: Decimal,
+    right: str,
+    premium: Decimal,
+    volume: int,
+    as_of: int,
+    *,
+    available: int | None = None,
+) -> EodBar:
+    bounds = _registry().rth_bounds_utc(symbol, session, as_of)
+    assert bounds is not None
+    end = bounds[1]
+    ready = (
+        effective_available_utc(
+            _registry(),
+            symbol,
+            session,
+            as_of_utc=as_of,
+            received_time_utc=end,
+        )
+        if available is None
+        else available
+    )
+    return EodBar(
+        asset="option",
+        session_date=session,
+        canonical_symbol=symbol,
+        source_symbol=symbol,
+        expiration=expiration,
+        strike=strike,
+        right=right,
+        open=premium,
+        high=premium,
+        low=premium,
+        close=premium,
+        volume=volume,
+        vendor_count=volume,
+        close_utc=end,
+        next_rth_open_utc=end,
+        formula_time_utc=end,
+        event_time_utc=end,
+        provider_time_utc=end,
+        received_time_utc=end,
+        available_time_utc=ready,
+        sequence_number=0,
+    )
+
+
+def _priced(
+    symbol: str,
+    right: str,
+    spot: Decimal,
+    strike: Decimal,
+    valuation: int,
+    expiry_clock: int,
+) -> Decimal:
+    tte = years_between_utc_ns(valuation, expiry_clock)
+    outcome = crr_price(
+        right,
+        style="american",
+        spot=float(spot),
+        strike=float(strike),
+        rate=float(_RATE),
+        tte_years=tte,
+        volatility=_VOL,
+        steps=DEFAULT_AMERICAN_STEPS,
+    )
+    assert outcome.status == "ok" and outcome.price is not None
+    return exact_from_float(outcome.price)
+
+
+def _desk(spy, qqq, options, **kwargs):
+    snapshot = build_advisory_plans(
+        [*spy, *qqq],
+        option_bars=options,
+        registry=_registry(),
+        as_of_utc=flow._AS_OF,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+        **kwargs,
+    )
+    for row in snapshot.rows:
+        assert row.tradability != "active"
+        assert row.precedence_code != "ACTIVE"
+        if row.tradability == "abstain":
+            assert row.plan is None
+            continue
+        assert row.tradability == "degraded"
+        assert row.precedence_code == "DEGRADED"
+        assert "DELAYED_SOURCE" in row.reason_codes
+    return snapshot
+
+
+def _rows(snapshot):
+    return {row.ticker: row for row in snapshot.rows}
+
+
+def canonical_plan_bytes() -> bytes:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    expiry = _shift(trade_day, "SPY", flow._AS_OF, 0)
+    spot = _close_of(spy, "SPY", session)
+    valuation = _registry().rth_bounds_utc("SPY", session, flow._AS_OF)[1]
+    clock = _expiry_clock("SPY", expiry, flow._AS_OF)
+    premium = _priced("SPY", "call", spot, spot, valuation, clock)
+    option = _option("SPY", session, expiry, spot, "call", premium, 1000, flow._AS_OF)
+    snapshot = _desk(spy, qqq, [option])
+    return snapshot.model_dump_json().encode()
+
+
+def test_plan_defaults_are_versioned_and_strict() -> None:
+    config = load_ranking_config()
+    assert config.delta_band == (Decimal("0.30"), Decimal("0.60"))
+    assert config.intraday_dte == (0, 1)
+    assert config.swing_dte == (2, 7)
+    assert config.stop_atr_mult == Decimal("0.5")
+    assert config.target_atr_mults == (Decimal("1.0"), Decimal("2.0"))
+    assert config.premium_stop_pct == Decimal("0.50")
+    assert config.min_option_volume == 100
+    assert config.allow_spreads is False
+    with pytest.raises(ValidationError):
+        RankingConfig(allow_spreads="true")
+    with pytest.raises(ValidationError):
+        RankingConfig(allow_spreads=1)
+
+
+def test_spreads_are_refused() -> None:
+    ranking = load_ranking_config().model_copy(update={"allow_spreads": True})
+    with pytest.raises(RankingError, match="spreads-refused"):
+        build_advisory_plans(
+            [],
+            registry=_registry(),
+            as_of_utc=flow._AS_OF,
+            correlation_id="correlation-m3",
+            config=ranking,
+        )
+
+
+def test_abstained_conflict_flat_and_sentinel_have_no_plan() -> None:
+    withheld = _desk(
+        flow._copy_prior_bar("SPY"),
+        flow._rising("QQQ", "1"),
+        [],
+    )
+    spy = _rows(withheld)["SPY"]
+    assert spy.tradability == "abstain"
+    assert spy.plan is None
+    assert "PLAN_ABSTAINED" in spy.plan_reasons
+
+    conflict = _desk(
+        flow._rising("SPY", "1"),
+        flow._rising("QQQ", "1"),
+        [],
+        flow_alerts=[flow._alert("SPY", flow._mid("SPY"), right="put", chain="PUT")],
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=flow._enabled(),
+        governance_dir=flow._live_governance(),
+    )
+    assert _rows(conflict)["SPY"].plan is None
+    assert "PLAN_AGREEMENT_REFUSED" in _rows(conflict)["SPY"].plan_reasons
+
+    flat = _desk(
+        flow._wick("SPY", "1"),
+        flow._wick("QQQ", "1"),
+        [],
+        flow_alerts=[],
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=flow._enabled(),
+        governance_dir=flow._live_governance(),
+    )
+    assert {row.agreement for row in flat.rows} == {"none"}
+    assert all(row.plan is None for row in flat.rows)
+    assert all("PLAN_AGREEMENT_REFUSED" in row.plan_reasons for row in flat.rows)
+    assert flat.no_trade is True
+
+    red = _desk(
+        flow._rising("SPY", "1"),
+        flow._rising("QQQ", "1"),
+        [],
+        sentinel="RED",
+    )
+    assert all(row.plan is None for row in red.rows)
+    assert all("PLAN_SENTINEL" in row.plan_reasons for row in red.rows)
+    assert red.no_trade is True
+
+    unknown = _desk(
+        flow._rising("SPY", "1"),
+        flow._rising("QQQ", "1"),
+        [],
+        flow_alerts=[flow._alert("SPY", flow._mid("SPY"))],
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        sentinel="UNKNOWN",
+        config=flow._enabled(),
+        governance_dir=flow._live_governance(),
+    )
+    assert all(row.tradability == "abstain" for row in unknown.rows)
+    assert all(row.plan is None for row in unknown.rows)
+    assert all("PLAN_SENTINEL" in row.plan_reasons for row in unknown.rows)
+
+
+def _qualified(symbol: str, bars, right: str, expiry: dt.date, volume: int = 1000):
+    session = flow._boards()[symbol]
+    spot = _close_of(bars, symbol, session)
+    valuation = _registry().rth_bounds_utc(symbol, session, flow._AS_OF)[1]
+    clock = _expiry_clock(symbol, expiry, flow._AS_OF)
+    premium = _priced(symbol, right, spot, spot, valuation, clock)
+    return _option(symbol, session, expiry, spot, right, premium, volume, flow._AS_OF)
+
+
+def test_intraday_and_swing_use_their_dte_windows() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    near = trade_day
+    far = _shift(trade_day, "SPY", flow._AS_OF, 3)
+    intraday = _desk(
+        spy,
+        qqq,
+        [
+            _qualified("SPY", spy, "call", near),
+            _qualified("SPY", spy, "call", far, volume=5000),
+        ],
+    )
+    plan = _rows(intraday)["SPY"].plan
+    assert plan is not None
+    assert plan.horizon == "intraday"
+    assert plan.dte == (near - trade_day).days
+    assert 0 <= plan.dte <= 1
+    assert plan.contract.expiry == near
+    assert plan.right == "call"
+    assert intraday.no_trade is False
+
+    swing = _desk(
+        spy,
+        qqq,
+        [
+            _qualified("SPY", spy, "call", near, volume=9000),
+            _qualified("SPY", spy, "call", far),
+        ],
+        flow_alerts=[
+            flow._alert("SPY", flow._mid("SPY"), chain="SPY"),
+            flow._alert("QQQ", flow._mid("QQQ"), chain="QQQ"),
+        ],
+        flow_admitted=True,
+        flow_availability_delay_ns=0,
+        config=flow._enabled(),
+        governance_dir=flow._live_governance(),
+    )
+    chosen = _rows(swing)["SPY"].plan
+    assert chosen is not None
+    assert chosen.horizon == "swing"
+    assert chosen.contract.expiry == far
+    assert 2 <= chosen.dte <= 7
+
+
+def test_plan_expiry_follows_the_registry_across_a_holiday(tmp_path: Path) -> None:
+    session = dt.date(2026, 11, 25)
+    probe = price._as_of(dt.date(2026, 12, 1))
+    ready = effective_available_utc(
+        _registry(),
+        "SPY",
+        session,
+        as_of_utc=probe,
+        received_time_utc=_registry().rth_bounds_utc("SPY", session, probe)[1],
+    )
+    later = effective_available_utc(
+        _registry(),
+        "SPY",
+        dt.date(2026, 11, 27),
+        as_of_utc=probe,
+        received_time_utc=_registry().rth_bounds_utc(
+            "SPY", dt.date(2026, 11, 27), probe
+        )[1],
+    )
+    assert ready < later
+    as_of = ready
+    spy_days = price._sessions("SPY", as_of, dt.date(2026, 8, 3))
+    qqq_days = price._sessions("QQQ", as_of, dt.date(2026, 8, 3))
+    spy = price._series("SPY", spy_days, start="400", step="1")
+    qqq = price._series("QQQ", qqq_days, start="400", step="1")
+    ranked = next(bar.session_date for bar in spy if bar.session_date == session)
+    assert ranked == session
+    trade_day, trade_end = _next("SPY", session, as_of)
+    assert trade_day == dt.date(2026, 11, 27)
+    assert trade_end == _expiry_clock("SPY", trade_day, as_of)
+    spot = _close_of(spy, "SPY", session)
+    valuation = _registry().rth_bounds_utc("SPY", session, as_of)[1]
+    premium = _priced("SPY", "call", spot, spot, valuation, trade_end)
+    option = _option("SPY", session, trade_day, spot, "call", premium, 1000, as_of)
+    snapshot = build_advisory_plans(
+        [*spy, *qqq],
+        option_bars=[option],
+        registry=_registry(),
+        as_of_utc=as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    plan = _rows(snapshot)["SPY"].plan
+    assert plan is not None
+    assert plan.expires_at_utc == trade_end
+    assert plan.dte == 0
+    assert plan.horizon == "intraday"
+    early = _registry().rth_bounds_utc("SPY", dt.date(2026, 11, 27), as_of)
+    regular = _registry().rth_bounds_utc("SPY", dt.date(2026, 11, 25), as_of)
+    assert early is not None and regular is not None
+    assert early[1] - early[0] < regular[1] - regular[0]
+
+
+def test_future_option_bars_do_not_qualify_and_quant_values_match() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    good = _qualified("SPY", spy, "call", trade_day)
+    future_day = _shift(session, "SPY", flow._AS_OF, 2)
+    future = _option(
+        "SPY",
+        future_day,
+        trade_day,
+        good.strike + Decimal("5"),
+        "call",
+        Decimal("1"),
+        5000,
+        flow._AS_OF,
+        available=flow._AS_OF + 86_400 * 1_000_000_000,
+    )
+    hidden = _option(
+        "SPY",
+        session,
+        trade_day,
+        good.strike + Decimal("5"),
+        "call",
+        Decimal("1"),
+        5000,
+        flow._AS_OF,
+        available=flow._AS_OF + 1,
+    )
+    snapshot = _desk(spy, qqq, [good, future, hidden])
+    plan = _rows(snapshot)["SPY"].plan
+    assert plan is not None
+    assert plan.contract.strike == good.strike
+    assert plan.size_state == "not-sized"
+    dumped = plan.model_dump()
+    assert "size" not in dumped
+    assert "quantity" not in dumped
+    assert "contracts" not in dumped
+    values = plan.quant_values
+    assert values is not None
+    assert values.source == "ceres-quant"
+    assert values.formula_version == "quant:1"
+    assert values.premium_model == "crr-american"
+    assert values.iv_model == "crr-american"
+    assert values.delta_model == "black76-european"
+    valuation = _registry().rth_bounds_utc("SPY", session, flow._AS_OF)[1]
+    clock = _expiry_clock("SPY", trade_day, flow._AS_OF)
+    tte = years_between_utc_ns(valuation, clock)
+    solved = solve_iv_american(
+        "call",
+        market_price=float(good.close),
+        spot=float(values.spot),
+        strike=float(good.strike),
+        rate=float(_RATE),
+        tte_years=tte,
+        steps=DEFAULT_AMERICAN_STEPS,
+    )
+    priced = crr_price(
+        "call",
+        style="american",
+        spot=float(values.spot),
+        strike=float(good.strike),
+        rate=float(_RATE),
+        tte_years=tte,
+        volatility=solved.implied_volatility,
+        steps=DEFAULT_AMERICAN_STEPS,
+    )
+    discount = __import__("math").exp(-float(_RATE) * tte)
+    forward = float(values.spot) * __import__("math").exp(float(_RATE) * tte)
+    greeks = greeks_european(
+        "call",
+        forward=forward,
+        strike=float(good.strike),
+        discount_factor=discount,
+        rate=float(_RATE),
+        tte_years=tte,
+        volatility=solved.implied_volatility,
+    )
+    assert priced.price is not None and greeks.greeks is not None
+    assert values.premium == exact_from_float(priced.price)
+    assert values.implied_volatility == exact_from_float(solved.implied_volatility)
+    assert values.delta == exact_from_float(greeks.greeks.delta)
+    assert plan.entry_band_underlying.low <= plan.entry_band_underlying.high
+    assert plan.stop_underlying < values.spot
+    assert plan.target_ladder_underlying[0] < plan.target_ladder_underlying[1]
+    assert plan.premium_stop_pct == Decimal("0.50")
+    assert "volume" in plan.liquidity_note.lower()
+    assert "bid" in plan.liquidity_note.lower()
+    assert plan.actionability == "suggestion-owner-manual"
+    assert "hand" in plan.manual_execution_note
+
+
+def test_unsolved_quant_omits_the_plan() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    spot = _close_of(spy, "SPY", session)
+    broken = _option(
+        "SPY",
+        session,
+        trade_day,
+        spot,
+        "call",
+        spot * 2,
+        1000,
+        flow._AS_OF,
+    )
+    snapshot = _desk(spy, qqq, [broken])
+    row = _rows(snapshot)["SPY"]
+    assert row.plan is None
+    assert row.plan_reasons == ("PLAN_QUANT_FAILED",)
+    assert snapshot.no_trade is True
+
+
+def test_inputs_hash_changes_with_the_option_bar_and_is_seed_stable() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    first = _qualified("SPY", spy, "call", trade_day, volume=1000)
+    second = _option(
+        "SPY",
+        session,
+        trade_day,
+        first.strike,
+        "call",
+        first.close,
+        1001,
+        flow._AS_OF,
+    )
+    left = _desk(spy, qqq, [first])
+    right = _desk(spy, qqq, [second])
+    assert left.inputs_sha256 != right.inputs_sha256
+    repo = Path(__file__).resolve().parents[1]
+    env_base = os.environ.copy()
+    env_base["PYTHONPATH"] = os.pathsep.join((str(repo / "src"), str(repo / "tests")))
+    script = (
+        "import test_m3_advisory_plans as plans\n"
+        "import sys\n"
+        "sys.stdout.buffer.write(plans.canonical_plan_bytes())\n"
+    )
+    outputs = []
+    for seed in ("0", "7"):
+        env = dict(env_base)
+        env["PYTHONHASHSEED"] = seed
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=repo,
+            env=env,
+            check=False,
+            capture_output=True,
+        )
+        assert completed.returncode == 0, completed.stderr.decode()
+        outputs.append(completed.stdout)
+    assert outputs[0] == outputs[1]
+    assert b'"size_state":"not-sized"' in outputs[0]
+
+
+def test_ranking_plan_import_does_not_load_a_client() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo / "src")
+    env["PYTHONHASHSEED"] = "0"
+    script = """
+import datetime as dt
+import sys
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import ceres_ranking
+from ceres_ranking import build_advisory_plans
+from ceres_ranking.models import SessionBar
+from ceres_ranking.availability import effective_available_utc
+from ceres_registry import load_registry
+from ceres_registry.timeutil import local_day_bounds
+
+registry = load_registry()
+zone = ZoneInfo("America/New_York")
+as_of = local_day_bounds(dt.date(2027, 3, 2), zone)[0]
+limit = dt.datetime.fromtimestamp(as_of // 1_000_000_000, tz=dt.UTC).date()
+
+
+def sessions(symbol):
+    found = []
+    day = dt.date(2026, 12, 15)
+    while True:
+        bounds = registry.rth_bounds_utc(symbol, day, as_of)
+        if bounds is not None and bounds[1] <= as_of:
+            found.append((day, bounds))
+        if day >= limit:
+            break
+        day += dt.timedelta(days=1)
+    return found
+
+
+def bars(symbol, step):
+    built = []
+    price = Decimal("400")
+    previous = None
+    for index, (day, bounds) in enumerate(sessions(symbol)):
+        close = price
+        open_ = close if previous is None else previous
+        end = bounds[1]
+        visible = effective_available_utc(
+            registry, symbol, day, as_of_utc=end, received_time_utc=end
+        )
+        built.append(
+            SessionBar(
+                canonical_symbol=symbol,
+                source_symbol=symbol,
+                session_date=day,
+                open=open_,
+                high=max(open_, close),
+                low=min(open_, close),
+                close=close,
+                volume=Decimal(1000 + index),
+                event_time_utc=end,
+                provider_time_utc=end,
+                received_time_utc=end,
+                available_time_utc=visible,
+                sequence_number=0,
+                source="synthetic",
+            )
+        )
+        previous = close
+        price += Decimal(step)
+    return built
+
+
+page = build_advisory_plans(
+    [*bars("SPY", "1"), *bars("QQQ", "1")],
+    registry=registry,
+    as_of_utc=as_of,
+    correlation_id="probe",
+    rate=Decimal("0.05"),
+)
+assert page.no_trade is True
+assert all(row.plan is None for row in page.rows)
+assert all(
+    row.tradability == "degraded" and "DELAYED_SOURCE" in row.reason_codes
+    for row in page.rows
+)
+banned = (
+    "ceres_feed_unusual_whales.client",
+    "ceres_feed_thetadata.client",
+    "urllib.request",
+    "http.client",
+)
+loaded = [name for name in banned if name in sys.modules]
+if loaded:
+    raise SystemExit("loaded " + ",".join(loaded))
+assert ceres_ranking.build_advisory_plans is build_advisory_plans
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+    )
+    assert completed.returncode == 0, completed.stderr.decode()
+
+
+def test_plan_modules_do_not_price_on_their_own() -> None:
+    names = {"crr_price", "solve_iv_american", "greeks_european", "exact_from_float"}
+    for relative in ("plans.py", "models.py", "config.py"):
+        source = (_SRC / "ceres_ranking" / relative).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        imported: set[str] = set()
+        defined: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "ceres_quant":
+                imported.update(alias.name for alias in node.names)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defined.add(node.name)
+        if relative == "plans.py":
+            assert names <= imported
+        else:
+            assert not imported
+        assert not defined & {"black_scholes", "normal_cdf", "implied_vol"}
+
+
+def test_authority_scan_accepts_ranking_sources() -> None:
+    from test_p1_auth import scan_source_tree
+
+    scan_source_tree(_SRC / "ceres_ranking")
+
+
+def test_installed_wheel_loads_plan_defaults(tmp_path: Path) -> None:
+    root = _SRC.parent
+    uv = shutil.which("uv")
+    assert uv is not None
+    wheel_dir = tmp_path / "dist"
+    wheel_dir.mkdir()
+    subprocess.run(
+        [uv, "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("*.whl"))
+    with zipfile.ZipFile(wheel) as archive:
+        defaults = archive.read("ceres_ranking/data/defaults.json").decode()
+    assert '"allow_spreads": false' in defaults
+    assert '"premium_stop_pct": "0.50"' in defaults
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [uv, "venv", str(venv), "--python", "3.12"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    python = venv / "bin" / "python"
+    subprocess.run(
+        [uv, "pip", "install", "--python", str(python), str(wheel)],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    script = """
+import datetime as dt
+import inspect
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from ceres_ranking import RankingConfig, build_advisory_plans, load_ranking_config
+from ceres_registry import load_registry
+from ceres_registry.timeutil import local_day_bounds
+
+config = load_ranking_config()
+assert config.allow_spreads is False
+assert config.delta_band == (Decimal("0.30"), Decimal("0.60"))
+assert config.min_option_volume == 100
+location = Path(inspect.getfile(build_advisory_plans)).resolve()
+if "site-packages" not in location.parts:
+    raise SystemExit(f"not installed: {location}")
+try:
+    RankingConfig(allow_spreads="true")
+except Exception as exc:
+    if type(exc).__name__ != "ValidationError":
+        raise
+else:
+    raise SystemExit("non-bool flag was accepted")
+as_of = local_day_bounds(dt.date(2027, 3, 2), ZoneInfo("America/New_York"))[0]
+page = build_advisory_plans(
+    [],
+    registry=load_registry(),
+    as_of_utc=as_of,
+    correlation_id="installed",
+    rate=Decimal("0.05"),
+    governance_dir=Path(__import__("os").environ["CERES_GOVERNANCE"]),
+)
+assert page.no_trade is True
+assert all(row.plan is None for row in page.rows)
+"""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("VIRTUAL_ENV", None)
+    env["CERES_GOVERNANCE"] = str(root / "config")
+    completed = subprocess.run(
+        [str(python), "-c", script],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout

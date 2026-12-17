@@ -88,3 +88,23 @@ and records `SENTINEL_AMBER`. Sentinel is not applied while flow is off.
 `inputs_sha256` covers the flow config, the injected delay, the admission
 flag, the sentinel state, and the alert payload, including the tagged form
 of an unreadable alert.
+
+## Advisory plans
+
+`build_advisory_plans` reads the joined rows and may attach one unsized
+plan. The output contract is `docs/signal-desk-ranking-contract.md`. A plan
+exists only for a non-abstained `confirmed`, `price-only`, or `flow-only`
+row while Sentinel is GREEN or AMBER. `conflict`, `none`, abstentions, and
+RED or UNKNOWN publish `plan=None`. There is no forced pick count:
+`no_trade` is true when every plan is absent.
+
+The horizon is `intraday` unless agreement is `confirmed` and both the
+5-session and 20-session structures match that direction. Contract
+selection uses the latest available option end-of-day bar inside the DTE
+window, at or above `min_option_volume`, whose absolute delta from
+`ceres_quant` sits in `delta_band`. Premium and implied volatility come
+from the American lattice. Delta comes from the European Greek function at
+that volatility. A bar that is not yet available at `as_of_utc` is left
+out. Spreads are refused. `size_state` is `not-sized`. The plan expires at
+the next registry session end, including holidays and early closes. Every
+non-abstained row stays `degraded` with `DELAYED_SOURCE`.
