@@ -42,10 +42,12 @@ the option expiry. Intraday uses `intraday_dte` `[0, 1]`. Swing uses
 ## Contract, levels, and clocks
 
 The candidate set is the latest available option end-of-day bar for each
-root, right, expiry, and strike. Availability is the ThetaData free-plan
-clock recomputed against `as_of_utc`. A later caller stamp cannot hide a
-bar, and an earlier stamp cannot reveal it. A bar from a session after the
-ranked session is left out. Volume must be at least `min_option_volume`.
+root, right, expiry, and strike. Effective availability is
+`max(rule, caller_available_utc)`: the later of the ThetaData free-plan
+clock and the caller stamp. An earlier caller stamp cannot admit a bar
+before that rule. A later caller stamp holds the bar back until that later
+time. A bar from a session after the ranked session is left out. Volume
+must be at least `min_option_volume`.
 
 Premium and implied volatility are the American Cox-Ross-Rubinstein results
 from `ceres_quant` (`crr_price`, `solve_iv_american`), with no dividend and
