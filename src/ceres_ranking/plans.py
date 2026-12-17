@@ -2,9 +2,10 @@
 
 A plan is a suggestion the owner can read. It carries no contract count.
 Premium, implied volatility, and delta are copied from ``ceres_quant``.
-The American lattice supplies the premium and the implied volatility. The
-European Greek function supplies delta at that volatility, because the
-lattice call returns a price and not a Greek. A failed solve omits the plan.
+Equity plans use the American lattice for premium and implied volatility,
+then the European Greek function for delta. SPXW intraday plans use
+Black-76 for premium, implied volatility, and delta. A failed solve omits
+the plan.
 """
 
 from __future__ import annotations
@@ -16,10 +17,15 @@ from collections.abc import Sequence
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 
-from ceres_contracts.contracts import CeresBaseModel, NanosecondTimestamp
+from ceres_contracts.contracts import (
+    CeresBaseModel,
+    ExactDecimal,
+    NanosecondTimestamp,
+)
 from ceres_features.catalog import FeatureSpec
 from ceres_features.price_structure import wilder_atr
 from ceres_feed_thetadata.models import EodBar, LoaderError
@@ -29,7 +35,9 @@ from ceres_quant import (
     crr_price,
     exact_from_float,
     greeks_european,
+    price_european,
     solve_iv_american,
+    solve_iv_european,
     years_between_utc_ns,
 )
 from ceres_registry import (
@@ -93,6 +101,39 @@ PLAN_FEATURE_SPECS = (
             "and is not a forecast."
         ),
         expected_range="One plan or none. size_state is not-sized.",
+    ),
+    FeatureSpec(
+        name="rank.spxw_intraday_plan",
+        group="chain",
+        definition=(
+            "One unsized SPXW 0DTE long call or long put, or a typed refusal."
+        ),
+        inputs=(
+            "SPX spot, forward, and session range",
+            "SPXW bid and ask",
+            "ceres_quant Black-76 premium, implied volatility, and delta",
+            "registry session calendar",
+            "sentinel status and quote freshness",
+        ),
+        event_time_rule=(
+            "The plan is built only for the open SPXW session that expires "
+            "the same New York date. It expires at that session's RTH end."
+        ),
+        warm_up="A positive ATR and an ordered session range.",
+        missing_data_behavior=(
+            "Non-green sentinel, a stale or missing quote, a closed session, "
+            "or an unsolved Black-76 quote publishes a refusal and no plan."
+        ),
+        cadence="Each completed intraday read.",
+        version="feature:1",
+        tests=("tests/test_spxw_intraday_plan.py",),
+        owner="CERES",
+        rationale="The owner can read a 0DTE contract without a size.",
+        limitations=(
+            "No size is attached. Vendor values are not read. The plan "
+            "expires at the session end and is not a forecast."
+        ),
+        expected_range="One plan or a refusal. size_state is not-sized.",
     ),
 )
 
@@ -763,3 +804,265 @@ def _quote(
     except ValueError:
         return None
     return premium, volatility, delta, solved.solver_iterations
+
+
+SpxwRefusalReason = Literal[
+    "sentinel-not-green",
+    "stale-feed",
+    "feed-unavailable",
+    "calendar-unavailable",
+    "not-zero-dte",
+    "session-closed",
+    "levels-unavailable",
+    "quant-rejected",
+    "delta-outside-band",
+]
+
+
+class SpxwIntradayInputs(CeresBaseModel):
+    """Inputs for one unsized SPXW 0DTE plan. No vendor values."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    sentinel: Literal["GREEN", "AMBER", "RED", "UNKNOWN"]
+    feed: Literal["fresh", "stale", "unavailable"]
+    as_of_utc: NanosecondTimestamp
+    correlation_id: str = Field(min_length=1)
+    right: Literal["call", "put"]
+    strike: ExactDecimal
+    spot: ExactDecimal
+    forward: ExactDecimal
+    rate: ExactDecimal
+    bid: ExactDecimal
+    ask: ExactDecimal
+    session_low: ExactDecimal
+    session_high: ExactDecimal
+    atr: ExactDecimal
+
+
+class SpxwPlanRefusal(CeresBaseModel):
+    """Typed refusal. ``plan`` stays absent."""
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    status: Literal["refused"] = "refused"
+    reason: SpxwRefusalReason
+    sentinel: Literal["GREEN", "AMBER", "RED", "UNKNOWN"]
+    correlation_id: str = Field(min_length=1)
+    plan: None = None
+
+
+def resolve_spxw_zero_dte(
+    registry: Registry, as_of_utc: int
+) -> tuple[dt.date, int] | str:
+    """Today's SPXW expiration and RTH end, or a refusal reason.
+
+    The session must be open, must be an expiration, and must still have
+    time left before the verified RTH end.
+    """
+    try:
+        instrument = registry.select_instrument("SPXW", as_of_utc)
+        series = instrument.document.session_calendar_series
+        if series is None:
+            return "calendar-unavailable"
+        calendar = registry.select_calendar(series, as_of_utc)
+        instant = dt.datetime.fromtimestamp(as_of_utc // 1_000_000_000, tz=dt.UTC)
+        day = instant.astimezone(ZoneInfo(calendar.document.timezone)).date()
+        if not registry.is_session_open("SPXW", "rth", as_of_utc):
+            return "calendar-unavailable"
+        if not registry.is_expiration("SPXW", as_of_utc, day):
+            return "not-zero-dte"
+        window = registry.rth_bounds_utc("SPXW", day, as_of_utc)
+    except (CalendarCoverageError, RegistryError, UnverifiedFactError):
+        return "calendar-unavailable"
+    if window is None or window[1] <= as_of_utc:
+        return "session-closed"
+    return day, window[1]
+
+
+def _spxw_levels(
+    inputs: SpxwIntradayInputs, ranking: RankingConfig
+) -> tuple[Decimal, Decimal, Decimal, tuple[Decimal, Decimal]] | None:
+    low = inputs.session_low.quantize(_LEVEL)
+    high = inputs.session_high.quantize(_LEVEL)
+    if low <= 0 or high < low or inputs.atr <= 0:
+        return None
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        if inputs.right == "call":
+            stop = low - ranking.stop_atr_mult * inputs.atr
+            targets = tuple(
+                high + mult * inputs.atr for mult in ranking.target_atr_mults
+            )
+        else:
+            stop = high + ranking.stop_atr_mult * inputs.atr
+            targets = tuple(
+                low - mult * inputs.atr for mult in ranking.target_atr_mults
+            )
+    stop = stop.quantize(_LEVEL)
+    ladder = tuple(target.quantize(_LEVEL) for target in targets)
+    first, second = ladder
+    if inputs.right == "call":
+        ordered = stop < low <= high < first < second
+    else:
+        ordered = stop > high >= low > first > second
+    if not ordered or stop <= 0 or any(target <= 0 for target in ladder):
+        return None
+    return low, high, stop, ladder
+
+
+def _spxw_quant(
+    inputs: SpxwIntradayInputs, expiry_clock: int
+) -> tuple[Decimal, Decimal, Decimal, int] | None:
+    """Copy Black-76 premium, IV, and delta. Return None when quant refuses."""
+    tte = years_between_utc_ns(inputs.as_of_utc, expiry_clock)
+    if tte <= 0.0 or inputs.bid <= 0 or inputs.ask < inputs.bid:
+        return None
+    if inputs.spot <= 0 or inputs.forward <= 0 or inputs.strike <= 0 or inputs.rate < 0:
+        return None
+    rate = float(inputs.rate)
+    forward = float(inputs.forward)
+    strike = float(inputs.strike)
+    market = float((inputs.bid + inputs.ask) / 2)
+    if not all(math.isfinite(item) for item in (rate, forward, strike, market)):
+        return None
+    discount = math.exp(-rate * tte)
+    solved = solve_iv_european(
+        inputs.right,
+        market_price=market,
+        forward=forward,
+        strike=strike,
+        discount_factor=discount,
+        tte_years=tte,
+    )
+    if (
+        solved.status != "ok"
+        or solved.implied_volatility is None
+        or solved.solver_iterations is None
+    ):
+        return None
+    priced = price_european(
+        inputs.right,
+        forward=forward,
+        strike=strike,
+        discount_factor=discount,
+        tte_years=tte,
+        volatility=solved.implied_volatility,
+    )
+    if priced.status != "ok" or priced.price is None:
+        return None
+    greeks = greeks_european(
+        inputs.right,
+        forward=forward,
+        strike=strike,
+        discount_factor=discount,
+        rate=rate,
+        tte_years=tte,
+        volatility=solved.implied_volatility,
+    )
+    if greeks.status != "ok" or greeks.greeks is None:
+        return None
+    try:
+        premium = exact_from_float(priced.price)
+        volatility = exact_from_float(solved.implied_volatility)
+        delta = exact_from_float(greeks.greeks.delta)
+    except ValueError:
+        return None
+    return premium, volatility, delta, solved.solver_iterations
+
+
+def build_spxw_intraday_plan(
+    inputs: SpxwIntradayInputs,
+    *,
+    registry: Registry,
+    config: RankingConfig | None = None,
+) -> AdvisoryPlan | SpxwPlanRefusal:
+    """Build one unsized 0DTE plan, or a typed refusal.
+
+    Sentinel must be GREEN and the quote fresh. Premium, implied volatility,
+    and delta are copied from Black-76. The plan stays unsized.
+    """
+    ranking = config or load_ranking_config()
+    if ranking.allow_spreads is not False:
+        raise RankingError("spreads-refused")
+
+    def refuse(reason: SpxwRefusalReason) -> SpxwPlanRefusal:
+        return SpxwPlanRefusal(
+            reason=reason,
+            sentinel=inputs.sentinel,
+            correlation_id=inputs.correlation_id,
+        )
+
+    if inputs.sentinel != "GREEN":
+        return refuse("sentinel-not-green")
+    if inputs.feed == "stale":
+        return refuse("stale-feed")
+    if inputs.feed != "fresh":
+        return refuse("feed-unavailable")
+    found = resolve_spxw_zero_dte(registry, inputs.as_of_utc)
+    if isinstance(found, str):
+        return refuse(found)
+    day, expiry_clock = found
+    levels = _spxw_levels(inputs, ranking)
+    if levels is None:
+        return refuse("levels-unavailable")
+    solved = _spxw_quant(inputs, expiry_clock)
+    if solved is None:
+        return refuse("quant-rejected")
+    premium, volatility, delta, iterations = solved
+    low_band, high_band = ranking.delta_band
+    absolute = abs(delta)
+    if absolute < low_band or absolute > high_band:
+        return refuse("delta-outside-band")
+    low, high, stop, targets = levels
+    return AdvisoryPlan.model_validate(
+        {
+            "schema_version": "1.0.0",
+            "horizon": "intraday",
+            "right": inputs.right,
+            "contract": {
+                "schema_version": "1.0.0",
+                "root": "SPXW",
+                "expiry": day.isoformat(),
+                "strike": format(inputs.strike, "f"),
+            },
+            "dte": 0,
+            "entry_band_underlying": {
+                "schema_version": "1.0.0",
+                "low": format(low, "f"),
+                "high": format(high, "f"),
+            },
+            "stop_underlying": format(stop, "f"),
+            "target_ladder_underlying": [format(target, "f") for target in targets],
+            "premium_stop_pct": format(ranking.premium_stop_pct, "f"),
+            "quant_values": {
+                "schema_version": "1.0.0",
+                "formula_version": QUANT_MODEL_VERSION,
+                "source": "ceres-quant",
+                "premium_model": "black76-european",
+                "iv_model": "black76-european",
+                "delta_model": "black76-european",
+                "style": "european",
+                "steps": None,
+                "rate": format(inputs.rate, "f"),
+                "spot": format(inputs.spot, "f"),
+                "strike": format(inputs.strike, "f"),
+                "implied_volatility": format(volatility, "f"),
+                "premium": format(premium, "f"),
+                "delta": format(delta, "f"),
+                "solver": "brent-bracketed",
+                "solver_iterations": iterations,
+                "dividend_model": "none",
+                "valuation_time_utc": inputs.as_of_utc,
+                "expiry_time_utc": expiry_clock,
+            },
+            "liquidity_note": (
+                "Premium uses the bid and ask midpoint fed to Black-76. "
+                "No size is attached."
+            ),
+            "size_state": "not-sized",
+            "target_session": day.isoformat(),
+            "session_lag_trading_days": 1,
+            "max_target_session_lag_days": ranking.max_target_session_lag_days,
+            "expires_at_utc": expiry_clock,
+            "actionability": "suggestion-owner-manual",
+            "manual_execution_note": _MANUAL_NOTE,
+        }
+    )

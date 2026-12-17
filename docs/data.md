@@ -122,6 +122,14 @@ Strict replay stays excluded; timestamp/rights configuration and core schemas
 are unchanged. Synthetic tests and SDK source inspection do not establish live
 acceptance.
 
+**PROPOSAL** — An explicit opt-in helper can admit one live SPX or SPXW
+snapshot for alerting. The quote keeps the vendor update time and is tagged
+`source_unknown` / `live-alerting-only`. It is excluded from strict replay.
+The diagnostics client stays the default and still emits no canonical event.
+The local read-only bridge (`ceres_bridge`) serves GET and WebSocket reads
+on loopback. SPXW premium, implied volatility, and greeks on that bridge
+come from `ceres_quant`. Plans stay unsized.
+
 **TODO: verify** — Whether ThetaData index tiers are bundled with options plans, and any coverage, pacing, license, or cost fact that the registry still marks unknown.
 
 **PROPOSAL** — The capability matrix still requires every dimension. Dimensions the owner did not state stay `unknown`. Live actionable SPXW suggestions stay blocked until a validated source is approved for that use. Eligible feeds may support synthetic replay and non-actionable charts; delayed data never proves live readiness.

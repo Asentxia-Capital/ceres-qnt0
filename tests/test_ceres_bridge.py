@@ -1,0 +1,589 @@
+"""Read-only cockpit bridge: loopback, authority, abstain, and quant provenance."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import math
+import os
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from ceres_bridge import BridgeStore, assert_loopback_host, create_app, serve
+from ceres_bridge.models import (
+    HealthResponse,
+    LadderQuote,
+    LadderRequest,
+    SpxStateFrame,
+    SpxwLadderResponse,
+    SpxwPlanResponse,
+)
+from ceres_bridge.snapshot import compose_spx_state
+from ceres_contracts.authority import AuthorityBoundary
+from ceres_contracts.contracts import Bar, PriceValue
+from ceres_features.config import StreamCapability
+from ceres_features.models import (
+    AdmittedObservation,
+    FeatureValue,
+    FeatureWatermark,
+    StreamKey,
+)
+from ceres_features.ood import BarPoint
+from ceres_features.price_structure import (
+    PriceStructureConfig,
+    SegmentedBar,
+    SegmentedBars,
+)
+from ceres_features.state_engine import build_market_state
+from ceres_feed_moomoo import FeedError, admit_live_alerting_snapshot
+from ceres_feed_moomoo.feed import vendor_update_ns
+from ceres_guardian.models import WatchdogConfig, WatchdogObservation
+from ceres_quant import (
+    exact_from_float,
+    price_european,
+    solve_iv_european,
+    years_between_utc_ns,
+)
+from ceres_ranking import SpxwIntradayInputs, resolve_spxw_zero_dte
+from ceres_registry import load_registry
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _ns(text: str) -> int:
+    instant = dt.datetime.fromisoformat(text)
+    delta = instant.astimezone(dt.UTC) - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+    seconds = delta.days * 86400 + delta.seconds
+    return seconds * 1_000_000_000 + delta.microseconds * 1000
+
+
+NOW = _ns("2026-12-15T15:00:00+00:00")
+RATE = Decimal("0.05")
+FORWARD = Decimal("5000")
+STRIKE = Decimal("5000")
+
+
+def _get(app: object, path: str) -> httpx.Response:
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost"
+        ) as client:
+            return await client.get(path)
+
+    return asyncio.run(run())
+
+
+def _app(store: BridgeStore | None = None):
+    return create_app(environment={}, store=store)
+
+
+def test_loopback_bind_rejects_external_hosts() -> None:
+    for host in ("127.0.0.1", "localhost", "::1"):
+        assert assert_loopback_host(host) == host
+    for host in ("0.0.0.0", "10.1.2.3", "example.com", "127.0.0.2", ""):
+        with pytest.raises(ValueError, match="non-loopback"):
+            assert_loopback_host(host)
+
+
+def test_serve_refuses_external_host_before_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_run(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("server bind was attempted")
+
+    monkeypatch.setattr("uvicorn.run", fail_run)
+    with pytest.raises(ValueError, match="non-loopback"):
+        serve("0.0.0.0", 8765)
+
+
+def test_serve_accepts_loopback_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(application: object, host: str, port: int) -> None:
+        seen["host"] = host
+        seen["port"] = port
+        seen["app"] = application
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    app = _app()
+    serve("::1", 8765, app=app)
+    assert seen == {"host": "::1", "port": 8765, "app": app}
+
+
+def test_startup_authority_boundary_rejects_credential() -> None:
+    with pytest.raises(ValueError, match="credential"):
+        create_app(environment={"BROKER_EXECUTION_TOKEN": "synthetic"})
+
+
+def test_startup_reads_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def spy(environment: object, **_kwargs: object) -> AuthorityBoundary:
+        seen["environment"] = environment
+        return AuthorityBoundary()
+
+    monkeypatch.setattr("ceres_bridge.app.assert_authority_boundary", spy)
+    create_app()
+    assert seen["environment"] is os.environ
+
+
+def test_routes_are_read_only() -> None:
+    app = _app()
+    paths = set()
+    for route in app.routes:
+        methods = getattr(route, "methods", None)
+        path = getattr(route, "path", "")
+        paths.add(path)
+        if methods is not None:
+            assert set(methods) <= {"GET", "HEAD"}
+        lowered = path.lower()
+        for token in ("order", "stage", "transmit"):
+            assert token not in lowered
+    assert {
+        "/v1/health",
+        "/v1/spx/state",
+        "/v1/stream",
+        "/v1/spxw/ladder",
+        "/v1/spxw/plan",
+    } <= paths
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (ROOT / "src" / "ceres_bridge").rglob("*.py")
+    )
+    for token in (".post(", ".put(", ".patch(", ".delete(", "transmit=True"):
+        assert token not in source
+
+
+def test_health_reports_sentinel_and_watchdog() -> None:
+    store = BridgeStore()
+    response = _get(_app(store), "/v1/health")
+    assert response.status_code == 200
+    body = HealthResponse.model_validate(response.json())
+    assert body.live is True
+    assert body.sentinel == "UNKNOWN"
+    assert body.watchdog.state == "MONITORING_UNAVAILABLE"
+    store.set_sentinel("AMBER")
+    store.set_watchdog(
+        WatchdogObservation(
+            as_of_ts=1_000,
+            process_heartbeat_ts=1_000,
+            feed_heartbeat_ts=1_000,
+            monitoring_available=True,
+            code_version="a" * 40,
+            alert_id="watchdog:bridge-test",
+        ),
+        WatchdogConfig(
+            heartbeat_stale_after_ns=10,
+            heartbeat_dead_after_ns=20,
+            feed_stale_after_ns=10,
+        ),
+    )
+    live = HealthResponse.model_validate(_get(_app(store), "/v1/health").json())
+    assert live.sentinel == "AMBER"
+    assert live.watchdog.state == "LIVE"
+    assert live.watchdog.automated_monitoring_available is True
+
+
+def _price(value: int) -> PriceValue:
+    return PriceValue(
+        schema_version="1.0.0",
+        value=Decimal(value),
+        tick_size=Decimal("1"),
+        multiplier=Decimal("1"),
+        currency="USD",
+    )
+
+
+def _bar(index: int, start: int, prices: tuple[int, int, int, int]) -> Bar:
+    end = start + 5
+    return Bar(
+        schema_version="1.0.0",
+        bar_id=f"bar:{index}",
+        instrument_id="instrument:spx",
+        start_time_utc=start,
+        end_time_utc=end,
+        event_time_utc=end,
+        received_time_utc=end,
+        available_time_utc=end,
+        open=_price(prices[0]),
+        high=_price(prices[1]),
+        low=_price(prices[2]),
+        close=_price(prices[3]),
+        volume=Decimal("1"),
+        source="synthetic",
+        sequence_number=index,
+    )
+
+
+def _observation(index: int, body: Bar) -> AdmittedObservation:
+    return AdmittedObservation(
+        stream=StreamKey(source="synthetic", canonical_symbol="SPX", record_type="bar"),
+        slot=index,
+        record_id=body.bar_id,
+        revision=0,
+        sequence_number=index,
+        event_time_utc=body.event_time_utc,
+        available_time_utc=body.available_time_utc,
+        correlation_id="corr:spx",
+        entitlement_policy="entitlement:synthetic-price",
+        snapshot_id=f"snapshot:{index}",
+        classifications=("accepted",),
+        certainty_multiplier=Decimal("1"),
+        analysis_permitted=True,
+        sentinel_status="GREEN",
+        ingest_gap=False,
+        body=body,
+    )
+
+
+def _segmented() -> SegmentedBars:
+    sessions = (
+        ("2026-12-11", 10, (100, 102, 99, 101)),
+        ("2026-12-14", 30, (101, 105, 99, 104)),
+        ("2026-12-15", 50, (106, 110, 104, 108)),
+    )
+    bars = []
+    for index, (day, start, prices) in enumerate(sessions):
+        body = _bar(index, start, prices)
+        bars.append(
+            SegmentedBar(
+                observation=_observation(index, body),
+                session="rth",
+                session_date=day,
+                session_start_utc=start,
+                session_end_utc=start + 20,
+                calendar_revision="calendar:test:1",
+            )
+        )
+    return SegmentedBars(
+        as_of_utc=100,
+        capability=StreamCapability(
+            stream=StreamKey(
+                source="synthetic", canonical_symbol="SPX", record_type="bar"
+            ),
+            max_age_ns=1_000,
+        ),
+        config=PriceStructureConfig(
+            atr_fast_period=2,
+            atr_slow_period=3,
+            orb_bars=1,
+            bar_duration_ns=5,
+            buffer_atr_mult=Decimal("0"),
+        ),
+        current_date="2026-12-15",
+        bars=tuple(bars),
+    )
+
+
+def _state_frame() -> SpxStateFrame:
+    prices = (
+        (10, 11, 9, 10),
+        (10, 12, 9, 11),
+        (12, 20, 10, 18),
+        (12, 14, 9, 13),
+        (10, 12, 4, 11),
+        (11, 13, 9, 12),
+        (12, 14, 8, 13),
+    )
+    bars = tuple(_bar(index, 10 + index * 10, row) for index, row in enumerate(prices))
+    levels: list[list[tuple[str, Decimal, int]]] = [[] for _ in bars]
+    levels[-1] = [("high", Decimal("11"), bars[-1].start_time_utc - 1)]
+    market = build_market_state(
+        feature_version="feature:1",
+        config_sha256="a" * 64,
+        as_of_utc=100,
+        primary_symbol="SPX",
+        session="rth",
+        watermark=FeatureWatermark(
+            as_of_utc=100,
+            source_watermarks={"synthetic": 100},
+            streams=(),
+        ),
+        sentinel_status="GREEN",
+        tradability="active",
+        abstain_reasons=(),
+        features=(
+            FeatureValue(
+                name="price.atr_14",
+                status="OK",
+                value=Decimal("1.5"),
+                fresh_until_utc=1_000,
+            ),
+            FeatureValue(
+                name="price.true_range",
+                status="OK",
+                value=Decimal("2"),
+                fresh_until_utc=1_000,
+            ),
+        ),
+        valid_until_utc=1_000,
+        registry_revisions=("calendar:cboe-us-options:r1",),
+        inputs_sha256="b" * 64,
+    )
+    points = tuple(
+        BarPoint(bar_index=index, value=Decimal("1")) for index in range(10)
+    ) + (BarPoint(bar_index=10, value=Decimal("50")),)
+    return compose_spx_state(
+        bars=bars,
+        as_of_utc=100,
+        correlation_id="corr:spx",
+        sentinel="GREEN",
+        segmented=_segmented(),
+        breakout_levels=levels,
+        atr_by_bar=(Decimal("1"),) * len(bars),
+        novelty_points=points,
+        market_state=market,
+    )
+
+
+def test_spx_frame_combines_structure_state_and_novelty() -> None:
+    frame = _state_frame()
+    assert frame.spx_price == Decimal("13")
+    assert frame.price_origin == "completed-bar"
+    assert frame.breakout_state == 2
+    highs = [swing.value for swing in frame.levels.swings if swing.side == "high"]
+    assert Decimal("20") in highs
+    assert frame.levels.orb_high == Decimal("110")
+    assert frame.levels.orb_low == Decimal("104")
+    assert frame.levels.orb_width == Decimal("6")
+    assert frame.levels.prior_day is not None
+    assert frame.levels.prior_day.close == Decimal("104")
+    assert frame.levels.prior_day.previous_close == Decimal("101")
+    assert frame.market_state is not None
+    assert frame.market_state.primary_symbol == "SPX"
+    assert frame.market_state.sentinel_status == "GREEN"
+    assert frame.novelty.status == "OOD_ABSTAIN"
+    assert frame.ood_novelty is True
+    assert frame.sentinel == "GREEN"
+
+
+def test_stream_pushes_each_completed_frame() -> None:
+    store = BridgeStore()
+    app = _app(store)
+    first = _state_frame()
+    second = compose_spx_state(
+        as_of_utc=200,
+        correlation_id="corr:next",
+        sentinel="AMBER",
+        spx_price=Decimal("14"),
+        price_origin="live-alerting-only",
+    )
+    store.publish_frame(first)
+    with TestClient(app) as client, client.websocket_connect("/v1/stream") as socket:
+        opened = SpxStateFrame.model_validate(socket.receive_json())
+        assert opened.frame_id == first.frame_id
+        assert opened.breakout_state == 2
+        store.publish_frame(second)
+        nxt = SpxStateFrame.model_validate(socket.receive_json())
+        assert nxt.frame_id == second.frame_id
+        assert nxt.spx_price == Decimal("14")
+        assert nxt.price_origin == "live-alerting-only"
+        assert nxt.sentinel == "AMBER"
+
+
+def _quote_pair() -> tuple[Decimal, Decimal, int, float]:
+    found = resolve_spxw_zero_dte(load_registry(), NOW)
+    assert isinstance(found, tuple)
+    _day, expiry = found
+    tte = years_between_utc_ns(NOW, expiry)
+    discount = math.exp(-float(RATE) * tte)
+    priced = price_european(
+        "call",
+        forward=float(FORWARD),
+        strike=float(STRIKE),
+        discount_factor=discount,
+        tte_years=tte,
+        volatility=0.2,
+    )
+    assert priced.price is not None
+    mid = exact_from_float(priced.price)
+    return mid - Decimal("0.05"), mid + Decimal("0.05"), expiry, discount
+
+
+def _ladder_request(**overrides: object) -> LadderRequest:
+    bid, ask, _expiry, _discount = _quote_pair()
+    payload: dict[str, object] = {
+        "sentinel": "GREEN",
+        "feed": "fresh",
+        "as_of_utc": NOW,
+        "correlation_id": "corr:ladder",
+        "forward": FORWARD,
+        "rate": RATE,
+        "quotes": (LadderQuote(right="call", strike=STRIKE, bid=bid, ask=ask),),
+    }
+    payload.update(overrides)
+    return LadderRequest.model_validate(payload)
+
+
+def _plan_inputs(**overrides: object) -> SpxwIntradayInputs:
+    bid, ask, _expiry, _discount = _quote_pair()
+    payload: dict[str, object] = {
+        "sentinel": "GREEN",
+        "feed": "fresh",
+        "as_of_utc": NOW,
+        "correlation_id": "corr:plan",
+        "right": "call",
+        "strike": STRIKE,
+        "spot": FORWARD,
+        "forward": FORWARD,
+        "rate": RATE,
+        "bid": bid,
+        "ask": ask,
+        "session_low": Decimal("4990"),
+        "session_high": Decimal("5010"),
+        "atr": Decimal("10"),
+    }
+    payload.update(overrides)
+    return SpxwIntradayInputs.model_validate(payload)
+
+
+def test_ladder_provenance_comes_from_ceres_quant() -> None:
+    store = BridgeStore()
+    store.set_registry(load_registry())
+    store.set_ladder(_ladder_request())
+    payload = _get(_app(store), "/v1/spxw/ladder").json()
+    body = SpxwLadderResponse.model_validate(payload)
+    assert body.status == "ok"
+    assert body.expiration == dt.date(2026, 12, 15)
+    assert len(body.rungs) == 1
+    rung = body.rungs[0]
+    assert rung.implied_volatility.origin == "internal"
+    assert rung.implied_volatility.source == "ceres-quant"
+    assert rung.greeks.origin == "internal"
+    assert rung.greeks.source == "ceres-quant"
+    assert rung.greeks.formula_version == "quant:1"
+    bid, ask, expiry, discount = _quote_pair()
+    tte = years_between_utc_ns(NOW, expiry)
+    market = float((bid + ask) / 2)
+    solved = solve_iv_european(
+        "call",
+        market_price=market,
+        forward=float(FORWARD),
+        strike=float(STRIKE),
+        discount_factor=discount,
+        tte_years=tte,
+    )
+    assert solved.implied_volatility is not None
+    assert rung.implied_volatility.implied_volatility == exact_from_float(
+        solved.implied_volatility
+    )
+    assert rung.greeks.volatility_input == rung.implied_volatility.implied_volatility
+    assert rung.implied_volatility.implied_volatility != Decimal("9.99")
+
+
+@pytest.mark.parametrize("sentinel", ["AMBER", "RED", "UNKNOWN"])
+def test_ladder_abstains_when_sentinel_is_not_green(sentinel: str) -> None:
+    store = BridgeStore()
+    store.set_registry(load_registry())
+    store.set_ladder(_ladder_request(sentinel=sentinel, quotes=()))
+    payload = _get(_app(store), "/v1/spxw/ladder").json()
+    body = SpxwLadderResponse.model_validate(payload)
+    assert body.status == "abstain"
+    assert body.reason == "sentinel-not-green"
+    assert body.rungs == ()
+
+
+@pytest.mark.parametrize(
+    ("feed", "reason"),
+    [("stale", "stale-feed"), ("unavailable", "feed-unavailable")],
+)
+def test_ladder_abstains_when_the_feed_is_not_fresh(feed: str, reason: str) -> None:
+    store = BridgeStore()
+    store.set_registry(load_registry())
+    store.set_ladder(_ladder_request(feed=feed))
+    payload = _get(_app(store), "/v1/spxw/ladder").json()
+    body = SpxwLadderResponse.model_validate(payload)
+    assert body.status == "abstain"
+    assert body.reason == reason
+    assert body.rungs == ()
+
+
+def test_plan_route_returns_unsized_plan_or_refusal() -> None:
+    store = BridgeStore()
+    store.set_registry(load_registry())
+    store.set_plan(_plan_inputs())
+    app = _app(store)
+    published = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    assert published.status == "ok"
+    assert published.plan is not None
+    assert published.plan.size_state == "not-sized"
+    assert published.plan.contract.root == "SPXW"
+    assert published.plan.dte == 0
+    store.set_plan(_plan_inputs(sentinel="RED"))
+    refused = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    assert refused.status == "refused"
+    assert refused.reason == "sentinel-not-green"
+    assert refused.plan is None
+    store.set_plan(_plan_inputs(feed="stale"))
+    stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    assert stale.status == "refused"
+    assert stale.reason == "stale-feed"
+    assert stale.plan is None
+
+
+def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
+    received = NOW
+    with pytest.raises(FeedError, match="live-alerting-opt-in-required"):
+        admit_live_alerting_snapshot(
+            {
+                "code": "US..SPX",
+                "last_price": "5812.4",
+                "update_time": NOW // 1_000_000,
+            },
+            received_time_utc=received,
+        )
+    index = admit_live_alerting_snapshot(
+        {
+            "code": "US..SPX",
+            "last_price": "5812.4",
+            "update_time": NOW // 1_000_000,
+            "option_delta": "0.4",
+            "option_implied_volatility": "9.99",
+        },
+        received_time_utc=received,
+        opt_in=True,
+    )
+    assert index.canonical_symbol == "SPX"
+    assert index.last_price == Decimal("5812.4")
+    assert index.timestamp_origin == "source_unknown"
+    assert index.admission == "live-alerting-only"
+    assert index.strict_replay_eligible is False
+    assert index.canonical_admission == "blocked"
+    assert index.market_event is None
+    dumped = index.model_dump()
+    assert "option_delta" not in dumped
+    assert "option_implied_volatility" not in dumped
+    assert dumped.get("last_price") != "9.99"
+    option = admit_live_alerting_snapshot(
+        {
+            "code": "US.SPXW261215C5000000",
+            "bid_price": "10.5",
+            "ask_price": "11.0",
+            "update_time": "2026-12-15T10:00:00-05:00",
+            "option_valid": True,
+            "option_delta": "0.5",
+            "option_implied_volatility": "9.99",
+        },
+        received_time_utc=received,
+        opt_in=True,
+    )
+    assert option.canonical_symbol == "SPXW"
+    assert option.right == "call"
+    assert option.strike == Decimal("5000")
+    assert option.expiration == dt.date(2026, 12, 15)
+    assert option.bid_price == Decimal("10.5")
+    assert option.strict_replay_eligible is False
+    assert option.admission == "live-alerting-only"
+    assert option.timestamp_origin == "source_unknown"
+    assert "9.99" not in option.model_dump_json()
+    stamped = vendor_update_ns("2026-12-15T10:00:00-05:00")
+    assert stamped == option.vendor_update_time_utc
+    feed_source = (ROOT / "src" / "ceres_feed_moomoo" / "feed.py").read_text(
+        encoding="utf-8"
+    )
+    assert "admit_live_alerting_snapshot" not in feed_source
