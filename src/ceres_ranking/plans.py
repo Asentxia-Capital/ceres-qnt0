@@ -150,8 +150,7 @@ class AdvisorySnapshot(CeresBaseModel):
                 continue
             if plan.expires_at_utc <= self.as_of_utc:
                 raise ValueError("a published plan must expire after as_of_utc")
-            quant = plan.quant_values
-            if quant is not None and quant.expiry_time_utc <= self.as_of_utc:
+            if plan.quant_values.expiry_time_utc <= self.as_of_utc:
                 raise ValueError("a published contract must expire after as_of_utc")
         return self
 
@@ -331,17 +330,24 @@ def _plan_row(
         history = tuple(bar for bar in history if bar.session_date <= row.session_date)
     session = _session_bar(history, row.session_date)
     horizon = _horizon(row, history, direction)
-    nxt = (
-        None
-        if row.session_date is None
-        else _target_session(registry, row.ticker, row.session_date, as_of_utc)
-    )
     levels = None if session is None else _levels(session, history, ranking, direction)
     if session is None or levels is None:
         payload["plan"] = None
         payload["plan_reasons"] = ["PLAN_LEVELS_UNAVAILABLE"]
         return PlannedTicker.model_validate(payload)
-    if nxt is None or nxt[1] <= as_of_utc:
+    found = _target_session(
+        registry,
+        row.ticker,
+        session.session_date,
+        as_of_utc,
+        ranking.max_target_session_lag_days,
+    )
+    if isinstance(found, str):
+        payload["plan"] = None
+        payload["plan_reasons"] = [found]
+        return PlannedTicker.model_validate(payload)
+    trade_day, expires_at, lag = found
+    if expires_at <= as_of_utc:
         payload["plan"] = None
         payload["plan_reasons"] = ["PLAN_EXPIRED"]
         return PlannedTicker.model_validate(payload)
@@ -349,7 +355,6 @@ def _plan_row(
         payload["plan"] = None
         payload["plan_reasons"] = ["PLAN_QUANT_INPUT_MISSING"]
         return PlannedTicker.model_validate(payload)
-    trade_day, expires_at = nxt
     window = ranking.swing_dte if horizon == "swing" else ranking.intraday_dte
     chosen, quant_failed = _select_contract(
         bars,
@@ -397,6 +402,8 @@ def _plan_row(
         "quant_values": quant,
         "liquidity_note": _LIQUIDITY_NOTE,
         "size_state": "not-sized",
+        "target_session": trade_day.isoformat(),
+        "session_lag_trading_days": lag,
         "expires_at_utc": expires_at,
         "actionability": "suggestion-owner-manual",
         "manual_execution_note": _MANUAL_NOTE,
@@ -472,19 +479,33 @@ def _horizon(
 
 
 def _target_session(
-    registry: Registry, symbol: str, session_date: dt.date, as_of_utc: int
-) -> tuple[dt.date, int] | None:
-    """Next open session after ``session_date`` whose RTH end is after ``as_of_utc``."""
+    registry: Registry,
+    symbol: str,
+    session_date: dt.date,
+    as_of_utc: int,
+    max_lag: int,
+) -> tuple[dt.date, int, int] | str:
+    """Next open session whose RTH end is after ``as_of_utc``, or a reason.
+
+    The lag counts open sessions after ``session_date`` through that session.
+    A calendar or registry failure is ``PLAN_CALENDAR_UNAVAILABLE``. A lag
+    above ``max_lag`` is ``PLAN_STALE_TARGET``.
+    """
     day = session_date + dt.timedelta(days=1)
+    lag = 0
     for _ in range(12):
         try:
             window = registry.rth_bounds_utc(symbol, day, as_of_utc)
         except (CalendarCoverageError, RegistryError, UnverifiedFactError):
-            return None
-        if window is not None and window[1] > as_of_utc:
-            return day, window[1]
+            return "PLAN_CALENDAR_UNAVAILABLE"
+        if window is not None:
+            lag += 1
+            if window[1] > as_of_utc:
+                if lag > max_lag:
+                    return "PLAN_STALE_TARGET"
+                return day, window[1], lag
         day += dt.timedelta(days=1)
-    return None
+    return "PLAN_EXPIRED"
 
 
 def _levels(

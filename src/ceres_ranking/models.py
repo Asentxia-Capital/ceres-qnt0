@@ -332,9 +332,11 @@ class AdvisoryPlan(CeresBaseModel):
     stop_underlying: ExactDecimal
     target_ladder_underlying: tuple[ExactDecimal, ExactDecimal]
     premium_stop_pct: ExactDecimal
-    quant_values: QuantValues | None = None
+    quant_values: QuantValues
     liquidity_note: str = Field(min_length=1)
     size_state: Literal["not-sized"] = "not-sized"
+    target_session: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\z")
+    session_lag_trading_days: int = Field(strict=True, ge=1)
     expires_at_utc: NanosecondTimestamp
     actionability: Literal["suggestion-owner-manual"] = "suggestion-owner-manual"
     manual_execution_note: str = Field(min_length=1)
@@ -355,4 +357,8 @@ class AdvisoryPlan(CeresBaseModel):
             ordered = self.stop_underlying > band.high >= band.low > first > second
         if not ordered:
             raise ValueError("stop must sit outside the entry band")
+        try:
+            dt.date.fromisoformat(self.target_session)
+        except ValueError as error:
+            raise ValueError("target session must be an ISO date") from error
         return self

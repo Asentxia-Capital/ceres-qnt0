@@ -53,6 +53,8 @@ class RankingConfig(CeresBaseModel):
     premium_stop_pct: ExactDecimal = Decimal("0.50")
     min_option_volume: int = Field(default=100, strict=True, ge=0)
     allow_spreads: StrictBool = False
+    # Open sessions from the ranked session through the target, inclusive.
+    max_target_session_lag_days: int = Field(default=2, strict=True, ge=1)
 
     @field_validator("flow_enabled", "include_outside_universe", mode="before")
     @classmethod

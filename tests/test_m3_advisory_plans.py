@@ -43,6 +43,7 @@ from ceres_ranking.availability import effective_available_utc  # noqa: E402
 from ceres_ranking.models import (  # noqa: E402
     AdvisoryPlan,
     OptionContract,
+    QuantValues,
     SessionBar,
     UnderlyingBand,
 )
@@ -221,6 +222,7 @@ def test_plan_defaults_are_versioned_and_strict() -> None:
     assert config.premium_stop_pct == Decimal("0.50")
     assert config.min_option_volume == 100
     assert config.allow_spreads is False
+    assert config.max_target_session_lag_days == 2
     with pytest.raises(ValidationError):
         RankingConfig(allow_spreads="true")
     with pytest.raises(ValidationError):
@@ -405,6 +407,8 @@ def test_plan_expiry_follows_the_registry_across_a_holiday(tmp_path: Path) -> No
     plan = _rows(snapshot)["SPY"].plan
     assert plan is not None
     assert plan.expires_at_utc == trade_end
+    assert plan.target_session == "2026-11-27"
+    assert plan.session_lag_trading_days == 1
     assert plan.dte == 0
     assert plan.horizon == "intraday"
     early = _registry().rth_bounds_utc("SPY", dt.date(2026, 11, 27), as_of)
@@ -448,6 +452,8 @@ def test_monday_release_targets_the_session_still_ahead() -> None:
     assert plan is not None
     assert plan.expires_at_utc == trade_end
     assert plan.expires_at_utc > as_of
+    assert plan.target_session == "2027-03-03"
+    assert plan.session_lag_trading_days == 2
     assert plan.dte == 0
     assert plan.contract.expiry == trade_day
     assert snapshot.no_trade is False
@@ -515,7 +521,8 @@ def test_expired_contract_and_exhausted_calendar_publish_no_plan() -> None:
     )
     assert _rows(exhausted)["SPY"].session_date == dt.date(2027, 12, 30)
     assert _rows(exhausted)["SPY"].plan is None
-    assert _rows(exhausted)["SPY"].plan_reasons == ("PLAN_EXPIRED",)
+    assert _rows(exhausted)["SPY"].plan_reasons == ("PLAN_CALENDAR_UNAVAILABLE",)
+    assert _rows(exhausted)["QQQ"].plan_reasons == ("PLAN_CALENDAR_UNAVAILABLE",)
     assert exhausted.no_trade is True
 
 
@@ -581,6 +588,92 @@ def test_stale_option_bar_is_not_priced_against_the_ranked_spot() -> None:
     assert snapshot.no_trade is True
 
 
+def test_session_lag_allows_one_and_two_days_and_refuses_three() -> None:
+    friday = dt.date(2027, 2, 26)
+    probe = price._as_of(dt.date(2027, 3, 10))
+    friday_end = _registry().rth_bounds_utc("SPY", friday, probe)[1]
+    as_of = effective_available_utc(
+        _registry(),
+        "SPY",
+        friday,
+        as_of_utc=probe,
+        received_time_utc=friday_end,
+    )
+    trade_day, trade_end = _next("SPY", friday, as_of)
+    assert trade_day == dt.date(2027, 3, 1)
+    spy_days = price._sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = price._sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    spy = price._series("SPY", spy_days, start="400", step="1")
+    qqq = price._series("QQQ", qqq_days, start="400", step="1")
+    spot = _close_of(spy, "SPY", friday)
+    premium = _priced("SPY", "call", spot, spot, friday_end, trade_end)
+    option = _option("SPY", friday, trade_day, spot, "call", premium, 1000, as_of)
+    fresh = build_advisory_plans(
+        [*spy, *qqq],
+        option_bars=[option],
+        registry=_registry(),
+        as_of_utc=as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    plan = _rows(fresh)["SPY"].plan
+    assert plan is not None
+    assert plan.target_session == "2027-03-01"
+    assert plan.session_lag_trading_days == 1
+
+    tuesday = _registry().rth_bounds_utc("SPY", dt.date(2027, 3, 2), probe)
+    wednesday = _registry().rth_bounds_utc("SPY", dt.date(2027, 3, 3), probe)
+    assert tuesday is not None and wednesday is not None
+    stale_as_of = tuesday[1] + 1
+    monday_end = _registry().rth_bounds_utc("SPY", dt.date(2027, 3, 1), probe)[1]
+    monday_ready = effective_available_utc(
+        _registry(),
+        "SPY",
+        dt.date(2027, 3, 1),
+        as_of_utc=probe,
+        received_time_utc=monday_end,
+    )
+    assert tuesday[1] <= stale_as_of < monday_ready
+    assert wednesday[1] > stale_as_of
+
+    def _through(symbol: str):
+        return [
+            item
+            for item in price._sessions(symbol, stale_as_of, dt.date(2026, 12, 15))
+            if item[0] <= friday
+        ]
+
+    stale = build_advisory_plans(
+        [
+            *price._series("SPY", _through("SPY"), start="400", step="1"),
+            *price._series("QQQ", _through("QQQ"), start="400", step="1"),
+        ],
+        registry=_registry(),
+        as_of_utc=stale_as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    assert _rows(stale)["SPY"].session_date == friday
+    assert _rows(stale)["SPY"].plan is None
+    assert _rows(stale)["SPY"].plan_reasons == ("PLAN_STALE_TARGET",)
+    assert stale.no_trade is True
+
+
+def _sample_quant() -> QuantValues:
+    return QuantValues(
+        steps=1,
+        rate=Decimal("0.05"),
+        spot=Decimal("100"),
+        strike=Decimal("100"),
+        implied_volatility=Decimal("0.20"),
+        premium=Decimal("1"),
+        delta=Decimal("0.50"),
+        solver_iterations=1,
+        valuation_time_utc=1,
+        expiry_time_utc=2,
+    )
+
+
 def test_stop_sits_outside_the_entry_band() -> None:
     spy = flow._rising("SPY", "1")
     qqq = flow._rising("QQQ", "1")
@@ -620,10 +713,33 @@ def test_stop_sits_outside_the_entry_band() -> None:
             stop_underlying=Decimal("105"),
             target_ladder_underlying=(Decimal("112"), Decimal("120")),
             premium_stop_pct=Decimal("0.50"),
+            quant_values=_sample_quant(),
             liquidity_note="volume only",
+            target_session="2027-03-02",
+            session_lag_trading_days=1,
             expires_at_utc=1,
             manual_execution_note="The owner enters every trade by hand.",
         )
+    valid = dict(
+        horizon="intraday",
+        right="call",
+        contract=OptionContract(root="SPY", expiry=trade_day, strike=Decimal("100")),
+        dte=0,
+        entry_band_underlying=UnderlyingBand(low=Decimal("100"), high=Decimal("110")),
+        stop_underlying=Decimal("90"),
+        target_ladder_underlying=(Decimal("112"), Decimal("120")),
+        premium_stop_pct=Decimal("0.50"),
+        liquidity_note="volume only",
+        target_session="2027-03-02",
+        session_lag_trading_days=1,
+        expires_at_utc=1,
+        manual_execution_note="The owner enters every trade by hand.",
+    )
+    with pytest.raises(ValidationError):
+        AdvisoryPlan(**valid, quant_values=None)
+    assert AdvisoryPlan(**valid, quant_values=_sample_quant()).quant_values.premium == (
+        Decimal("1")
+    )
 
 
 def test_future_option_bars_do_not_qualify_and_quant_values_match() -> None:

@@ -1,15 +1,17 @@
 # Signal Desk ranking contract
 
 `build_advisory_plans` in `ceres_ranking` publishes one desk page for QQQ
-and SPY. It is advisory text. It does not size a position, and the owner
-enters every trade by hand.
+and SPY. It is advisory text. The ranking pipeline does not submit, stage,
+or transmit anything. It does not size a position, and the owner enters
+every trade by hand.
 
 ## Page
 
 `AdvisorySnapshot` carries `inputs_sha256`, the price snapshot checksum, the
 config checksum, `as_of_utc`, the correlation id, the sentinel state, and
 `no_trade`. `no_trade` is true when every row has `plan=None`. That includes
-a page whose actionable rows are all `PLAN_EXPIRED` or empty. `no_trade`
+a page whose rows are `PLAN_EXPIRED`, `PLAN_STALE_TARGET`,
+`PLAN_CALENDAR_UNAVAILABLE`, or otherwise unplanned. `no_trade`
 false cannot appear beside a page of absent plans: a published plan must
 have `expires_at_utc` strictly after `as_of_utc`, and a solved contract must
 have its expiry clock strictly after `as_of_utc`. The page does not force a
@@ -22,8 +24,10 @@ abstained and has no plan.
 
 Timestamps on the page are nanoseconds since the Unix epoch, UTC. Decimal
 fields are canonical decimal strings in JSON, not binary floats. Underlying
-prices use the session print's units. There is no contract multiplier on
-the plan.
+prices use the session print's units. Premium on `quant_values` is USD per
+share: the option contract price per share. The standard equity option
+multiplier is 100. This page does not apply that multiplier and does not
+emit a contract count. `quant_values` is required on every plan.
 
 `inputs_sha256` covers the joined flow inputs, every supplied option
 end-of-day bar, the plan config, and the quant inputs (rate, lattice steps,
@@ -39,8 +43,11 @@ A plan is attached only when all of these hold:
 - Agreement is `confirmed`, `price-only`, or `flow-only`.
 - `conflict` and `none` publish `PLAN_AGREEMENT_REFUSED`.
 - RED, UNKNOWN, and `SENTINEL_RED_OR_UNKNOWN` publish `PLAN_SENTINEL`.
-- `target_session` resolves, and its RTH end is strictly after `as_of_utc`.
-  Otherwise the reason is `PLAN_EXPIRED`.
+- `target_session` resolves, its RTH end is strictly after `as_of_utc`, and
+  `session_lag_trading_days` is from 1 through `max_target_session_lag_days`
+  (default `2`). A larger lag is `PLAN_STALE_TARGET`. An end that is not
+  after `as_of_utc` is `PLAN_EXPIRED`. A calendar or registry lookup
+  failure, including missing coverage, is `PLAN_CALENDAR_UNAVAILABLE`.
 
 Direction is the price direction, except `flow-only`, which uses the flow
 direction. Up selects a call. Down selects a put.
@@ -54,13 +61,15 @@ expiry. Intraday uses `intraday_dte` `[0, 1]`. Swing uses `swing_dte`
 
 ## Contract, levels, and clocks
 
-`target_session` is the next registry session strictly after the ranked
-session whose RTH end is strictly after `as_of_utc`. A Monday bar released
-at Tuesday 17:15 ET, under the ThetaData free-plan delay, targets
-Wednesday. A Friday bar targets the next Monday when that Monday's RTH end
-is still ahead of `as_of_utc`. `expires_at_utc` is that session's verified
-RTH end. A holiday is skipped. An early close uses that day's shorter end.
-No clock hour is hardcoded.
+`target_session` is an ISO date (`YYYY-MM-DD`): the next registry session
+strictly after the ranked session whose RTH end is strictly after
+`as_of_utc`. `session_lag_trading_days` counts the open registry sessions
+after the ranked session through `target_session`, inclusive. Friday to
+Monday is `1`. Monday to Wednesday, when the Tuesday 17:15 ET free-plan
+release is already past Tuesday's close, is `2`. A lag above
+`max_target_session_lag_days` is refused. `expires_at_utc` is that
+session's verified RTH end. A holiday is skipped. An early close uses that
+day's shorter end. No clock hour is hardcoded.
 
 For both horizons, `expires_at_utc` is the end of `target_session`. A swing
 plan may name a contract with two to seven calendar days of life, but the
