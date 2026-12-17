@@ -1,18 +1,29 @@
 # Signal Desk ranking contract
 
-**PROPOSAL** — `build_advisory_plans` in `ceres_ranking` publishes one desk
-page for QQQ and SPY. It is advisory text. It does not size a position and
-it does not submit, stage, or transmit anything. The owner enters every
-trade by hand.
+`build_advisory_plans` in `ceres_ranking` publishes one desk page for QQQ
+and SPY. It is advisory text. It does not size a position, and the owner
+enters every trade by hand.
 
 ## Page
 
 `AdvisorySnapshot` carries `inputs_sha256`, the price snapshot checksum, the
 config checksum, `as_of_utc`, the correlation id, the sentinel state, and
-`no_trade`. `no_trade` is true when every row has `plan=None`. The page does
-not force a pick count. Rows stay in ticker order, QQQ then SPY. A
-non-abstained row is `degraded` / `DEGRADED` with `DELAYED_SOURCE`. An
-abstained row stays abstained and has no plan.
+`no_trade`. `no_trade` is true when every row has `plan=None`. That includes
+a page whose actionable rows are all `PLAN_EXPIRED` or empty. `no_trade`
+false cannot appear beside a page of absent plans: a published plan must
+have `expires_at_utc` strictly after `as_of_utc`, and a solved contract must
+have its expiry clock strictly after `as_of_utc`. The page does not force a
+pick count.
+
+The snapshot lists QQQ then SPY. Each row carries `rank` from the join.
+A consumer that presents a desk list orders by `rank`. A non-abstained row
+is `degraded` / `DEGRADED` with `DELAYED_SOURCE`. An abstained row stays
+abstained and has no plan.
+
+Timestamps on the page are nanoseconds since the Unix epoch, UTC. Decimal
+fields are canonical decimal strings in JSON, not binary floats. Underlying
+prices use the session print's units. There is no contract multiplier on
+the plan.
 
 `inputs_sha256` covers the joined flow inputs, every supplied option
 end-of-day bar, the plan config, and the quant inputs (rate, lattice steps,
@@ -28,6 +39,8 @@ A plan is attached only when all of these hold:
 - Agreement is `confirmed`, `price-only`, or `flow-only`.
 - `conflict` and `none` publish `PLAN_AGREEMENT_REFUSED`.
 - RED, UNKNOWN, and `SENTINEL_RED_OR_UNKNOWN` publish `PLAN_SENTINEL`.
+- `target_session` resolves, and its RTH end is strictly after `as_of_utc`.
+  Otherwise the reason is `PLAN_EXPIRED`.
 
 Direction is the price direction, except `flow-only`, which uses the flow
 direction. Up selects a call. Down selects a put.
@@ -35,19 +48,34 @@ direction. Up selects a call. Down selects a put.
 Horizon is `intraday` by default. It is `swing` only when agreement is
 `confirmed` and both the 5-session and the 20-session high/low/close
 structures match that direction. Anything shorter, mixed, or not confirmed
-stays intraday. DTE is calendar days from the next registry session date to
-the option expiry. Intraday uses `intraday_dte` `[0, 1]`. Swing uses
-`swing_dte` `[2, 7]`.
+stays intraday. DTE is calendar days from `target_session` to the option
+expiry. Intraday uses `intraday_dte` `[0, 1]`. Swing uses `swing_dte`
+`[2, 7]`.
 
 ## Contract, levels, and clocks
 
-The candidate set is the latest available option end-of-day bar for each
-root, right, expiry, and strike. Effective availability is
-`max(rule, caller_available_utc)`: the later of the ThetaData free-plan
-clock and the caller stamp. An earlier caller stamp cannot admit a bar
-before that rule. A later caller stamp holds the bar back until that later
-time. A bar from a session after the ranked session is left out. Volume
-must be at least `min_option_volume`.
+`target_session` is the next registry session strictly after the ranked
+session whose RTH end is strictly after `as_of_utc`. A Monday bar released
+at Tuesday 17:15 ET, under the ThetaData free-plan delay, targets
+Wednesday. A Friday bar targets the next Monday when that Monday's RTH end
+is still ahead of `as_of_utc`. `expires_at_utc` is that session's verified
+RTH end. A holiday is skipped. An early close uses that day's shorter end.
+No clock hour is hardcoded.
+
+For both horizons, `expires_at_utc` is the end of `target_session`. A swing
+plan may name a contract with two to seven calendar days of life, but the
+idea expires at that session end. It is not a multi-day hold expiry.
+
+The candidate set is the option end-of-day bar from the ranked session
+itself (`session_date` equals the ranked session) for each root, right,
+expiry, and strike. An older session is not priced against the newer spot.
+Effective availability is `max(rule, caller_available_utc)`: the later of
+the ThetaData free-plan clock and the caller stamp. An earlier caller stamp
+cannot admit a bar before that rule. A later caller stamp holds the bar
+back until that later time. The option expiry clock must be strictly after
+both the ranked session's valuation time and `as_of_utc`. Volume must be at
+least `min_option_volume`. One bar that fails the clock is skipped. The
+rest of the page still publishes.
 
 Premium and implied volatility are the American Cox-Ross-Rubinstein results
 from `ceres_quant` (`crr_price`, `solve_iv_american`), with no dividend and
@@ -60,20 +88,25 @@ solve fails, that contract is skipped. If none remain inside `delta_band`
 to the band midpoint, then highest volume, then nearest expiry, then strike
 ascending.
 
-The entry band is the ranked session low and high. The stop is `0.5` ATR-14
-against the direction. The target ladder is `1.0` and `2.0` ATR in the
-direction. ATR includes the ranked session's true range. `premium_stop_pct`
-defaults to `0.50` and is copied onto the plan. It is not a priced premium.
-
-`expires_at_utc` is the verified RTH end of the next session after the
-ranked session, from `ceres_registry`. A holiday is skipped. An early close
-uses that day's shorter end. No clock hour is hardcoded.
+The entry band is the ranked session low and high. For a call, the stop is
+`entry low - 0.5 * ATR-14`, strictly below the band, and the targets are
+`entry high + 1.0 * ATR-14` and `entry high + 2.0 * ATR-14`, strictly above
+the band and strictly increasing. For a put, the stop is
+`entry high + 0.5 * ATR-14`, strictly above the band, and the targets are
+`entry low - 1.0 * ATR-14` and `entry low - 2.0 * ATR-14`, strictly below
+the band and strictly decreasing. ATR includes the ranked session's true
+range. `premium_stop_pct` defaults to `0.50`. That is 50 percent of the
+entry premium, a fraction in `(0, 1]`, not an underlying price and not a
+premium the page has priced.
 
 ## Honest limits
 
 - The universe is QQQ and SPY only.
 - Prices are prior-session delayed end-of-day prints, so the row is
   `degraded` with `DELAYED_SOURCE`.
+- Signal Desk runs its own checks before anyone acts on a row: a live
+  quote-hygiene check, a 0DTE time stop, and catalyst, ex-dividend, and
+  assignment checks. This page does not perform those checks.
 - Liquidity is end-of-day volume only. The bars do not carry a bid or ask.
 - `size_state` is `not-sized`. The page has no contract count.
 - `allow_spreads` defaults to false. Setting it true raises

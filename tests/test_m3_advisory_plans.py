@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import datetime as dt
 import os
 import shutil
@@ -11,6 +12,7 @@ import sys
 import zipfile
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -38,7 +40,15 @@ from ceres_ranking import (  # noqa: E402
     load_ranking_config,
 )
 from ceres_ranking.availability import effective_available_utc  # noqa: E402
+from ceres_ranking.models import (  # noqa: E402
+    AdvisoryPlan,
+    OptionContract,
+    SessionBar,
+    UnderlyingBand,
+)
+from ceres_ranking.plans import _select_contract  # noqa: E402
 from ceres_registry import load_registry  # noqa: E402
+from ceres_registry.timeutil import local_to_utc_ns  # noqa: E402
 
 _RATE = Decimal("0.05")
 _VOL = 0.20
@@ -49,17 +59,15 @@ def _registry():
 
 
 def _next(symbol: str, session: dt.date, as_of: int) -> tuple[dt.date, int]:
+    """Next open session whose RTH end is strictly after ``as_of``."""
     registry = _registry()
-    bounds = registry.rth_bounds_utc(symbol, session, as_of)
-    assert bounds is not None
-    opened = registry.next_rth_open_utc(symbol, bounds[1], as_of)
     day = session + dt.timedelta(days=1)
     for _ in range(12):
         window = registry.rth_bounds_utc(symbol, day, as_of)
-        if window is not None and window[0] == opened:
+        if window is not None and window[1] > as_of:
             return day, window[1]
         day += dt.timedelta(days=1)
-    raise AssertionError("no next session")
+    raise AssertionError("no target session")
 
 
 def _expiry_clock(symbol: str, day: dt.date, as_of: int) -> int:
@@ -405,6 +413,219 @@ def test_plan_expiry_follows_the_registry_across_a_holiday(tmp_path: Path) -> No
     assert early[1] - early[0] < regular[1] - regular[0]
 
 
+def test_monday_release_targets_the_session_still_ahead() -> None:
+    session = dt.date(2027, 3, 1)
+    probe = price._as_of(dt.date(2027, 3, 10))
+    monday_end = _registry().rth_bounds_utc("SPY", session, probe)[1]
+    as_of = effective_available_utc(
+        _registry(),
+        "SPY",
+        session,
+        as_of_utc=probe,
+        received_time_utc=monday_end,
+    )
+    tuesday_end = _registry().rth_bounds_utc("SPY", dt.date(2027, 3, 2), as_of)[1]
+    assert tuesday_end <= as_of
+    trade_day, trade_end = _next("SPY", session, as_of)
+    assert trade_day == dt.date(2027, 3, 3)
+    assert trade_end > as_of
+    spy_days = price._sessions("SPY", as_of, dt.date(2026, 12, 15))
+    qqq_days = price._sessions("QQQ", as_of, dt.date(2026, 12, 15))
+    spy = price._series("SPY", spy_days, start="400", step="1")
+    qqq = price._series("QQQ", qqq_days, start="400", step="1")
+    spot = _close_of(spy, "SPY", session)
+    premium = _priced("SPY", "call", spot, spot, monday_end, trade_end)
+    option = _option("SPY", session, trade_day, spot, "call", premium, 1000, as_of)
+    snapshot = build_advisory_plans(
+        [*spy, *qqq],
+        option_bars=[option],
+        registry=_registry(),
+        as_of_utc=as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    plan = _rows(snapshot)["SPY"].plan
+    assert plan is not None
+    assert plan.expires_at_utc == trade_end
+    assert plan.expires_at_utc > as_of
+    assert plan.dte == 0
+    assert plan.contract.expiry == trade_day
+    assert snapshot.no_trade is False
+
+
+def test_expired_contract_and_exhausted_calendar_publish_no_plan() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    expired_day = dt.date(2027, 3, 1)
+    expired_clock = _expiry_clock("SPY", expired_day, flow._AS_OF)
+    assert expired_clock <= flow._AS_OF
+    spot = _close_of(spy, "SPY", session)
+    valuation = _registry().rth_bounds_utc("SPY", session, flow._AS_OF)[1]
+    premium = _priced("SPY", "call", spot, spot, valuation, expired_clock)
+    expired = _option(
+        "SPY", session, expired_day, spot, "call", premium, 1000, flow._AS_OF
+    )
+    chosen, failed = _select_contract(
+        (expired,),
+        ticker="SPY",
+        right="call",
+        session_date=session,
+        trade_day=trade_day,
+        dte_window=(-5, 7),
+        min_volume=100,
+        delta_band=(Decimal("0.30"), Decimal("0.60")),
+        registry=_registry(),
+        as_of_utc=flow._AS_OF,
+        rate=_RATE,
+        spot=spot,
+        valuation=valuation,
+        governance_dir=None,
+    )
+    assert chosen is None
+    assert failed is False
+    refused = _desk(spy, qqq, [expired])
+    assert _rows(refused)["SPY"].plan is None
+    assert _rows(refused)["SPY"].plan_reasons == ("PLAN_NO_CONTRACT",)
+    assert refused.no_trade is True
+
+    as_of = local_to_utc_ns(
+        dt.date(2027, 12, 31), "17:15", ZoneInfo("America/New_York")
+    )
+    friday = _registry().rth_bounds_utc("SPY", dt.date(2027, 12, 31), as_of)
+    assert friday is not None and friday[1] <= as_of
+    last_covered = dt.date(2027, 12, 30)
+
+    def _through(symbol: str):
+        return [
+            item
+            for item in price._sessions(symbol, as_of, dt.date(2027, 10, 1))
+            if item[0] <= last_covered
+        ]
+
+    late_spy = price._series("SPY", _through("SPY"), start="400", step="1")
+    late_qqq = price._series("QQQ", _through("QQQ"), start="400", step="1")
+    exhausted = build_advisory_plans(
+        [*late_spy, *late_qqq],
+        registry=_registry(),
+        as_of_utc=as_of,
+        correlation_id="correlation-m3",
+        rate=_RATE,
+    )
+    assert _rows(exhausted)["SPY"].session_date == dt.date(2027, 12, 30)
+    assert _rows(exhausted)["SPY"].plan is None
+    assert _rows(exhausted)["SPY"].plan_reasons == ("PLAN_EXPIRED",)
+    assert exhausted.no_trade is True
+
+
+def test_loader_errors_skip_one_bar_and_keep_the_page() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    good = _qualified("SPY", spy, "call", trade_day)
+    closed = SessionBar(
+        canonical_symbol="SPY",
+        source_symbol="SPY",
+        session_date=dt.date(2027, 2, 27),
+        open=Decimal("400"),
+        high=Decimal("400"),
+        low=Decimal("400"),
+        close=Decimal("400"),
+        volume=Decimal(1),
+        event_time_utc=1,
+        provider_time_utc=1,
+        received_time_utc=1,
+        available_time_utc=1,
+        sequence_number=0,
+        source="synthetic",
+    )
+    early_receipt = dataclasses.replace(
+        good,
+        strike=good.strike + Decimal("5"),
+        volume=9000,
+        received_time_utc=good.close_utc - 1,
+    )
+    kept = _desk([*spy, closed], qqq, [good, early_receipt])
+    plan = _rows(kept)["SPY"].plan
+    assert plan is not None
+    assert plan.contract.strike == good.strike
+    assert kept.no_trade is False
+    skipped = _desk([*spy, closed], qqq, [early_receipt])
+    assert skipped.rows
+    assert _rows(skipped)["SPY"].plan is None
+    assert _rows(skipped)["SPY"].plan_reasons == ("PLAN_NO_CONTRACT",)
+    assert skipped.no_trade is True
+
+
+def test_stale_option_bar_is_not_priced_against_the_ranked_spot() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    assert session == dt.date(2027, 2, 26)
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    stale_day = dt.date(2027, 2, 19)
+    spot = _close_of(spy, "SPY", session)
+    valuation = _registry().rth_bounds_utc("SPY", session, flow._AS_OF)[1]
+    clock = _expiry_clock("SPY", trade_day, flow._AS_OF)
+    premium = _priced("SPY", "call", spot, spot, valuation, clock)
+    stale = _option(
+        "SPY", stale_day, trade_day, spot, "call", premium, 5000, flow._AS_OF
+    )
+    assert stale.session_date < session
+    snapshot = _desk(spy, qqq, [stale])
+    row = _rows(snapshot)["SPY"]
+    assert row.plan is None
+    assert row.plan_reasons == ("PLAN_NO_CONTRACT",)
+    assert snapshot.no_trade is True
+
+
+def test_stop_sits_outside_the_entry_band() -> None:
+    spy = flow._rising("SPY", "1")
+    qqq = flow._rising("QQQ", "1")
+    session = flow._boards()["SPY"]
+    trade_day, _end = _next("SPY", session, flow._AS_OF)
+    call_page = _desk(spy, qqq, [_qualified("SPY", spy, "call", trade_day)])
+    call = _rows(call_page)["SPY"].plan
+    assert call is not None and call.right == "call"
+    band = call.entry_band_underlying
+    assert call.stop_underlying < band.low <= band.high
+    first, second = call.target_ladder_underlying
+    assert band.high < first < second
+
+    down_spy = flow._falling("SPY")
+    down_qqq = flow._falling("QQQ")
+    put_page = _desk(
+        down_spy, down_qqq, [_qualified("SPY", down_spy, "put", trade_day)]
+    )
+    put = _rows(put_page)["SPY"].plan
+    assert put is not None and put.right == "put"
+    put_band = put.entry_band_underlying
+    assert put.stop_underlying > put_band.high >= put_band.low
+    first, second = put.target_ladder_underlying
+    assert put_band.low > first > second
+
+    with pytest.raises(ValidationError):
+        AdvisoryPlan(
+            horizon="intraday",
+            right="call",
+            contract=OptionContract(
+                root="SPY", expiry=trade_day, strike=Decimal("100")
+            ),
+            dte=0,
+            entry_band_underlying=UnderlyingBand(
+                low=Decimal("100"), high=Decimal("110")
+            ),
+            stop_underlying=Decimal("105"),
+            target_ladder_underlying=(Decimal("112"), Decimal("120")),
+            premium_stop_pct=Decimal("0.50"),
+            liquidity_note="volume only",
+            expires_at_utc=1,
+            manual_execution_note="The owner enters every trade by hand.",
+        )
+
+
 def test_future_option_bars_do_not_qualify_and_quant_values_match() -> None:
     spy = flow._rising("SPY", "1")
     qqq = flow._rising("QQQ", "1")
@@ -720,7 +941,7 @@ def test_installed_wheel_loads_plan_defaults(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
     )
-    python = venv / "bin" / "python"
+    python = price._venv_python(venv)
     subprocess.run(
         [uv, "pip", "install", "--python", str(python), str(wheel)],
         cwd=tmp_path,

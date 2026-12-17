@@ -22,7 +22,7 @@ from pydantic import Field, model_validator
 from ceres_contracts.contracts import CeresBaseModel, NanosecondTimestamp
 from ceres_features.catalog import FeatureSpec
 from ceres_features.price_structure import wilder_atr
-from ceres_feed_thetadata.models import EodBar
+from ceres_feed_thetadata.models import EodBar, LoaderError
 from ceres_quant import (
     DEFAULT_AMERICAN_STEPS,
     QUANT_MODEL_VERSION,
@@ -144,6 +144,15 @@ class AdvisorySnapshot(CeresBaseModel):
         published = any(row.plan is not None for row in self.rows)
         if self.no_trade is published:
             raise ValueError("no_trade is true only when every plan is absent")
+        for row in self.rows:
+            plan = row.plan
+            if plan is None:
+                continue
+            if plan.expires_at_utc <= self.as_of_utc:
+                raise ValueError("a published plan must expire after as_of_utc")
+            quant = plan.quant_values
+            if quant is not None and quant.expiry_time_utc <= self.as_of_utc:
+                raise ValueError("a published contract must expire after as_of_utc")
         return self
 
 
@@ -285,6 +294,7 @@ def _histories(
             RegistryError,
             UnverifiedFactError,
             CalendarCoverageError,
+            LoaderError,
         ):
             continue
         if ready > as_of_utc:
@@ -324,12 +334,16 @@ def _plan_row(
     nxt = (
         None
         if row.session_date is None
-        else _next_session(registry, row.ticker, row.session_date, as_of_utc)
+        else _target_session(registry, row.ticker, row.session_date, as_of_utc)
     )
     levels = None if session is None else _levels(session, history, ranking, direction)
-    if session is None or nxt is None or levels is None:
+    if session is None or levels is None:
         payload["plan"] = None
         payload["plan_reasons"] = ["PLAN_LEVELS_UNAVAILABLE"]
+        return PlannedTicker.model_validate(payload)
+    if nxt is None or nxt[1] <= as_of_utc:
+        payload["plan"] = None
+        payload["plan_reasons"] = ["PLAN_EXPIRED"]
         return PlannedTicker.model_validate(payload)
     if rate is None:
         payload["plan"] = None
@@ -457,23 +471,17 @@ def _horizon(
     return "intraday"
 
 
-def _next_session(
+def _target_session(
     registry: Registry, symbol: str, session_date: dt.date, as_of_utc: int
 ) -> tuple[dt.date, int] | None:
-    try:
-        bounds = registry.rth_bounds_utc(symbol, session_date, as_of_utc)
-        if bounds is None:
-            return None
-        opened = registry.next_rth_open_utc(symbol, bounds[1], as_of_utc)
-    except (CalendarCoverageError, RegistryError, UnverifiedFactError):
-        return None
+    """Next open session after ``session_date`` whose RTH end is after ``as_of_utc``."""
     day = session_date + dt.timedelta(days=1)
     for _ in range(12):
         try:
             window = registry.rth_bounds_utc(symbol, day, as_of_utc)
         except (CalendarCoverageError, RegistryError, UnverifiedFactError):
             return None
-        if window is not None and window[0] == opened:
+        if window is not None and window[1] > as_of_utc:
             return day, window[1]
         day += dt.timedelta(days=1)
     return None
@@ -503,19 +511,25 @@ def _levels(
     if not atrs or atrs[-1] <= 0:
         return None
     atr = atrs[-1]
-    close = session.close
+    low = session.low.quantize(_LEVEL)
+    high = session.high.quantize(_LEVEL)
     with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
         if direction == "up":
-            stop = close - ranking.stop_atr_mult * atr
-            targets = tuple(close + mult * atr for mult in ranking.target_atr_mults)
+            stop = low - ranking.stop_atr_mult * atr
+            targets = tuple(high + mult * atr for mult in ranking.target_atr_mults)
         else:
-            stop = close + ranking.stop_atr_mult * atr
-            targets = tuple(close - mult * atr for mult in ranking.target_atr_mults)
+            stop = high + ranking.stop_atr_mult * atr
+            targets = tuple(low - mult * atr for mult in ranking.target_atr_mults)
     stop = stop.quantize(_LEVEL)
     ladder = tuple(target.quantize(_LEVEL) for target in targets)
-    if stop <= 0 or any(target <= 0 for target in ladder):
+    first, second = ladder
+    if direction == "up":
+        ordered = stop < low <= high < first < second
+    else:
+        ordered = stop > high >= low > first > second
+    if not ordered or stop <= 0 or any(target <= 0 for target in ladder):
         return None
-    return session.low.quantize(_LEVEL), session.high.quantize(_LEVEL), stop, ladder
+    return low, high, stop, ladder
 
 
 def _select_contract(
@@ -542,7 +556,7 @@ def _select_contract(
         if (
             bar.expiration is None
             or bar.strike is None
-            or bar.session_date > session_date
+            or bar.session_date != session_date
         ):
             continue
         if not _bar_ready(bar, registry, as_of_utc, governance_dir):
@@ -566,7 +580,7 @@ def _select_contract(
         if dte < dte_window[0] or dte > dte_window[1] or bar.volume < min_volume:
             continue
         clock = _expiry_clock(registry, ticker, bar.expiration, as_of_utc)
-        if clock is None or clock <= valuation:
+        if clock is None or clock <= valuation or clock <= as_of_utc:
             continue
         solved = _quote(
             right=right,
@@ -637,7 +651,13 @@ def _bar_ready(
             caller_available_utc=bar.available_time_utc,
             governance_dir=governance_dir,
         )
-    except (RankingError, RegistryError, UnverifiedFactError, CalendarCoverageError):
+    except (
+        RankingError,
+        RegistryError,
+        UnverifiedFactError,
+        CalendarCoverageError,
+        LoaderError,
+    ):
         return False
     return ready <= as_of_utc
 

@@ -100,11 +100,16 @@ RED or UNKNOWN publish `plan=None`. There is no forced pick count:
 
 The horizon is `intraday` unless agreement is `confirmed` and both the
 5-session and 20-session structures match that direction. Contract
-selection uses the latest available option end-of-day bar inside the DTE
-window, at or above `min_option_volume`, whose absolute delta from
-`ceres_quant` sits in `delta_band`. Premium and implied volatility come
-from the American lattice. Delta comes from the European Greek function at
-that volatility. A bar that is not yet available at `as_of_utc` is left
-out. Spreads are refused. `size_state` is `not-sized`. The plan expires at
-the next registry session end, including holidays and early closes. Every
-non-abstained row stays `degraded` with `DELAYED_SOURCE`.
+selection uses the option end-of-day bar from the ranked session, inside
+the DTE window, at or above `min_option_volume`, whose absolute delta from
+`ceres_quant` sits in `delta_band`. The option expiry clock must be after
+`as_of_utc`. Premium and implied volatility come from the American lattice.
+Delta comes from the European Greek function at that volatility. A bar that
+is not yet available at `as_of_utc` is left out. One bar that fails the
+free-plan clock is skipped. Spreads are refused. `size_state` is
+`not-sized`. The stop sits strictly outside the ranked session's low/high
+band. `expires_at_utc` is the registry RTH end of the next open session
+whose end is after `as_of_utc`, including holidays and early closes. If
+that session cannot be resolved, the row is `PLAN_EXPIRED` and `no_trade`
+stays true while every plan is absent. Every non-abstained row stays
+`degraded` with `DELAYED_SOURCE`.

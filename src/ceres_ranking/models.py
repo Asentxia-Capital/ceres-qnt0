@@ -347,4 +347,12 @@ class AdvisoryPlan(CeresBaseModel):
             raise ValueError("targets must be positive")
         if not 0 < self.premium_stop_pct <= 1:
             raise ValueError("premium stop percent must be inside (0, 1]")
+        band = self.entry_band_underlying
+        first, second = self.target_ladder_underlying
+        if self.right == "call":
+            ordered = self.stop_underlying < band.low <= band.high < first < second
+        else:
+            ordered = self.stop_underlying > band.high >= band.low > first > second
+        if not ordered:
+            raise ValueError("stop must sit outside the entry band")
         return self

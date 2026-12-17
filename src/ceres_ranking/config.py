@@ -44,7 +44,7 @@ class RankingConfig(CeresBaseModel):
     )
     intraday_dte: tuple[int, int] = (0, 1)
     swing_dte: tuple[int, int] = (2, 7)
-    # D5. Underlying stop and targets are ATR multiples of the ranked session.
+    # D5. The stop sits outside the session range. Targets sit beyond it.
     stop_atr_mult: ExactDecimal = Decimal("0.5")
     target_atr_mults: tuple[ExactDecimal, ExactDecimal] = (
         Decimal("1.0"),
