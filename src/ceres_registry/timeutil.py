@@ -105,3 +105,28 @@ def _aware_to_ns(aware: dt.datetime) -> int:
         + elapsed.seconds * _NS_PER_SECOND
         + elapsed.microseconds * 1_000
     )
+
+
+# A live quote older than this, or ahead of the process clock by more than
+# one second, is not usable. Callers do not get to declare the clock.
+_QUOTE_MAX_AGE_NS = 15 * _NS_PER_SECOND
+_QUOTE_FUTURE_SKEW_NS = _NS_PER_SECOND
+
+
+def server_now_ns() -> int:
+    """UTC nanoseconds from ``datetime.now(UTC)``. Not a caller argument."""
+    return _aware_to_ns(dt.datetime.now(dt.UTC))
+
+
+def source_clock_status(source_time_utc: int) -> str:
+    """Compare one source timestamp with the live server clock.
+
+    Returns ``ok``, ``stale-feed``, or ``clock-skew``. A stored timestamp is
+    read again here; it is not treated as fresh because it was fresh earlier.
+    """
+    now = server_now_ns()
+    if source_time_utc > now + _QUOTE_FUTURE_SKEW_NS:
+        return "clock-skew"
+    if source_time_utc + _QUOTE_MAX_AGE_NS < now:
+        return "stale-feed"
+    return "ok"

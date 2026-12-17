@@ -285,19 +285,20 @@ class UnderlyingBand(CeresBaseModel):
 class QuantValues(CeresBaseModel):
     """Premium, IV, and delta copied from ``ceres_quant`` outcomes.
 
-    Premium and implied volatility come from the American lattice. Delta
-    comes from the European Greek function at that volatility. This record
-    does not recompute either number.
+    Equity plans copy the American lattice premium and implied volatility,
+    and the European delta at that volatility. SPXW plans copy Black-76
+    premium, implied volatility, and delta. This record does not recompute
+    either number.
     """
 
     schema_version: Literal["1.0.0"] = "1.0.0"
     formula_version: Literal["quant:1"] = "quant:1"
     source: Literal["ceres-quant"] = "ceres-quant"
-    premium_model: Literal["crr-american"] = "crr-american"
-    iv_model: Literal["crr-american"] = "crr-american"
+    premium_model: Literal["crr-american", "black76-european"] = "crr-american"
+    iv_model: Literal["crr-american", "black76-european"] = "crr-american"
     delta_model: Literal["black76-european"] = "black76-european"
-    style: Literal["american"] = "american"
-    steps: int = Field(strict=True, ge=1)
+    style: Literal["american", "european"] = "american"
+    steps: int | None = Field(default=None, strict=True, ge=1)
     rate: ExactDecimal
     spot: ExactDecimal
     strike: ExactDecimal
@@ -312,6 +313,17 @@ class QuantValues(CeresBaseModel):
 
     @model_validator(mode="after")
     def validate_values(self) -> QuantValues:
+        if self.style == "american":
+            if self.premium_model != "crr-american" or self.iv_model != "crr-american":
+                raise ValueError("american premium and iv use the CRR lattice")
+            if self.steps is None:
+                raise ValueError("american premium records lattice steps")
+        elif (
+            self.premium_model != "black76-european"
+            or self.iv_model != "black76-european"
+            or self.steps is not None
+        ):
+            raise ValueError("european premium and iv use Black-76 without a lattice")
         if self.valuation_time_utc >= self.expiry_time_utc:
             raise ValueError("valuation must precede the option expiry clock")
         if self.premium < 0 or self.implied_volatility <= 0:
@@ -337,7 +349,7 @@ class AdvisoryPlan(CeresBaseModel):
     liquidity_note: str = Field(min_length=1)
     size_state: Literal["not-sized"] = "not-sized"
     target_session: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\z")
-    session_lag_trading_days: int = Field(strict=True, ge=1)
+    session_lag_trading_days: int = Field(strict=True, ge=0)
     max_target_session_lag_days: int = Field(default=1, strict=True, ge=1)
     expires_at_utc: NanosecondTimestamp
     actionability: Literal["suggestion-owner-manual"] = "suggestion-owner-manual"
@@ -359,6 +371,10 @@ class AdvisoryPlan(CeresBaseModel):
             ordered = self.stop_underlying > band.high >= band.low > first > second
         if not ordered:
             raise ValueError("stop must sit outside the entry band")
+        if self.session_lag_trading_days == 0 and not (
+            self.dte == 0 and self.horizon == "intraday"
+        ):
+            raise ValueError("only a same-day intraday plan may have zero session lag")
         if self.session_lag_trading_days > self.max_target_session_lag_days:
             raise ValueError("session lag exceeds the plan cap")
         try:

@@ -10,15 +10,19 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "apsw>=3.51.3.0,<4",
   "duckdb>=1.2,<2",
+  "fastapi>=0.115,<1",
   "moomoo-api==10.12.7208",
   "pyarrow>=23,<24",
   "pydantic>=2.10,<3",
   "pyyaml>=6,<7",
   "tzdata>=2025.2",
+  "uvicorn>=0.32,<1",
+  "websockets>=13,<17",
 ]
 
 [dependency-groups]
 dev = [
+  "httpx>=0.28,<1",
   "hypothesis>=6.130,<7",
   "jsonschema>=4.23,<5",
   "pytest>=8.3,<10",
@@ -38,6 +42,7 @@ packages = [
   "src/ceres_feed_thetadata",
   "src/ceres_feed_unusual_whales",
   "src/ceres_ranking",
+  "src/ceres_bridge",
 ]
 
 [tool.pytest.ini_options]

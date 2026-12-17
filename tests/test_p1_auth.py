@@ -40,6 +40,7 @@ SCANNED_SOURCE_DIRS = tuple(
         "ceres_feed_thetadata",
         "ceres_feed_unusual_whales",
         "ceres_ranking",
+        "ceres_bridge",
     )
 )
 # Exact transport imports. One extra urllib import in either client fails.
@@ -132,6 +133,7 @@ SOURCE_TOKEN_ALLOWLIST = {
     "ceres_registry/models.py": ("    exercise_style: TextFact | None = None",),
     "ceres_quant/models.py": ("    exercise_style: OptionStyle",),
     "ceres_guardian/models.py": ('PIN_RISK_FLAG = "PIN_OR_AFTER_HOURS_EXERCISE_RISK"',),
+    "ceres_bridge/ladder.py": ('    payload = {"exercise_style": "european"}',),
 }
 
 
