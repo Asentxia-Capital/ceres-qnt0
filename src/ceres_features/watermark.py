@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -17,12 +18,17 @@ from ceres_contracts.contracts import (
     NanosecondTimestamp,
     NonNegativeInteger,
 )
-from ceres_contracts.storage_contracts import Sha256Checksum, StorageRecord
+from ceres_contracts.storage_contracts import (
+    Sha256Checksum,
+    StorageRecord,
+    value_body_digest,
+)
 from ceres_features.canonical import body_sha256
 from ceres_features.config import FeatureEngineConfig, config_sha256, fresh_until
 from ceres_features.models import (
     AdmittedObservation,
     BodyKey,
+    BodyProvenance,
     FeatureIntegrityError,
     FeatureWatermark,
     IndexLevelObservation,
@@ -348,9 +354,118 @@ def _bounded_superseded(
     return list(superseded[-limit:])
 
 
+@dataclass(frozen=True)
+class ResolvedBody:
+    """Validated observation body together with its trust provenance."""
+
+    body: ObservationBody
+    provenance: BodyProvenance
+
+
+def _validate_body_envelope(record: StorageRecord, body: ObservationBody) -> None:
+    expected_body_type = BODY_TYPE_BY_RECORD_TYPE.get(record.record_type)
+    if expected_body_type is None or not isinstance(body, expected_body_type):
+        raise FeatureIntegrityError(
+            f"body type {type(body)} does not match expected {expected_body_type}"
+        )
+
+    if isinstance(body, Bar):
+        if (
+            body.sequence_number != record.sequence_number
+            or body.event_time_utc != record.event_time_utc
+            or body.available_time_utc != record.available_time_utc
+            or body.source != record.source
+        ):
+            raise FeatureIntegrityError(
+                "Bar body attributes do not match storage record"
+            )
+    else:
+        if (
+            body.record_id != record.record_id
+            or body.revision != record.revision
+            or body.canonical_symbol != record.canonical_symbol
+        ):
+            raise FeatureIntegrityError(
+                f"Observation body attributes (record_id={body.record_id}, "
+                f"revision={body.revision}, "
+                f"canonical_symbol={body.canonical_symbol}) do not match "
+                f"storage record (record_id={record.record_id}, "
+                f"revision={record.revision}, "
+                f"canonical_symbol={record.canonical_symbol})"
+            )
+
+
+def resolve_committed_body(
+    record: StorageRecord,
+    caller_body: ObservationBody | None = None,
+) -> ResolvedBody | None:
+    """Resolve and verify an observation body from a committed StorageRecord.
+
+    When ``value_body_json`` or ``value_body_sha256`` is present on the record,
+    its exact UTF-8 digest and schema are verified fail-closed with no fallback to
+    ``caller_body``; any conflicting ``caller_body`` raises
+    ``FeatureIntegrityError``. Legacy bodyless records retain backward
+    compatibility via ``caller_body`` with explicit
+    ``caller-supplied-unverified`` provenance.
+    """
+    has_json = record.value_body_json is not None
+    has_digest = record.value_body_sha256 is not None
+    if has_json != has_digest:
+        raise FeatureIntegrityError(
+            "StorageRecord value_body_json and value_body_sha256 must be "
+            "stored together"
+        )
+
+    if has_json:
+        assert record.value_body_json is not None
+        assert record.value_body_sha256 is not None
+        try:
+            computed = value_body_digest(record.value_body_json)
+        except Exception as exc:
+            raise FeatureIntegrityError(
+                f"invalid committed value_body_json: {exc}"
+            ) from exc
+        if not isinstance(record.value_body_sha256, str) or not hmac.compare_digest(
+            computed, record.value_body_sha256
+        ):
+            raise FeatureIntegrityError("committed value_body_sha256 checksum mismatch")
+
+        expected_body_type = BODY_TYPE_BY_RECORD_TYPE.get(record.record_type)
+        if expected_body_type is None:
+            raise FeatureIntegrityError(
+                f"committed value body is unsupported for record type: "
+                f"{record.record_type}"
+            )
+        try:
+            committed = expected_body_type.model_validate_json(record.value_body_json)
+        except Exception as exc:
+            raise FeatureIntegrityError(
+                f"committed value_body_json failed {expected_body_type.__name__} "
+                f"validation: {exc}"
+            ) from exc
+
+        _validate_body_envelope(record, committed)
+
+        if caller_body is not None:
+            _validate_body_envelope(record, caller_body)
+            if body_sha256(caller_body) != body_sha256(committed):
+                raise FeatureIntegrityError(
+                    "caller-supplied body conflicts with committed StorageRecord "
+                    "value body"
+                )
+        return ResolvedBody(body=committed, provenance="committed-storage")
+
+    # Legacy bodyless record: trade has no body type yet so it remains missing.
+    if caller_body is None or record.record_type == "trade":
+        return None
+
+    _validate_body_envelope(record, caller_body)
+    return ResolvedBody(body=caller_body, provenance="caller-supplied-unverified")
+
+
 def admit(
     runs: Sequence[ReplayResult | Sequence[ReplayEventDisposition]],
-    bodies: Mapping[BodyKey, ObservationBody],
+    bodies: Mapping[BodyKey, ObservationBody] | None = None,
     *,
     as_of_utc: int,
     config: FeatureEngineConfig,
@@ -362,12 +477,13 @@ def admit(
 def admit_next(
     prior: AdmissionBatch | None,
     runs: Sequence[ReplayResult | Sequence[ReplayEventDisposition]],
-    bodies: Mapping[BodyKey, ObservationBody],
+    bodies: Mapping[BodyKey, ObservationBody] | None = None,
     *,
     as_of_utc: int,
     config: FeatureEngineConfig,
 ) -> AdmissionBatch:
     """Incrementally admit observations continuing from a prior AdmissionBatch."""
+    caller_bodies: Mapping[BodyKey, ObservationBody] = {} if bodies is None else bodies
     if prior is not None and as_of_utc < prior.as_of_utc:
         raise FeatureIntegrityError(
             f"as_of_utc {as_of_utc} cannot precede prior as_of_utc {prior.as_of_utc}"
@@ -435,7 +551,19 @@ def admit_next(
         if r.available_time_utc <= prior_cutoff:
             # Skipped disposition check
             key = (r.source, r.record_type, r.record_id, r.revision)
-            body = bodies.get(key)
+            caller_body = caller_bodies.get(key)
+            resolved_skipped: ResolvedBody | None = None
+            if r.value_body_json is not None or r.value_body_sha256 is not None:
+                resolved_skipped = resolve_committed_body(r, caller_body)
+            elif (
+                r.canonical_symbol is not None
+                and r.record_type in EVENT_TYPE_BY_RECORD_TYPE
+                and caller_body is not None
+                and r.record_type != "trade"
+            ):
+                resolved_skipped = ResolvedBody(
+                    body=caller_body, provenance="caller-supplied-unverified"
+                )
             if (
                 r.canonical_symbol is not None
                 and r.record_type in EVENT_TYPE_BY_RECORD_TYPE
@@ -454,15 +582,15 @@ def admit_next(
                             obs.record_id,
                             obs.revision,
                         )
-                        if obs_k == key and body is not None:
-                            if body_sha256(body) != body_sha256(obs.body):
+                        if obs_k == key and resolved_skipped is not None:
+                            if body_sha256(resolved_skipped.body) != body_sha256(
+                                obs.body
+                            ):
                                 raise FeatureIntegrityError(
                                     "body mismatch for skipped record in live slot"
                                 )
                     for mbk, _ in existing_log.missing_body_keys:
-                        # A trade has no body type, so a mapping entry is not a
-                        # late body. Resuming must ignore it the same way admit does.
-                        if mbk == key and body is not None and r.record_type != "trade":
+                        if mbk == key and resolved_skipped is not None:
                             raise FeatureIntegrityError(
                                 "body provided for skipped record in missing_body_keys"
                             )
@@ -520,10 +648,8 @@ def admit_next(
 
         # 4. Body lookup and validation
         key = (r.source, r.record_type, r.record_id, r.revision)
-        body = bodies.get(key)
-        # A trade has no body type yet, so it counts as missing even when a
-        # mapping entry is present.
-        if body is None or r.record_type == "trade":
+        resolved = resolve_committed_body(r, caller_bodies.get(key))
+        if resolved is None:
             if any(tracked == key for tracked, _precedes in log.missing_body_keys):
                 continue
             log.missing_body_keys.append((key, log.next_slot))
@@ -531,35 +657,8 @@ def admit_next(
                 log.missing_body_keys.pop(0)
             continue
 
-        expected_body_type = BODY_TYPE_BY_RECORD_TYPE.get(r.record_type)
-        if expected_body_type is None or not isinstance(body, expected_body_type):
-            raise FeatureIntegrityError(
-                f"body type {type(body)} does not match expected {expected_body_type}"
-            )
-
-        if isinstance(body, Bar):
-            if (
-                body.sequence_number != r.sequence_number
-                or body.available_time_utc != r.available_time_utc
-                or body.source != r.source
-            ):
-                raise FeatureIntegrityError(
-                    "Bar body attributes do not match storage record"
-                )
-        else:
-            if (
-                body.record_id != r.record_id
-                or body.revision != r.revision
-                or body.canonical_symbol != r.canonical_symbol
-            ):
-                raise FeatureIntegrityError(
-                    f"Observation body attributes (record_id={body.record_id}, "
-                    f"revision={body.revision}, "
-                    f"canonical_symbol={body.canonical_symbol}) do not match "
-                    f"storage record (record_id={r.record_id}, "
-                    f"revision={r.revision}, "
-                    f"canonical_symbol={r.canonical_symbol})"
-                )
+        body = resolved.body
+        body_provenance = resolved.provenance
 
         b_hash = body_sha256(body)
         is_duplicate = False
@@ -672,6 +771,7 @@ def admit_next(
                     sentinel_status=sentinel_status,
                     ingest_gap=old_obs.ingest_gap,
                     body=body,
+                    body_provenance=body_provenance,
                 )
                 log.observations[live_index] = corrected_obs
                 _note_highest_revision(
@@ -746,6 +846,7 @@ def admit_next(
                 sentinel_status=sentinel_status,
                 ingest_gap=has_gap,
                 body=body,
+                body_provenance=body_provenance,
             )
             log.observations.append(new_obs)
             _note_highest_revision(

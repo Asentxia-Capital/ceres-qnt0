@@ -165,6 +165,8 @@ class RateObservation(CeresBaseModel):
 
 BodyKey = tuple[str, str, str, int]
 
+BodyProvenance = Literal["committed-storage", "caller-supplied-unverified"]
+
 ObservationBody = (
     Bar
     | IndexLevelObservation
@@ -193,6 +195,7 @@ class AdmittedObservation(CeresBaseModel):
     sentinel_status: SentinelStatus
     ingest_gap: bool = Field(strict=True)
     body: ObservationBody
+    body_provenance: BodyProvenance = "caller-supplied-unverified"
 
     @model_validator(mode="after")
     def validate_admitted_observation(self) -> AdmittedObservation:

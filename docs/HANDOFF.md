@@ -1,14 +1,22 @@
-R4 stores an optional value body on the same StorageRecord and Arrow row as the record, with the body checksum committed in the same manifest transaction. No body side file. Bodyless canonical JSON matches the pre-R4 wire, including checkpoint and disposition dumps. A read-only open of a version-2 manifest treats the missing checksum column as null. SQLite user_version 3 adds that nullable column. Code from before R4 cannot open a version-3 database; rolling that code back requires restoring a backup taken before the upgrade.
-TODO: verify blueprint §4 notes N16 and N20; that document is not in the repo at 84f89d8. Feature admission still takes bodies from its caller map.
+# CERES QNT0 Handoff
 
-R1 adds effective-dated core equity calendars, CFE/VX records and VIX-family index identities.
-Changed paths: registry code/data, calendar tests and R1 docs; 2058 tests pass; protected files unchanged.
-Decision: verify the holiday date inventory; withhold unresolved CME/CFE hours and index dissemination facts.
-Independent source audit PASS; next verify CI/Codex, then owner review at the exact PR head; do not merge.
-Use a fresh thread for the next work package; consult docs/r1-registry-calendar.md for remaining TODO items.
+## V2.1 Task 1 — P1-R4 Committed Bodies and Causal Admission
 
-Owner-confirmed (2026-12-15): L1 covers local quote-only connectivity and freshness diagnostics; canonical events, price output, and strict replay remain blocked.
-Implementation branch: feat/l1-moomoo-live-feed, based on main 4037fbcc83f688f15515c52dfd387f1ffdd18b67; WP-11b PR #18 is separate.
-Files: new src/ceres_feed_moomoo package and synthetic tests; approved pyproject.toml/uv.lock/test_p1_auth.py preview applied exactly; docs/data.md updated; no core schemas or rights grants changed.
-VERIFIED: all six Linux gates pass, 2077 tests; wheel includes CLI/config; independent source audit PASS; live OpenD acceptance was not run.
-Next: owner reviews the separate L1 Draft and runs its documented RTH diagnostic; a later timestamp/rights decision is needed for canonical data admission. No merge authorized; use a fresh thread for the next work package.
+- **Branch:** `feat/v21-p1-r4-committed-body-admission` (local only; not pushed, no PR)
+- **Base SHA:** `ee487373e010f749b76ff2ad127748ae580f387d` (`main` after PR #38 `ceres_bridge`)
+- **Status:** Local implementation complete; awaiting independent review and owner approval.
+- **Changed files:**
+  - `src/ceres_features/models.py`: added `BodyProvenance = Literal["committed-storage", "caller-supplied-unverified"]` and backward-compatible `AdmittedObservation.body_provenance` (default `"caller-supplied-unverified"`).
+  - `src/ceres_features/watermark.py`: added `ResolvedBody`, `_validate_body_envelope`, and `resolve_committed_body(record, caller_body=None)` using `ceres_contracts.storage_contracts.value_body_digest` over exact committed UTF-8 bytes; integrated into fresh `admit` and checkpoint/resume `admit_next` (making `bodies` optional). Conflicting caller bodies and corrupt/invalid committed bodies fail closed with `FeatureIntegrityError` and never fall back to caller-supplied values.
+  - `src/ceres_features/__init__.py`: exported `BodyProvenance`, `ResolvedBody`, and `resolve_committed_body`.
+  - `tests/test_v21_r4_admission.py`: added 9 tests covering all supported record types, digest verification, conflicting caller refusal, corrupt committed-body no-fallback, envelope consistency, legacy bodyless provenance, checkpoint/resume parity & tamper rejection, causal cutoff exclusion, and end-to-end `ParquetSegmentStorage` -> `DuckDBHistoryReader` -> `ReplayEngine.run_storage` -> `admit` parity.
+- **Protected files:** Untouched (`schemas/`, `pyproject.toml`, `uv.lock`, `authority.py`, `test_p1_auth.py`, `config/entitlements.yaml`).
+- **Rollback:** Additive branch with zero SQLite `user_version` or Parquet schema changes (remains `user_version 3` from R4). Roll back cleanly via `git revert <commit>` or deleting the local branch.
+- **Next proposed work package (PROPOSED, not started):** V2.1 Task 2 — Purpose-based data authorization (`authorize_use(...)` in `ceres_contracts.provider_governance`) and provider acceptance checklist.
+
+## Prior Baseline Summary (`main` @ `ee487373e010f749b76ff2ad127748ae580f387d`)
+
+- **Phase 1:** Signed off (Owner-confirmed Dec 11, 2026) for offline deterministic Phase 2 engineering scope only (`docs/phase-1-acceptance.md`). Live market-data connection remains unapproved.
+- **Merged through Dec 17, 2026:** R4 value-body storage (`7fc1eff`, SQLite `user_version 3`), T1 ThetaData FREE EOD (`0ed3863`), U1 Unusual Whales fail-closed client (`9f1aebd`), R1 registry calendar history back to 2023-06-01 (`3427370`), M1–M3 daily movers / flow join / advisory plans (`ec11aaf`, `10878bb`, `c24fa47`), L1 Moomoo live feed with App Key (`7e9c52f`, RTH live diagnostic still pending), and `ceres_bridge` loopback read-only SPXW 0DTE cockpit API (`ee48737`).
+- **Open / Unmerged items:** PR #39 (Dependabot Python bumps, separate review); unmerged remote branch `origin/feat/ceres-adk-quant-assistant` (`ad743da`, preserved for separate review before Task 9); R1 holiday TODOs in `docs/r1-registry-calendar.md`; Moomoo RTH live diagnostic and live entitlement resolution remain pending.
+- **Pre-R4 rollback note:** R4 added a nullable body-checksum column in SQLite `user_version 3`; rolling back code prior to R4 (`7fc1eff`) requires restoring a pre-upgrade SQLite v2 backup.
