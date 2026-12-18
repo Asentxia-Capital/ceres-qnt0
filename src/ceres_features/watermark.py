@@ -362,7 +362,12 @@ class ResolvedBody:
     provenance: BodyProvenance
 
 
-def _validate_body_envelope(record: StorageRecord, body: ObservationBody) -> None:
+def _validate_body_envelope(
+    record: StorageRecord,
+    body: ObservationBody,
+    *,
+    require_committed_bar_identity: bool = False,
+) -> None:
     expected_body_type = BODY_TYPE_BY_RECORD_TYPE.get(record.record_type)
     if expected_body_type is None or not isinstance(body, expected_body_type):
         raise FeatureIntegrityError(
@@ -370,6 +375,11 @@ def _validate_body_envelope(record: StorageRecord, body: ObservationBody) -> Non
         )
 
     if isinstance(body, Bar):
+        if require_committed_bar_identity and body.bar_id != record.record_id:
+            raise FeatureIntegrityError(
+                f"Committed Bar bar_id ({body.bar_id}) does not match "
+                f"storage record_id ({record.record_id})"
+            )
         if (
             body.sequence_number != record.sequence_number
             or body.event_time_utc != record.event_time_utc
@@ -444,10 +454,12 @@ def resolve_committed_body(
                 f"validation: {exc}"
             ) from exc
 
-        _validate_body_envelope(record, committed)
+        _validate_body_envelope(record, committed, require_committed_bar_identity=True)
 
         if caller_body is not None:
-            _validate_body_envelope(record, caller_body)
+            _validate_body_envelope(
+                record, caller_body, require_committed_bar_identity=True
+            )
             if body_sha256(caller_body) != body_sha256(committed):
                 raise FeatureIntegrityError(
                     "caller-supplied body conflicts with committed StorageRecord "
@@ -459,8 +471,28 @@ def resolve_committed_body(
     if caller_body is None or record.record_type == "trade":
         return None
 
-    _validate_body_envelope(record, caller_body)
+    _validate_body_envelope(record, caller_body, require_committed_bar_identity=False)
     return ResolvedBody(body=caller_body, provenance="caller-supplied-unverified")
+
+
+def require_committed_provenance(
+    observations: Sequence[AdmittedObservation],
+) -> tuple[AdmittedObservation, ...]:
+    """Fail closed if any observation lacks verified committed-storage provenance.
+
+    Downstream authoritative consumers must call this guard (or enforce the
+    equivalent check) so legacy ``caller-supplied-unverified`` observations
+    cannot silently become authoritative evidence.
+    """
+    for obs in observations:
+        if obs.body_provenance != "committed-storage":
+            raise FeatureIntegrityError(
+                f"observation ({obs.stream.source}, {obs.stream.record_type}, "
+                f"{obs.record_id}, rev={obs.revision}) has unverified provenance "
+                f"{obs.body_provenance!r}; committed-storage provenance is "
+                "required for authoritative use"
+            )
+    return tuple(observations)
 
 
 def admit(
@@ -588,6 +620,11 @@ def admit_next(
                             ):
                                 raise FeatureIntegrityError(
                                     "body mismatch for skipped record in live slot"
+                                )
+                            if resolved_skipped.provenance != obs.body_provenance:
+                                raise FeatureIntegrityError(
+                                    "body provenance mismatch for skipped record "
+                                    "in live slot"
                                 )
                     for mbk, _ in existing_log.missing_body_keys:
                         if mbk == key and resolved_skipped is not None:
@@ -729,6 +766,14 @@ def admit_next(
 
             if live_index is not None:
                 old_obs = log.observations[live_index]
+                if (
+                    old_obs.body_provenance == "committed-storage"
+                    and body_provenance != "committed-storage"
+                ):
+                    raise FeatureIntegrityError(
+                        "cannot replace committed-storage observation with "
+                        "caller-supplied-unverified correction"
+                    )
                 if r.record_type == "bar":
                     if isinstance(old_obs.body, Bar) and isinstance(body, Bar):
                         if (

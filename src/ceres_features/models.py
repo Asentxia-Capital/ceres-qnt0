@@ -9,7 +9,13 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, Literal
 
-from pydantic import Field, field_serializer, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+    model_validator,
+)
 
 from ceres_contracts.contracts import (
     Bar,
@@ -206,6 +212,25 @@ class AdmittedObservation(CeresBaseModel):
         if not (Decimal("0") <= self.certainty_multiplier <= Decimal("1")):
             raise ValueError("certainty multiplier must be in range [0, 1]")
         return self
+
+    @model_serializer(mode="wrap")
+    def serialize_admitted_observation(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> dict[str, object]:
+        """Omit default unverified provenance to preserve historical checkpoint hashes.
+
+        Observations with ``body_provenance == "committed-storage"`` keep the field on
+        the wire so sealed checkpoints preserve verified provenance across restarts.
+        """
+        data = handler(self)
+        if self.body_provenance == "caller-supplied-unverified" and isinstance(
+            data, dict
+        ):
+            rendered = dict(data)
+            rendered.pop("body_provenance", None)
+            return rendered
+        return data
 
 
 class StreamWatermark(CeresBaseModel):

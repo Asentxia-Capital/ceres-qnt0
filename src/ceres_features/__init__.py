@@ -65,6 +65,7 @@ from ceres_features.watermark import (
     disposition_merge_key,
     feature_fresh_until,
     open_checkpoint,
+    require_committed_provenance,
     resolve_committed_body,
     seal_checkpoint,
 )
@@ -117,6 +118,7 @@ __all__ = [
     "market_state_sha256",
     "model_sha256",
     "open_checkpoint",
+    "require_committed_provenance",
     "resolve_committed_body",
     "seal_checkpoint",
     "to_exact_decimal",

@@ -40,9 +40,11 @@ from ceres_features.models import (
     ObservationBody,
 )
 from ceres_features.watermark import (
+    FeatureCheckpoint,
     admit,
     admit_next,
     open_checkpoint,
+    require_committed_provenance,
     resolve_committed_body,
     seal_checkpoint,
 )
@@ -123,7 +125,7 @@ def test_resolve_committed_body_all_supported_record_types() -> None:
     ]
     for record_type, body in cases:
         symbol = getattr(body, "canonical_symbol", "SPX")
-        record_id = getattr(body, "record_id", "event:bar_1")
+        record_id = getattr(body, "record_id", getattr(body, "bar_id", "bar:1"))
         record = _record_with_committed_body(
             body,
             record_type=record_type,
@@ -291,7 +293,7 @@ def test_envelope_consistency_validation_for_committed_bodies() -> None:
         rec_bar = _record_with_committed_body(
             bad_bar,
             record_type="bar",
-            record_id="event:bar_1",
+            record_id="bar:1",
             event_time_utc=BASE_NS,
             available_time_utc=BASE_NS + 100,
             sequence_number=1,
@@ -603,6 +605,287 @@ def test_resume_rejects_corrupt_skipped_committed_body_and_late_committed_body()
             missing_part1,
             [[valid_disp]],
             {},
+            as_of_utc=BASE_NS + 300,
+            config=cfg,
+        )
+
+
+# Genuine FeatureCheckpoint JSON generated on unmodified main
+# (ee487373e010f749b76ff2ad127748ae580f387d)
+# using make_storage_record(record_id="event:ee48737_1"), make_quote_body(...),
+# make_config(max_retained_observations_per_stream=10), and make_authenticator().
+GENUINE_EE48737_CHECKPOINT_JSON = (
+    '{"schema_version":"1.1.0","batch":{"schema_version":"1.0.0",'
+    '"as_of_utc":1700000000000000150,"logs":[{"schema_version":"1.1.0",'
+    '"stream":{"schema_version":"1.0.0","source":"synthetic-provider",'
+    '"canonical_symbol":"SPX","record_type":"quote"},"observations":[{'
+    '"schema_version":"1.0.0","stream":{"schema_version":"1.0.0",'
+    '"source":"synthetic-provider","canonical_symbol":"SPX",'
+    '"record_type":"quote"},"slot":0,"record_id":"event:ee48737_1",'
+    '"revision":0,"sequence_number":1,"event_time_utc":1700000000000000000,'
+    '"available_time_utc":1700000000000000100,"correlation_id":"corr:1",'
+    '"entitlement_policy":"entitlement:public",'
+    '"snapshot_id":"snapshot:event_ee48737_1","classifications":["accepted"],'
+    '"certainty_multiplier":"1.0","analysis_permitted":true,'
+    '"sentinel_status":"GREEN","ingest_gap":false,"body":{'
+    '"schema_version":"1.0.0","record_id":"event:ee48737_1","revision":0,'
+    '"canonical_symbol":"SPX","bid":"5000.00","ask":"5000.50",'
+    '"bid_size":"10","ask_size":"15"}}],"superseded":[],"log_revision":0,'
+    '"next_slot":1,"dropped_count":0,"dropped_correction_count":0,'
+    '"dropped_unadmitted_correction_count":0,"missing_body_keys":[],'
+    '"superseded_body_sha256":[],"highest_revisions":[],'
+    '"correction_reasons":[],"last_available_time_utc":1700000000000000100,'
+    '"last_sequence_number":1}],"watermark":{"schema_version":"1.0.0",'
+    '"as_of_utc":1700000000000000150,"source_watermarks":{'
+    '"synthetic-provider":1700000000000000100},"streams":[{'
+    '"schema_version":"1.0.0","stream":{"schema_version":"1.0.0",'
+    '"source":"synthetic-provider","canonical_symbol":"SPX",'
+    '"record_type":"quote"},"last_available_time_utc":1700000000000000100,'
+    '"last_sequence_number":1,"observation_count":1,"log_revision":0,'
+    '"degraded_reasons":[],"missing_body_count":0,'
+    '"dropped_correction_count":0,'
+    '"dropped_unadmitted_correction_count":0}]},"ignored_counts":{}},'
+    '"config_sha256":'
+    '"43b5f6a572645ad5acc992107c4e0de0966a930e194b4adc46ccc022c5ebf17f",'
+    '"registry_revisions":["registry:v1"],'
+    '"checkpoint_sha256":'
+    '"66381166019e1b062af4bea6bd1a105b3dd5d52d0ab8c76c4b8aa0e272a1741e",'
+    '"authentication":'
+    '"fbc0ca21239338235799c20f025a6ddb9dc3db205e949640446748c6da8c4369"}'
+)
+
+
+@P2_FEATURES_05
+def test_genuine_ee48737_checkpoint_loads_verifies_and_resumes() -> None:
+    cfg = make_config(max_retained_observations_per_stream=10)
+    auth = make_authenticator()
+
+    ckpt = FeatureCheckpoint.model_validate_json(GENUINE_EE48737_CHECKPOINT_JSON)
+    restored = open_checkpoint(ckpt, cfg, ("registry:v1",), auth)
+
+    assert len(restored.logs) == 1
+    prior_obs = restored.logs[0].observations[0]
+    assert prior_obs.record_id == "event:ee48737_1"
+    assert prior_obs.body_provenance == "caller-supplied-unverified"
+
+    # Resume with a new committed observation after the historical cutoff
+    b2 = make_quote_body(record_id="event:committed_2", canonical_symbol="SPX")
+    r2 = _record_with_committed_body(
+        b2,
+        record_type="quote",
+        record_id="event:committed_2",
+        available_time_utc=BASE_NS + 200,
+        sequence_number=2,
+    )
+    resumed = admit_next(
+        restored,
+        [[make_disposition(r2)]],
+        {},
+        as_of_utc=BASE_NS + 300,
+        config=cfg,
+    )
+    obs = resumed.logs[0].observations
+    assert len(obs) == 2
+    assert obs[0].body_provenance == "caller-supplied-unverified"
+    assert obs[1].body_provenance == "committed-storage"
+
+
+@P2_FEATURES_05
+def test_committed_storage_checkpoint_survives_json_restart_and_resume() -> None:
+    cfg = make_config(max_retained_observations_per_stream=10)
+    auth = make_authenticator()
+    b1 = make_quote_body(record_id="event:1", canonical_symbol="SPX", bid="5000.00")
+    b2 = make_quote_body(record_id="event:2", canonical_symbol="SPX", bid="5001.00")
+    r1 = _record_with_committed_body(
+        b1,
+        record_type="quote",
+        record_id="event:1",
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    r2 = _record_with_committed_body(
+        b2,
+        record_type="quote",
+        record_id="event:2",
+        available_time_utc=BASE_NS + 200,
+        sequence_number=2,
+    )
+
+    part1 = admit([[make_disposition(r1)]], {}, as_of_utc=BASE_NS + 150, config=cfg)
+    raw_checkpoint = seal_checkpoint(
+        part1, cfg, ("registry:v1",), auth
+    ).model_dump_json()
+    assert '"body_provenance":"committed-storage"' in raw_checkpoint
+
+    # Simulate process restart from persisted JSON bytes
+    reloaded_ckpt = FeatureCheckpoint.model_validate_json(raw_checkpoint)
+    restored = open_checkpoint(reloaded_ckpt, cfg, ("registry:v1",), auth)
+    assert restored.logs[0].observations[0].body_provenance == "committed-storage"
+
+    resumed = admit_next(
+        restored,
+        [[make_disposition(r1), make_disposition(r2)]],
+        {},
+        as_of_utc=BASE_NS + 300,
+        config=cfg,
+    )
+    assert [o.body_provenance for o in resumed.logs[0].observations] == [
+        "committed-storage",
+        "committed-storage",
+    ]
+
+
+@P2_FEATURES_02
+def test_committed_bar_requires_bar_id_equal_record_id_while_legacy_preserved() -> None:
+    cfg = make_config()
+    bar = make_bar_body(
+        bar_id="bar:1",
+        sequence_number=1,
+        end_time_utc=BASE_NS,
+        available_time_utc=BASE_NS + 100,
+    )
+
+    # Committed bar with mismatched record_id (including suffix-like "event:bar_1")
+    # must fail closed — no inferred suffix mapping.
+    bad_committed_bar_rec = _record_with_committed_body(
+        bar,
+        record_type="bar",
+        record_id="event:bar_1",
+        event_time_utc=BASE_NS,
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    with pytest.raises(FeatureIntegrityError, match="bar_id"):
+        resolve_committed_body(bad_committed_bar_rec)
+    with pytest.raises(FeatureIntegrityError, match="bar_id"):
+        admit(
+            [[make_disposition(bad_committed_bar_rec)]],
+            {},
+            as_of_utc=BASE_NS + 500,
+            config=cfg,
+        )
+
+    # Committed bar with exact bar_id == record_id succeeds
+    good_committed_bar_rec = _record_with_committed_body(
+        bar,
+        record_type="bar",
+        record_id="bar:1",
+        event_time_utc=BASE_NS,
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    good_batch = admit(
+        [[make_disposition(good_committed_bar_rec)]],
+        {},
+        as_of_utc=BASE_NS + 500,
+        config=cfg,
+    )
+    assert good_batch.logs[0].observations[0].body == bar
+    assert good_batch.logs[0].observations[0].body_provenance == "committed-storage"
+
+    # Legacy bodyless caller-supplied bar preserves backward compatibility
+    legacy_bar_rec = make_storage_record(
+        record_type="bar",
+        record_id="event:bar_1",
+        canonical_symbol="SPX",
+        event_time_utc=BASE_NS,
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    key = (
+        legacy_bar_rec.source,
+        legacy_bar_rec.record_type,
+        legacy_bar_rec.record_id,
+        legacy_bar_rec.revision,
+    )
+    legacy_batch = admit(
+        [[make_disposition(legacy_bar_rec)]],
+        {key: bar},
+        as_of_utc=BASE_NS + 500,
+        config=cfg,
+    )
+    assert (
+        legacy_batch.logs[0].observations[0].body_provenance
+        == "caller-supplied-unverified"
+    )
+
+
+@P2_FEATURES_02
+def test_provenance_enforcement_and_no_silent_elevation() -> None:
+    cfg = make_config()
+    b1 = make_quote_body(record_id="event:1", canonical_symbol="SPX", bid="5000.00")
+    r1_committed = _record_with_committed_body(
+        b1,
+        record_type="quote",
+        record_id="event:1",
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    r1_legacy = make_storage_record(
+        record_type="quote",
+        record_id="event:1",
+        canonical_symbol="SPX",
+        available_time_utc=BASE_NS + 100,
+        sequence_number=1,
+    )
+    key = (r1_legacy.source, r1_legacy.record_type, r1_legacy.record_id, 0)
+
+    committed_batch = admit(
+        [[make_disposition(r1_committed)]], {}, as_of_utc=BASE_NS + 150, config=cfg
+    )
+    legacy_batch = admit(
+        [[make_disposition(r1_legacy)]],
+        {key: b1},
+        as_of_utc=BASE_NS + 150,
+        config=cfg,
+    )
+
+    # Downstream guard allows committed-storage and rejects caller-supplied-unverified
+    verified = require_committed_provenance(committed_batch.logs[0].observations)
+    assert len(verified) == 1
+    with pytest.raises(FeatureIntegrityError, match="unverified provenance"):
+        require_committed_provenance(legacy_batch.logs[0].observations)
+
+    # Resume rejects silent provenance mismatch on skipped live slot
+    with pytest.raises(FeatureIntegrityError, match="provenance mismatch"):
+        admit_next(
+            legacy_batch,
+            [[make_disposition(r1_committed)]],
+            {},
+            as_of_utc=BASE_NS + 300,
+            config=cfg,
+        )
+
+    # Unverified caller-supplied correction cannot overwrite a
+    # committed-storage observation.
+    b1_corr = make_quote_body(
+        record_id="event:1", revision=1, canonical_symbol="SPX", bid="5005.00"
+    )
+    r1_corr_legacy = make_storage_record(
+        record_type="quote",
+        record_id="event:1",
+        revision=1,
+        canonical_symbol="SPX",
+        available_time_utc=BASE_NS + 200,
+        sequence_number=2,
+    )
+    corr_key = (
+        r1_corr_legacy.source,
+        r1_corr_legacy.record_type,
+        r1_corr_legacy.record_id,
+        1,
+    )
+    with pytest.raises(FeatureIntegrityError, match="cannot replace committed-storage"):
+        admit_next(
+            committed_batch,
+            [
+                [
+                    make_disposition(
+                        r1_corr_legacy, classifications=("accepted", "correction")
+                    )
+                ]
+            ],
+            {corr_key: b1_corr},
             as_of_utc=BASE_NS + 300,
             config=cfg,
         )
