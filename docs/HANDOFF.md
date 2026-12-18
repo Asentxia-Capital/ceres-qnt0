@@ -1,6 +1,30 @@
 # CERES QNT0 Handoff
 
-## V2.1 Task 1 — P1-R4 Committed Bodies and Causal Admission
+## V2.1 Task 2 — Purpose-Based Data Authorization and Source Audit
+
+- **Branch:** `feat/v21-p1-purpose-governance` (local only; not pushed, no PR)
+- **Base SHA:** `a40c7bc9737108b20a3079143513351047b40fd6` (`main` after PR #40, V2.1 Task 1)
+- **Status:** Local implementation complete; awaiting independent review and owner approval.
+- **Changed files:**
+  - `src/ceres_contracts/provider_governance.py`: additive purpose-governance extension (version `2.1.0`): `PURPOSES` (`local_compute`, `display`, `store_retain`, `research`, `derived_use`, `model_export_training`, `redistribution`), `ARTIFACT_CLASSES`, `PurposeGrant`, `PurposePolicyExtension` (with `revoked_entitlement_policies`), `UseDecision`, `authorize_use(...)`, `authorize_join(...)`, and `require_authorized_use(...)`. No v1 type, function, or model in `PROVIDER_GOVERNANCE_MODELS` changed, so the generated schema is unchanged.
+  - `src/ceres_contracts/__init__.py`: exports the new names.
+  - `tests/test_v21_purpose_governance.py`: new tests covering taxonomy, v1 unknown/denied rights, explicit grants and grant defects, revocation, expiry, not-yet-effective, unverified sources, invalid/naive timestamps, unknown purposes/artifact classes/freshness, delayed-as-live (including IBKR mixed per-instrument feeds), every real `config/entitlements.yaml` source x purpose x freshness, cross-source joins, and `require_authorized_use`.
+  - `docs/provider-acceptance-checklist.md`: new purpose matrix, fail-closed order, join rules, real-config source audit, and owner acceptance checklist.
+- **Fail-closed behavior:** display, store/retain, and redistribution follow the v1 rights. Local compute, research, derived use, and model export/training require `storage_right == allowed` plus an explicit evidenced grant. No purpose is implied by display or receipt. Grants never lift v1 `unknown`/`denied` rights. Live requests from delayed, EOD, mixed (without a live instrument feed), historical, offline, or unknown delivery are refused as `delayed-as-live`. Joins use most-restrictive-wins.
+- **Real config audit:** all 7 configured sources refuse all 7 purposes at the current time. Every entitlement row expires at `1828742400000000000` ns = 2027-12-14 00:00 UTC.
+- **Protected files:** untouched (`config/entitlements.yaml`, `schemas/ceres-contracts.schema.json`, `pyproject.toml`, `uv.lock`, `src/ceres_contracts/authority.py`, `tests/test_p1_auth.py`).
+- **Open limitations:** purpose grants exist only in memory (no config file); refusal propagation into UI, research, and tool invocation is not wired yet (`require_authorized_use` is provided for those call sites); caller-supplied capability matrices can only narrow `mixed` delivery.
+- **Rollback:** additive only; revert the Task 2 commit or delete the local branch.
+
+### OPEN MANDATORY ACCEPTANCE GATE — Downstream provenance enforcement (Task 1)
+
+Legacy bodyless records admitted via caller maps carry `body_provenance == "caller-supplied-unverified"`. Before authoritative analytics (Final Verifier, advisory publication, research datasets) consume observations, downstream consumers **must** call `require_committed_provenance(...)` (or enforce `obs.body_provenance == "committed-storage"`) and refuse authoritative use when verified provenance cannot be established. This gate is still open and is not satisfied by Task 2 purpose authorization; both must pass.
+
+### Next proposed work package (PROPOSED, not started)
+
+V2.1 Task 3 — Exact and coherent read protocol (P0): `ViewSnapshotV2`/`ViewDeltaV2`/`ViewEnvelope` with exact-string high-range quantities, explicit epoch, base revision, as-of/expiry, health, and evidence; v1 kept intact; tests for nanosecond round-trip through JSON + BigInt, coherent revisions, health-only RED invalidation, stale expiry, gaps/reconnect resnapshot, bounded slow subscribers, and origin/session authorization. Each view should carry purpose-authorization and provenance state so refusals propagate to the UI. Requires owner approval before starting.
+
+## V2.1 Task 1 — P1-R4 Committed Bodies and Causal Admission (merged to `main` as PR #40, `a40c7bc`)
 
 - **Branch:** `feat/v21-p1-r4-committed-body-admission` (local only; not pushed, no PR)
 - **Base SHA:** `ee487373e010f749b76ff2ad127748ae580f387d` (`main` after PR #38 `ceres_bridge`)
