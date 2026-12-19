@@ -13,8 +13,12 @@
 - **Fail-closed behavior:** display, store/retain, and redistribution follow the v1 rights. Local compute, research, derived use, and model export/training require `storage_right == allowed` plus an explicit evidenced grant. No purpose is implied by display or receipt. Grants never lift v1 `unknown`/`denied` rights. Live requests from delayed, EOD, mixed (without a live instrument feed), historical, offline, or unknown delivery are refused as `delayed-as-live`. Joins use most-restrictive-wins.
 - **Real config audit:** all 7 configured sources refuse all 7 purposes at the current time. Every entitlement row expires at `1828742400000000000` ns = 2027-12-14 00:00 UTC.
 - **Protected files:** untouched (`config/entitlements.yaml`, `schemas/ceres-contracts.schema.json`, `pyproject.toml`, `uv.lock`, `src/ceres_contracts/authority.py`, `tests/test_p1_auth.py`).
-- **Open limitations:** purpose grants exist only in memory (no config file); refusal propagation into UI, research, and tool invocation is not wired yet (`require_authorized_use` is provided for those call sites); caller-supplied capability matrices can only narrow `mixed` delivery.
+- **Open limitations:** purpose grants exist only in memory (no config file); refusal propagation into UI, research, and tool invocation is not wired yet (`require_authorized_use` is provided for those call sites); capability rows for `mixed` live requests are resolved from the trusted `config/source-capabilities.yaml` snapshot for the exact source and instrument (enabled, policy-matched, `evaluated_at_utc <= as_of_utc < expires_at_utc`); a caller-supplied matrix can only narrow that result and can never override it.
 - **Rollback:** additive only; revert the Task 2 commit or delete the local branch.
+
+### OPEN ACCEPTANCE GATE — Runtime wiring for Task 2 purpose governance
+
+`authorize_use`, `authorize_join`, and `require_authorized_use` are helper boundaries only. Runtime call sites — the UI/cockpit, research workers, and tool invocation — are **not yet wired** to call them, so refusals do not yet propagate end-to-end. This gate stays open until every such call site enforces `require_authorized_use` (which requires `allowed is True` and `reason_code == "allowed"`) before using provider data. This gate is separate from the Task 1 provenance gate below; both must pass.
 
 ### OPEN MANDATORY ACCEPTANCE GATE — Downstream provenance enforcement (Task 1)
 

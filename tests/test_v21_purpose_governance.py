@@ -492,8 +492,10 @@ def test_instrument_scope_uses_capability_feed_freshness() -> None:
         capabilities=capabilities,
     )
     assert missing.reason_code == "delayed-as-live"
+    # The trusted registry snapshot supplies the live SPY feed even when the
+    # caller omits capabilities; real IBKR display is still unknown.
     no_caps = call(mixed, "display", requested_freshness="live", instrument="spy")
-    assert no_caps.reason_code == "delayed-as-live"
+    assert no_caps.reason_code == "purpose-right-unknown"
 
 
 # --- real config/entitlements.yaml ----------------------------------------
@@ -752,3 +754,294 @@ def test_aware_non_utc_datetime_still_invalid() -> None:
     assert call(make_entitlement(), "display", as_of=as_of).reason_code == (
         "as-of-invalid"
     )
+
+
+# --- Option A remediation: trusted registry snapshot for capability rows ---
+
+PG = pytest.importorskip("ceres_contracts.provider_governance")
+
+
+@pytest.fixture
+def trusted_registry(monkeypatch: pytest.MonkeyPatch):
+    """Swap the trusted capability registry snapshot without touching disk."""
+
+    def install(matrix: object) -> None:
+        monkeypatch.setattr(PG, "_trusted_capability_snapshot", lambda: matrix)
+
+    install(operational_capabilities())
+    return install
+
+
+def ibkr_mixed(**overrides: Any) -> ProviderEntitlement:
+    row = next(r for r in operational_registry().records if r.source == "ibkr")
+    assert row.delivery_mode == "mixed"
+    return row.model_copy(update=overrides) if overrides else row
+
+
+def edit_ibkr_row(matrix: SourceCapabilityMatrix, **row_updates: Any):
+    rows = tuple(
+        row.model_copy(update=row_updates) if row.source == "ibkr" else row
+        for row in matrix.rows
+    )
+    return SourceCapabilityMatrix(schema_version="1.0.0", rows=rows)
+
+
+def claim_live_feed(matrix: SourceCapabilityMatrix, instrument: str):
+    row = next(r for r in matrix.rows if r.source == "ibkr")
+    feeds = tuple(
+        feed.model_copy(update={"freshness": "live", "delay_seconds": 0})
+        if feed.instrument == instrument
+        else feed
+        for feed in row.feeds
+    )
+    return edit_ibkr_row(matrix, feeds=feeds)
+
+
+def live_request(entitlement: ProviderEntitlement, instrument: Any, **kwargs: Any):
+    return call(
+        entitlement,
+        "display",
+        requested_freshness="live",
+        instrument=instrument,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("instrument", ["spx", "spxw"])
+def test_caller_matrix_claiming_live_spx_cannot_override_registry(
+    trusted_registry, instrument: str
+) -> None:
+    forged = claim_live_feed(operational_capabilities(), instrument)
+    decision = live_request(ibkr_mixed(), instrument, capabilities=forged)
+    assert decision.allowed is False
+    assert decision.reason_code == "delayed-as-live"
+    # Also when the trusted registry itself is the forged-free real one and
+    # the caller omits capabilities, delayed instruments stay refused.
+    omitted = live_request(ibkr_mixed(), instrument)
+    assert omitted.reason_code == "delayed-as-live"
+
+
+def test_registry_spy_live_passes_freshness_without_caller_matrix(
+    trusted_registry,
+) -> None:
+    decision = live_request(ibkr_mixed(), "spy")
+    # Live SPY passes the freshness gate, then real IBKR display is unknown.
+    assert decision.reason_code == "purpose-right-unknown"
+
+
+def test_registry_spy_live_passes_freshness_with_matching_caller_matrix(
+    trusted_registry,
+) -> None:
+    decision = live_request(
+        ibkr_mixed(), "spy", capabilities=operational_capabilities()
+    )
+    assert decision.reason_code == "purpose-right-unknown"
+
+
+def test_registry_spy_live_allows_when_display_allowed(trusted_registry) -> None:
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "allowed"
+    assert (
+        live_request(
+            synthetic, "spy", capabilities=operational_capabilities()
+        ).reason_code
+        == "allowed"
+    )
+
+
+@pytest.mark.parametrize(
+    "as_of",
+    [REVIEWED - 1, EXPIRES, EXPIRES + 1],
+)
+def test_registry_row_outside_validity_window_fails_closed(
+    trusted_registry, as_of: int
+) -> None:
+    synthetic = ibkr_mixed(
+        display_right="allowed",
+        reviewed_at_utc=REVIEWED - 10,
+        expires_at_utc=EXPIRES + 10,
+    )
+    decision = live_request(synthetic, "spy", as_of=as_of)
+    assert decision.allowed is False
+    assert decision.reason_code == "delayed-as-live"
+
+
+def test_registry_window_boundaries(trusted_registry) -> None:
+    synthetic = ibkr_mixed(
+        display_right="allowed",
+        reviewed_at_utc=REVIEWED - 10,
+        expires_at_utc=EXPIRES + 10,
+    )
+    assert live_request(synthetic, "spy", as_of=REVIEWED).reason_code == "allowed"
+    assert live_request(synthetic, "spy", as_of=EXPIRES - 1).reason_code == "allowed"
+
+
+def test_registry_row_window_edited_still_checked(trusted_registry) -> None:
+    trusted_registry(edit_ibkr_row(operational_capabilities(), expires_at_utc=AS_OF))
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+
+
+def test_registry_future_dated_row_fails_closed(trusted_registry) -> None:
+    trusted_registry(
+        edit_ibkr_row(
+            operational_capabilities(),
+            evaluated_at_utc=AS_OF + 1,
+            expires_at_utc=EXPIRES,
+        )
+    )
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+
+
+def test_registry_policy_mismatch_fails_closed(trusted_registry) -> None:
+    trusted_registry(
+        edit_ibkr_row(
+            operational_capabilities(),
+            entitlement_policy="entitlement:ibkr-other-policy",
+        )
+    )
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+
+
+def test_registry_disabled_row_fails_closed(trusted_registry) -> None:
+    base = operational_capabilities()
+    row = next(r for r in base.rows if r.source == "ibkr")
+    disabled = row.model_dump()
+    disabled["enabled"] = False
+    disabled["role"] = "disabled"
+    new_row = type(row).model_validate(disabled)
+    assert new_row.enabled is False
+    trusted_registry(
+        SourceCapabilityMatrix(
+            schema_version="1.0.0",
+            rows=tuple(new_row if r.source == "ibkr" else r for r in base.rows),
+        )
+    )
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+
+
+def test_registry_missing_source_fails_closed_even_with_caller_matrix(
+    trusted_registry,
+) -> None:
+    base = operational_capabilities()
+    trusted_registry(
+        SourceCapabilityMatrix(
+            schema_version="1.0.0",
+            rows=tuple(r for r in base.rows if r.source != "ibkr"),
+        )
+    )
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+    assert (
+        live_request(synthetic, "spy", capabilities=base).reason_code
+        == "delayed-as-live"
+    )
+
+
+def test_registry_unavailable_fails_closed(trusted_registry) -> None:
+    trusted_registry(None)
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "spy").reason_code == "delayed-as-live"
+
+
+def test_registry_missing_instrument_fails_closed(trusted_registry) -> None:
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert live_request(synthetic, "qqq").reason_code == "delayed-as-live"
+    assert live_request(synthetic, None).reason_code == "delayed-as-live"
+
+
+def test_caller_matrix_can_narrow_live_registry_feed(trusted_registry) -> None:
+    base = operational_capabilities()
+    row = next(r for r in base.rows if r.source == "ibkr")
+    feeds = tuple(
+        feed.model_copy(update={"freshness": "delayed", "delay_seconds": 900})
+        if feed.instrument == "spy"
+        else feed
+        for feed in row.feeds
+    )
+    narrowed = edit_ibkr_row(base, feeds=feeds)
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert (
+        live_request(synthetic, "spy", capabilities=narrowed).reason_code
+        == "delayed-as-live"
+    )
+    missing_source = SourceCapabilityMatrix(
+        schema_version="1.0.0", rows=tuple(r for r in base.rows if r.source != "ibkr")
+    )
+    assert (
+        live_request(synthetic, "spy", capabilities=missing_source).reason_code
+        == "delayed-as-live"
+    )
+    assert (
+        live_request(synthetic, "spy", capabilities={"rows": []}).reason_code
+        == "delayed-as-live"
+    )
+
+
+def test_caller_matrix_expired_row_narrows(trusted_registry) -> None:
+    expired = edit_ibkr_row(operational_capabilities(), expires_at_utc=AS_OF)
+    synthetic = ibkr_mixed(display_right="allowed")
+    assert (
+        live_request(synthetic, "spy", capabilities=expired).reason_code
+        == "delayed-as-live"
+    )
+
+
+def test_default_trusted_snapshot_loads_repo_registry() -> None:
+    assert PG._trusted_capability_snapshot() == operational_capabilities()
+
+
+# --- Option A remediation: distinct join sources --------------------------
+
+
+def test_join_same_source_twice_fails_closed() -> None:
+    a = make_entitlement()
+    for members in ((a, a), (a, a, a), [a, make_entitlement()]):
+        decision = authorize_join(
+            members,
+            "display",
+            AS_OF,
+            "normalized",
+            purpose_policy=permissive_extension(OPEN),
+        )
+        assert decision.allowed is False
+        assert decision.reason_code == "join-too-few-sources"
+
+
+def test_join_same_source_with_other_source_still_allowed() -> None:
+    decision = authorize_join(
+        (make_entitlement(), make_entitlement(), second_entitlement()),
+        "display",
+        AS_OF,
+        "normalized",
+        purpose_policy=permissive_extension(OPEN, SECOND),
+    )
+    assert decision.allowed is True
+
+
+# --- Option A remediation: strict enforcement boundary --------------------
+
+
+def test_require_authorized_use_rejects_forged_allowed_decision() -> None:
+    from ceres_contracts.provider_governance import UseDecision
+
+    forged = UseDecision(
+        allowed=True,
+        reason_code="purpose-right-denied",
+        purpose="display",
+        artifact_class="normalized",
+        sources=("synthetic-open",),
+    )
+    with pytest.raises(PermissionError, match="purpose-right-denied"):
+        require_authorized_use(forged)
+    forged_unknown = UseDecision(
+        allowed=True,
+        reason_code="purpose-right-unknown",
+        purpose="display",
+        artifact_class="normalized",
+    )
+    with pytest.raises(PermissionError):
+        require_authorized_use(forged_unknown)

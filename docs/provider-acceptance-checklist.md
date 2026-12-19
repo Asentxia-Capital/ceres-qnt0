@@ -42,7 +42,9 @@ require_authorized_use(decision) -> decision  # raises PermissionError on refusa
 `artifact_class`, `sources`, `blocking_sources`, and `schema_version`
 (`"2.1.0"`). `authorize_use` returns refusals instead of raising, so callers
 can log the reason. `require_authorized_use` is the enforcement helper for
-UI, research, and tool-invocation call sites.
+UI, research, and tool-invocation call sites. It raises `PermissionError`
+unless the value is a `UseDecision` with `allowed is True` **and**
+`reason_code == "allowed"`.
 
 ## 3. Fail-closed evaluation order
 
@@ -63,9 +65,18 @@ The first matching rule decides:
 7. `entitlement-unverified`: status not `verified`/`owner-confirmed`, or no
    evidence references.
 8. `delayed-as-live`: `requested_freshness == "live"` and the entitlement is
-   not `live` with zero delay. A `mixed` entitlement passes only when an
-   `instrument` plus the capability matrix show that instrument's feed is
-   `live` with zero delay.
+   not `live` with zero delay. A `mixed` entitlement passes only when the
+   exact `(source, instrument)` row resolved from the **trusted capability
+   registry snapshot** (`config/source-capabilities.yaml`, loaded and
+   validated as `SourceCapabilityMatrix`) exists, is enabled, matches the
+   entitlement's `entitlement_policy`, is valid at
+   `evaluated_at_utc <= as_of_utc < expires_at_utc`, and lists that
+   instrument's feed as `live` with zero delay. Missing, unregistered,
+   disabled, policy-mismatched, expired, or future-dated rows are refused.
+   A caller-supplied `capabilities` matrix is never authoritative: it can
+   only narrow the trusted result (its own matching row must also pass the
+   same checks). A caller row edited to claim live SPX/SPXW cannot override
+   the registry's delayed feeds.
 9. `source-inactive`: disabled, planned, or human-use-only sources.
 10. Purpose right: `purpose-right-denied`, `purpose-right-unknown`,
     `purpose-right-missing` (no grant for a grant-only purpose), or
@@ -86,7 +97,9 @@ purpose, time, artifact class, and freshness. The combined artifact is allowed
 only if every source is allowed (most restrictive wins). Any restricted,
 unverified, expired, revoked, inactive, missing, or delayed-as-live member
 refuses the join, and `blocking_sources` names the members that refused.
-Fewer than two members returns `join-too-few-sources`. A derived artifact
+Fewer than two members, or fewer than two distinct canonical source IDs
+(for example the same source passed twice), returns
+`join-too-few-sources`. A derived artifact
 built from a join must be re-authorized for its downstream purpose; a join
 never upgrades rights.
 
@@ -128,11 +141,14 @@ contracts are owner-confirmed. Diagnostics alone do not grant admission.
 
 - Purpose grants are in-memory policy objects; no config file stores them, and
   none exist for real providers today.
-- `capabilities` is caller-supplied. It can only narrow a `mixed`
-  entitlement to a live instrument feed; it cannot upgrade delayed, EOD,
+- The trusted capability registry snapshot is read from the repository
+  `config/source-capabilities.yaml`. A caller-supplied `capabilities`
+  matrix is trusted registry input only in the narrowing sense: it can
+  never widen or override the snapshot, and it cannot upgrade delayed, EOD,
   historical, offline, or unknown delivery.
-- Refusal propagation into UI, research workers, and tool invocation is not
-  wired yet; `require_authorized_use` is provided for those call sites.
-- Downstream provenance enforcement (`require_committed_provenance`, Task 1)
-  remains a separate mandatory gate before authoritative analytics consume
-  observations.
+- **OPEN ACCEPTANCE GATE:** runtime wiring of `authorize_use` /
+  `require_authorized_use` into UI, research workers, and tool invocation
+  is not done; until wired end-to-end they are helper boundaries only.
+- **OPEN MANDATORY ACCEPTANCE GATE:** downstream provenance enforcement
+  (`require_committed_provenance`, Task 1) remains a separate gate before
+  authoritative analytics consume observations.

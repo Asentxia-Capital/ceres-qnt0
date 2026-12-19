@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -12,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     WithJsonSchema,
     model_validator,
 )
@@ -1037,31 +1039,75 @@ def _is_inactive(entitlement: ProviderEntitlement) -> bool:
     )
 
 
+TRUSTED_CAPABILITY_REGISTRY_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "source-capabilities.yaml"
+)
+
+
+@lru_cache(maxsize=1)
+def _load_trusted_capability_snapshot(
+    path: str,
+) -> SourceCapabilityMatrix | None:
+    """Load and validate the on-disk capability registry; None if unusable."""
+    try:
+        return load_yaml_model(Path(path), SourceCapabilityMatrix)
+    except (OSError, ValueError, ValidationError, yaml.YAMLError):
+        return None
+
+
+def _trusted_capability_snapshot() -> SourceCapabilityMatrix | None:
+    """Return the trusted capability registry snapshot (cached, fail closed)."""
+    return _load_trusted_capability_snapshot(str(TRUSTED_CAPABILITY_REGISTRY_PATH))
+
+
+def _matrix_feed_is_live(
+    matrix: object,
+    entitlement: ProviderEntitlement,
+    instrument: str,
+    as_of_utc: int,
+) -> bool:
+    """True only if the exact (source, instrument) row is valid and live."""
+    if not isinstance(matrix, SourceCapabilityMatrix):
+        return False
+    matches = [row for row in matrix.rows if row.source == entitlement.source]
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    if row.entitlement_policy != entitlement.entitlement_policy:
+        return False
+    if row.enabled is not True:
+        return False
+    if not (row.evaluated_at_utc <= as_of_utc < row.expires_at_utc):
+        return False
+    for feed in row.feeds:
+        if feed.instrument == instrument:
+            return feed.freshness == "live" and feed.delay_seconds == 0
+    return False
+
+
 def _live_supported(
     entitlement: ProviderEntitlement,
     instrument: object,
     capabilities: object,
+    as_of_utc: int,
 ) -> bool:
     if entitlement.delivery_mode == "live" and entitlement.delay_seconds == 0:
         return True
     if entitlement.delivery_mode != "mixed":
         return False
-    if not isinstance(instrument, str) or not isinstance(
-        capabilities, SourceCapabilityMatrix
+    if not isinstance(instrument, str):
+        return False
+    # Authority is the trusted registry snapshot, never the caller's matrix.
+    if not _matrix_feed_is_live(
+        _trusted_capability_snapshot(), entitlement, instrument, as_of_utc
     ):
         return False
-    for row in capabilities.rows:
-        if (
-            row.source != entitlement.source
-            or row.entitlement_policy != entitlement.entitlement_policy
-        ):
-            continue
-        if row.enabled is False:
-            return False
-        for feed in row.feeds:
-            if feed.instrument == instrument:
-                return feed.freshness == "live" and feed.delay_seconds == 0
-    return False
+    # A caller-supplied matrix may only narrow the trusted result.
+    if capabilities is not None and not _matrix_feed_is_live(
+        capabilities, entitlement, instrument, as_of_utc
+    ):
+        return False
+    return True
 
 
 def _v1_right_reason(entitlement: ProviderEntitlement, purpose: str) -> str | None:
@@ -1204,7 +1250,7 @@ def authorize_use(
     if not entitlement.evidence_refs:
         return decide("entitlement-unverified", sources)
     if requested_freshness == "live" and not _live_supported(
-        entitlement, instrument, capabilities
+        entitlement, instrument, capabilities, as_of_utc
     ):
         return decide("delayed-as-live", sources)
 
@@ -1291,6 +1337,20 @@ def authorize_join(
             sources=sources,
             blocking_sources=sources,
         )
+    distinct_sources = {
+        member.source for member in members if isinstance(member, ProviderEntitlement)
+    }
+    if len(distinct_sources) < 2 and all(
+        isinstance(member, ProviderEntitlement) for member in members
+    ):
+        return UseDecision(
+            allowed=False,
+            reason_code="join-too-few-sources",
+            purpose=purpose_text,
+            artifact_class=artifact_text,
+            sources=sources,
+            blocking_sources=sources,
+        )
     refused = [decision for decision in decisions if not decision.allowed]
     if refused:
         blocking = tuple(
@@ -1316,7 +1376,11 @@ def authorize_join(
 
 def require_authorized_use(decision: UseDecision) -> UseDecision:
     """Raise ``PermissionError`` unless the decision explicitly allows use."""
-    if not isinstance(decision, UseDecision) or decision.allowed is not True:
+    if (
+        not isinstance(decision, UseDecision)
+        or decision.allowed is not True
+        or decision.reason_code != "allowed"
+    ):
         reason = getattr(decision, "reason_code", "entitlement-invalid")
         raise PermissionError(f"use refused: {reason}")
     return decision
