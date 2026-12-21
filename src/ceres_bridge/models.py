@@ -27,6 +27,7 @@ AbstainReason = Literal[
     "session-closed",
     "quant-rejected",
     "clock-skew",
+    "purpose-unauthorized",
 ]
 PriceOrigin = Literal["completed-bar", "live-alerting-only", "unavailable"]
 

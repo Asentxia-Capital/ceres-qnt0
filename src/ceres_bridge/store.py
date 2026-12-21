@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import queue
+from dataclasses import dataclass
 from threading import Lock
 
+from ceres_contracts.provider_governance import (
+    EntitlementRegistry,
+    PurposePolicyExtension,
+)
 from ceres_guardian.models import WatchdogConfig, WatchdogObservation
 from ceres_guardian.watchdog import evaluate_watchdog
 from ceres_ranking.models import AdvisoryPlan
@@ -14,8 +19,9 @@ from ceres_ranking.plans import (
     build_spxw_intraday_plan,
 )
 from ceres_registry import Registry
-from ceres_registry.timeutil import source_clock_status
+from ceres_registry.timeutil import server_now_ns, source_clock_status
 
+from .governance import SourceInput, require_display_inputs
 from .ladder import build_spxw_ladder
 from .models import (
     HealthResponse,
@@ -28,8 +34,15 @@ from .models import (
 from .snapshot import compose_spx_state
 
 
+@dataclass(frozen=True)
+class Published[PayloadT]:
+    payload: PayloadT
+    sources: tuple[SourceInput, ...]
+
+
 def _enqueue(
-    updates: queue.Queue[SpxStateFrame | None], frame: SpxStateFrame | None
+    updates: queue.Queue[Published[SpxStateFrame] | None],
+    frame: Published[SpxStateFrame] | None,
 ) -> None:
     enqueue = queue.Queue.put
     enqueue(updates, frame)
@@ -40,8 +53,8 @@ def _source_is_live(source_time_utc: int) -> bool:
 
 
 def _dequeue(
-    updates: queue.Queue[SpxStateFrame | None], timeout: float
-) -> SpxStateFrame | None:
+    updates: queue.Queue[Published[SpxStateFrame] | None], timeout: float
+) -> Published[SpxStateFrame] | None:
     dequeue = queue.Queue.get
     try:
         return dequeue(updates, True, timeout)
@@ -52,16 +65,23 @@ def _dequeue(
 class BridgeStore:
     """Process-local snapshots. Publishing notifies stream subscribers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        entitlements: EntitlementRegistry | None = None,
+        purpose_policy: PurposePolicyExtension | None = None,
+    ) -> None:
+        self._entitlements = entitlements
+        self._purpose_policy = purpose_policy
         self._lock = Lock()
         self._sentinel: SentinelName = "UNKNOWN"
         self._watchdog_observation: WatchdogObservation | None = None
         self._watchdog_config: WatchdogConfig | None = None
-        self._frame: SpxStateFrame | None = None
-        self._ladder: LadderRequest | None = None
-        self._plan: SpxwIntradayInputs | None = None
+        self._frame: Published[SpxStateFrame] | None = None
+        self._ladder: Published[LadderRequest] | None = None
+        self._plan: Published[SpxwIntradayInputs] | None = None
         self._registry: Registry | None = None
-        self._subscribers: list[queue.Queue[SpxStateFrame | None]] = []
+        self._subscribers: list[queue.Queue[Published[SpxStateFrame] | None]] = []
 
     def set_sentinel(self, status: SentinelName) -> None:
         with self._lock:
@@ -80,26 +100,36 @@ class BridgeStore:
         with self._lock:
             self._registry = registry
 
-    def set_ladder(self, request: LadderRequest) -> None:
+    def set_ladder(
+        self, request: LadderRequest, *, sources: tuple[SourceInput, ...] = ()
+    ) -> None:
         """Store a ladder. A non-GREEN sentinel is not replaced by the payload."""
         with self._lock:
-            self._ladder = request
+            self._ladder = Published(request, tuple(sources))
 
-    def set_plan(self, inputs: SpxwIntradayInputs) -> None:
+    def set_plan(
+        self, inputs: SpxwIntradayInputs, *, sources: tuple[SourceInput, ...] = ()
+    ) -> None:
         """Store a plan. A non-GREEN sentinel is not replaced by the payload."""
         with self._lock:
-            self._plan = inputs
+            self._plan = Published(inputs, tuple(sources))
 
-    def publish_frame(self, frame: SpxStateFrame) -> None:
+    def publish_frame(
+        self, frame: SpxStateFrame, *, sources: tuple[SourceInput, ...] = ()
+    ) -> None:
+        published = Published(frame, tuple(sources))
         with self._lock:
-            self._frame = frame
+            self._frame = published
             targets = list(self._subscribers)
         for subscriber in targets:
-            _enqueue(subscriber, frame)
+            _enqueue(subscriber, published)
 
-    def publish_completed_update(self, **kwargs: object) -> SpxStateFrame:
+    def publish_completed_update(
+        self, *, sources: tuple[SourceInput, ...] = (), **kwargs: object
+    ) -> SpxStateFrame:
+        self._require_display(sources, compute=True)
         frame = compose_spx_state(**kwargs)
-        self.publish_frame(frame)
+        self.publish_frame(frame, sources=sources)
         return frame
 
     def frame(self) -> SpxStateFrame | None:
@@ -109,36 +139,66 @@ class BridgeStore:
             frame = self._frame
         if sentinel != "GREEN" or frame is None:
             return None
-        if not _source_is_live(frame.source_time_utc):
+        if not self._can_display(frame.sources) or not _source_is_live(
+            frame.payload.source_time_utc
+        ):
             return None
-        return frame
+        return frame.payload
 
-    def admit_stream_frame(self, frame: SpxStateFrame) -> bool:
+    def admit_stream_frame(self, frame: Published[SpxStateFrame]) -> bool:
         """True when this frame may be pushed on the read socket."""
         with self._lock:
             sentinel = self._sentinel
         if sentinel != "GREEN":
             return False
-        return _source_is_live(frame.source_time_utc)
+        return self._can_display(frame.sources) and _source_is_live(
+            frame.payload.source_time_utc
+        )
 
-    def subscribe(self) -> queue.Queue[SpxStateFrame | None]:
-        updates: queue.Queue[SpxStateFrame | None] = queue.Queue()
+    def _require_display(
+        self, sources: tuple[SourceInput, ...], *, compute: bool
+    ) -> None:
+        require_display_inputs(
+            sources,
+            self._entitlements,
+            self._purpose_policy,
+            server_now_ns(),
+            compute=compute,
+        )
+
+    def _can_display(
+        self, sources: tuple[SourceInput, ...], *, compute: bool = False
+    ) -> bool:
+        try:
+            self._require_display(sources, compute=compute)
+        except PermissionError:
+            return False
+        return True
+
+    def subscribe(self) -> queue.Queue[Published[SpxStateFrame] | None]:
+        updates: queue.Queue[Published[SpxStateFrame] | None] = queue.Queue()
         with self._lock:
             self._subscribers.append(updates)
             if self._frame is not None:
                 _enqueue(updates, self._frame)
         return updates
 
-    def close_subscription(self, updates: queue.Queue[SpxStateFrame | None]) -> None:
+    def close_subscription(
+        self, updates: queue.Queue[Published[SpxStateFrame] | None]
+    ) -> None:
         """Unblock a stream reader. ``None`` means the socket is closing."""
         _enqueue(updates, None)
 
     def wait_frame(
-        self, updates: queue.Queue[SpxStateFrame | None], timeout: float = 0.25
-    ) -> SpxStateFrame | None:
+        self,
+        updates: queue.Queue[Published[SpxStateFrame] | None],
+        timeout: float = 0.25,
+    ) -> Published[SpxStateFrame] | None:
         return _dequeue(updates, timeout)
 
-    def unsubscribe(self, updates: queue.Queue[SpxStateFrame | None]) -> None:
+    def unsubscribe(
+        self, updates: queue.Queue[Published[SpxStateFrame] | None]
+    ) -> None:
         with self._lock:
             if updates in self._subscribers:
                 self._subscribers.remove(updates)
@@ -183,34 +243,44 @@ class BridgeStore:
                 reason="feed-unavailable",
                 sentinel=sentinel,
             )
-        return build_spxw_ladder(request, registry=registry)
+        if not self._can_display(request.sources, compute=True):
+            return SpxwLadderResponse(
+                status="abstain", reason="purpose-unauthorized", sentinel=sentinel
+            )
+        return build_spxw_ladder(request.payload, registry=registry)
 
     def plan(self) -> SpxwPlanResponse:
         with self._lock:
             inputs = self._plan
             registry = self._registry
             sentinel = self._sentinel
-        correlation = inputs.correlation_id if inputs is not None else "bridge:no-plan"
         if sentinel != "GREEN":
             return SpxwPlanResponse(
                 status="refused",
                 reason="sentinel-not-green",
                 sentinel=sentinel,
-                correlation_id=correlation,
+                correlation_id="bridge:no-plan",
             )
         if inputs is None or registry is None:
             return SpxwPlanResponse(
                 status="refused",
                 reason="feed-unavailable",
                 sentinel=sentinel,
-                correlation_id=correlation,
+                correlation_id="bridge:no-plan",
             )
-        built = build_spxw_intraday_plan(inputs, registry=registry)
+        if not self._can_display(inputs.sources, compute=True):
+            return SpxwPlanResponse(
+                status="refused",
+                reason="purpose-unauthorized",
+                sentinel=sentinel,
+                correlation_id="bridge:no-plan",
+            )
+        built = build_spxw_intraday_plan(inputs.payload, registry=registry)
         if isinstance(built, AdvisoryPlan):
             return SpxwPlanResponse(
                 status="ok",
                 sentinel=sentinel,
-                correlation_id=inputs.correlation_id,
+                correlation_id=inputs.payload.correlation_id,
                 plan=built,
             )
         refusal: SpxwPlanRefusal = built
