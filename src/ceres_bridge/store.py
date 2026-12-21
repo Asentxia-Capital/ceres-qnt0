@@ -116,7 +116,7 @@ class BridgeStore:
             self._plan = Published(inputs, tuple(sources))
 
     def set_plan_evidence(self, evidence: PlanEvidence) -> None:
-        """Stage the observation snapshot used to derive a publishable plan."""
+        """Store the observation snapshot used to derive a publishable plan."""
         with self._lock:
             self._plan = Published(evidence, evidence.sources())
 

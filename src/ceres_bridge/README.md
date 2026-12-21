@@ -39,7 +39,7 @@ by creating the store with the new snapshot and restarting the serving process.
 
 ### Verified SPXW plan inputs
 
-The trusted in-process publisher stages `PlanEvidence` with
+The trusted in-process publisher stores `PlanEvidence` with
 `BridgeStore.set_plan_evidence`. Pass original committed records from the
 storage reader and the admitted observations derived from those records.
 The records use the same order as `PlanEvidence.observations()`: call, put,
