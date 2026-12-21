@@ -31,6 +31,7 @@ from .models import (
     SpxwLadderResponse,
     SpxwPlanResponse,
 )
+from .plan_evidence import PlanEvidence, PlanEvidenceRefusal, build_verified_plan_inputs
 from .snapshot import compose_spx_state
 
 
@@ -79,7 +80,7 @@ class BridgeStore:
         self._watchdog_config: WatchdogConfig | None = None
         self._frame: Published[SpxStateFrame] | None = None
         self._ladder: Published[LadderRequest] | None = None
-        self._plan: Published[SpxwIntradayInputs] | None = None
+        self._plan: Published[SpxwIntradayInputs | PlanEvidence] | None = None
         self._registry: Registry | None = None
         self._subscribers: list[queue.Queue[Published[SpxStateFrame] | None]] = []
 
@@ -110,9 +111,14 @@ class BridgeStore:
     def set_plan(
         self, inputs: SpxwIntradayInputs, *, sources: tuple[SourceInput, ...] = ()
     ) -> None:
-        """Store a plan. A non-GREEN sentinel is not replaced by the payload."""
+        """Accept legacy scalar submissions so reads can explicitly refuse them."""
         with self._lock:
             self._plan = Published(inputs, tuple(sources))
+
+    def set_plan_evidence(self, evidence: PlanEvidence) -> None:
+        """Stage the observation snapshot used to derive a publishable plan."""
+        with self._lock:
+            self._plan = Published(evidence, evidence.sources())
 
     def publish_frame(
         self, frame: SpxStateFrame, *, sources: tuple[SourceInput, ...] = ()
@@ -156,8 +162,14 @@ class BridgeStore:
         )
 
     def _require_display(
-        self, sources: tuple[SourceInput, ...], *, compute: bool
+        self,
+        sources: tuple[SourceInput, ...],
+        *,
+        compute: bool,
+        historical: bool = False,
     ) -> None:
+        if not historical and any(source.freshness != "live" for source in sources):
+            raise PermissionError("use refused: delayed-as-live")
         require_display_inputs(
             sources,
             self._entitlements,
@@ -167,10 +179,14 @@ class BridgeStore:
         )
 
     def _can_display(
-        self, sources: tuple[SourceInput, ...], *, compute: bool = False
+        self,
+        sources: tuple[SourceInput, ...],
+        *,
+        compute: bool = False,
+        historical: bool = False,
     ) -> bool:
         try:
-            self._require_display(sources, compute=compute)
+            self._require_display(sources, compute=compute, historical=historical)
         except PermissionError:
             return False
         return True
@@ -254,33 +270,48 @@ class BridgeStore:
             inputs = self._plan
             registry = self._registry
             sentinel = self._sentinel
+
+        def refuse(reason: str, status: SentinelName = sentinel) -> SpxwPlanResponse:
+            return SpxwPlanResponse(
+                status="refused",
+                reason=reason,
+                sentinel=status,
+                correlation_id="bridge:no-plan",
+            )
+
         if sentinel != "GREEN":
-            return SpxwPlanResponse(
-                status="refused",
-                reason="sentinel-not-green",
-                sentinel=sentinel,
-                correlation_id="bridge:no-plan",
-            )
+            return refuse("sentinel-not-green")
         if inputs is None or registry is None:
-            return SpxwPlanResponse(
-                status="refused",
-                reason="feed-unavailable",
-                sentinel=sentinel,
-                correlation_id="bridge:no-plan",
+            return refuse("feed-unavailable")
+        if not self._can_display(
+            inputs.sources,
+            compute=True,
+            historical=isinstance(inputs.payload, PlanEvidence),
+        ):
+            return refuse("purpose-unauthorized")
+        if not isinstance(inputs.payload, PlanEvidence):
+            return refuse("provenance-unverified")
+        try:
+            verified = build_verified_plan_inputs(
+                inputs.payload, registry, server_now_ns()
             )
-        if not self._can_display(inputs.sources, compute=True):
-            return SpxwPlanResponse(
-                status="refused",
-                reason="purpose-unauthorized",
-                sentinel=sentinel,
-                correlation_id="bridge:no-plan",
-            )
-        built = build_spxw_intraday_plan(inputs.payload, registry=registry)
+        except PlanEvidenceRefusal as error:
+            return refuse(str(error))
+        built = build_spxw_intraday_plan(verified, registry=registry)
         if isinstance(built, AdvisoryPlan):
+            if not _source_is_live(verified.source_time_utc):
+                return refuse("stale-feed")
+            if not self._can_display(inputs.sources, compute=True, historical=True):
+                return refuse("purpose-unauthorized")
+            with self._lock:
+                if self._sentinel != "GREEN":
+                    return refuse("sentinel-not-green", self._sentinel)
+                if self._plan is not inputs or self._registry is not registry:
+                    return refuse("evidence-superseded")
             return SpxwPlanResponse(
                 status="ok",
                 sentinel=sentinel,
-                correlation_id=inputs.payload.correlation_id,
+                correlation_id=verified.correlation_id,
                 plan=built,
             )
         refusal: SpxwPlanRefusal = built

@@ -6,6 +6,7 @@ from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     ProviderEntitlement,
     PurposePolicyExtension,
+    RequestedFreshness,
     UsePurpose,
     authorize_join,
     authorize_use,
@@ -19,6 +20,8 @@ class SourceInput:
 
     source: str
     instrument: str
+    entitlement_policy: str | None = None
+    freshness: RequestedFreshness = "live"
 
 
 def require_display_inputs(
@@ -35,10 +38,14 @@ def require_display_inputs(
 
     by_source = {row.source: row for row in entitlements.records}
     rows = tuple(by_source.get(item.source) for item in sources)
-    instruments = tuple(item.instrument for item in sources)
+    for item, row in zip(sources, rows, strict=True):
+        if item.entitlement_policy is not None and (
+            row is None or row.entitlement_policy != item.entitlement_policy
+        ):
+            raise PermissionError("use refused: entitlement-mismatch")
 
     if compute:
-        for row, instrument in zip(rows, instruments, strict=True):
+        for row, source in zip(rows, sources, strict=True):
             require_authorized_use(
                 authorize_use(
                     row,
@@ -46,35 +53,23 @@ def require_display_inputs(
                     now,
                     row.data_classification if row is not None else "derived",
                     purpose_policy=policy,
-                    requested_freshness="live",
-                    instrument=instrument,
+                    requested_freshness=source.freshness,
+                    instrument=source.instrument,
                 )
             )
 
     for purpose in ("derived_use", "display"):
-        _require_output_use(purpose, rows, instruments, policy, now)
+        _require_output_use(purpose, rows, sources, policy, now)
 
 
 def _require_output_use(
     purpose: UsePurpose,
     rows: tuple[ProviderEntitlement | None, ...],
-    instruments: tuple[str, ...],
+    sources: tuple[SourceInput, ...],
     policy: PurposePolicyExtension | None,
     now: int,
 ) -> None:
-    if len({row.source for row in rows if row is not None}) > 1:
-        decision = authorize_join(
-            rows,
-            purpose,
-            now,
-            "derived",
-            purpose_policy=policy,
-            requested_freshness="live",
-            instruments=instruments,
-        )
-        require_authorized_use(decision)
-        return
-    for row, instrument in zip(rows, instruments, strict=True):
+    for row, source in zip(rows, sources, strict=True):
         require_authorized_use(
             authorize_use(
                 row,
@@ -82,7 +77,11 @@ def _require_output_use(
                 now,
                 "derived",
                 purpose_policy=policy,
-                requested_freshness="live",
-                instrument=instrument,
+                requested_freshness=source.freshness,
+                instrument=source.instrument,
             )
+        )
+    if len({row.source for row in rows if row is not None}) > 1:
+        require_authorized_use(
+            authorize_join(rows, purpose, now, "derived", purpose_policy=policy)
         )

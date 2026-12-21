@@ -36,3 +36,23 @@ does composing a frame inside the store. Every contributor must be eligible
 for live use. This includes any reference inputs supplied to these live views.
 The bridge checks rights at the server's current time. Apply policy changes
 by creating the store with the new snapshot and restarting the serving process.
+
+### Verified SPXW plan inputs
+
+The trusted in-process publisher stages `PlanEvidence` with
+`BridgeStore.set_plan_evidence`. Pass original committed records from the
+storage reader and the admitted observations derived from those records.
+The records use the same order as `PlanEvidence.observations()`: call, put,
+SPX spot, USD rate, then the ordered SPX bars. The bridge checks identity,
+revision, clocks, entitlement policy and value-body digest at read time.
+A legacy `set_plan` submission produces a provenance refusal.
+
+The plan uses same-source, same-strike 0DTE option mids to infer the forward
+by put-call parity. The quote pair and spot must be fresh and within one
+second of each other. The rate must be an annualized continuous ACT/365F
+decimal marked `annual-continuous-act-365f`, at most seven days old.
+Levels and Wilder ATR(14) use consecutive completed five-minute SPX bars
+from the verified regular-session open. The first ATR needs 15 bars.
+Provider rights are checked for every input, including the historical rate.
+The publisher must supply the current admitted revisions from trusted
+storage. The bridge exposes no write route for this snapshot.

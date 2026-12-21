@@ -1,0 +1,208 @@
+"""Build live SPXW plan inputs exclusively from trusted replay admission."""
+
+from dataclasses import dataclass
+from decimal import Decimal, DecimalException, localcontext
+from typing import Literal
+
+from ceres_contracts.contracts import Bar
+from ceres_contracts.storage_contracts import StorageRecord
+from ceres_features.models import (
+    AdmittedObservation,
+    FeatureIntegrityError,
+    IndexLevelObservation,
+    OptionQuoteObservation,
+    RateObservation,
+)
+from ceres_features.price_structure import true_ranges, wilder_atr
+from ceres_features.watermark import (
+    require_committed_provenance,
+    resolve_committed_body,
+)
+from ceres_quant import exact_from_float, years_between_utc_ns
+from ceres_ranking.plans import SpxwIntradayInputs, resolve_spxw_zero_dte
+from ceres_registry import Registry
+from ceres_registry.errors import RegistryError
+from ceres_registry.timeutil import source_clock_status
+
+from .governance import SourceInput
+
+_SECOND = 1_000_000_000
+_BAR_NS = 300 * _SECOND
+_ATR_PERIOD = 14
+_MAX_RATE_AGE_NS = 7 * 86400 * _SECOND
+RATE_CONVENTION = "annual-continuous-act-365f"
+
+
+@dataclass(frozen=True)
+class PlanEvidence:
+    """An atomic snapshot from the trusted in-process admission publisher."""
+
+    right: Literal["call", "put"]
+    call: AdmittedObservation
+    put: AdmittedObservation
+    spot: AdmittedObservation
+    rate: AdmittedObservation
+    bars: tuple[AdmittedObservation, ...]
+    records: tuple[StorageRecord, ...]
+
+    def observations(self) -> tuple[AdmittedObservation, ...]:
+        return (self.call, self.put, self.spot, self.rate, *self.bars)
+
+    def sources(self) -> tuple[SourceInput, ...]:
+        return tuple(
+            dict.fromkeys(
+                SourceInput(
+                    item.stream.source,
+                    item.stream.canonical_symbol,
+                    item.entitlement_policy,
+                    "historical" if isinstance(item.body, RateObservation) else "live",
+                )
+                for item in self.observations()
+            )
+        )
+
+
+class PlanEvidenceRefusal(ValueError):
+    """A safe public refusal code for a plan that cannot be derived."""
+
+
+def _require_record_binding(evidence: PlanEvidence) -> None:
+    observations = require_committed_provenance(evidence.observations())
+    for item, record in zip(observations, evidence.records, strict=True):
+        if (
+            record.source != item.stream.source
+            or record.canonical_symbol != item.stream.canonical_symbol
+            or record.record_type != item.stream.record_type
+            or record.record_id != item.record_id
+            or record.revision != item.revision
+            or record.sequence_number != item.sequence_number
+            or record.event_time_utc != item.event_time_utc
+            or record.available_time_utc != item.available_time_utc
+            or record.entitlement_policy != item.entitlement_policy
+            or record.correlation_id != item.correlation_id
+        ):
+            raise FeatureIntegrityError("plan observation does not match record")
+        resolved = resolve_committed_body(record, item.body)
+        if resolved is None or resolved.provenance != "committed-storage":
+            raise FeatureIntegrityError("plan record has no committed body")
+
+
+def build_verified_plan_inputs(
+    evidence: PlanEvidence, registry: Registry, now: int
+) -> SpxwIntradayInputs:
+    observations = evidence.observations()
+    if any(item.available_time_utc > now for item in observations):
+        raise PlanEvidenceRefusal("evidence-not-yet-available")
+    try:
+        _require_record_binding(evidence)
+    except ValueError as error:
+        raise PlanEvidenceRefusal("provenance-unverified") from error
+    if any(
+        not item.analysis_permitted
+        or item.sentinel_status != "GREEN"
+        or item.ingest_gap
+        for item in observations
+    ):
+        raise PlanEvidenceRefusal("evidence-not-admissible")
+
+    found = resolve_spxw_zero_dte(registry, now)
+    if isinstance(found, str):
+        raise PlanEvidenceRefusal(found)
+    day, expiry = found
+
+    call, put, spot, rate = (
+        evidence.call.body,
+        evidence.put.body,
+        evidence.spot.body,
+        evidence.rate.body,
+    )
+    quotes = (call, put)
+    if not (
+        isinstance(call, OptionQuoteObservation)
+        and isinstance(put, OptionQuoteObservation)
+        and isinstance(spot, IndexLevelObservation)
+        and isinstance(rate, RateObservation)
+    ):
+        raise PlanEvidenceRefusal("evidence-type-mismatch")
+    if (
+        evidence.right not in {"call", "put"}
+        or call.option_right != "call"
+        or put.option_right != "put"
+        or call.strike != put.strike
+        or any(quote.expiration_date != day.isoformat() for quote in quotes)
+        or any(quote.canonical_symbol != "SPXW" for quote in quotes)
+        or evidence.call.stream.source != evidence.put.stream.source
+        or spot.canonical_symbol != "SPX"
+        or rate.canonical_symbol != "USD"
+        or rate.convention != RATE_CONVENTION
+        or rate.value < 0
+        or now - evidence.rate.event_time_utc > _MAX_RATE_AGE_NS
+        or any(quote.bid <= 0 or quote.ask < quote.bid for quote in quotes)
+    ):
+        raise PlanEvidenceRefusal("evidence-contract-mismatch")
+    ticks = (evidence.call, evidence.put, evidence.spot)
+    for item in ticks:
+        clock_status = source_clock_status(item.event_time_utc)
+        if clock_status != "ok":
+            raise PlanEvidenceRefusal(clock_status)
+    tick_times = tuple(item.event_time_utc for item in ticks)
+    if max(tick_times) - min(tick_times) > _SECOND:
+        raise PlanEvidenceRefusal("evidence-clock-mismatch")
+
+    try:
+        bounds = registry.rth_bounds_utc("SPX", day, now)
+    except RegistryError as error:
+        raise PlanEvidenceRefusal("calendar-unavailable") from error
+    if bounds is None:
+        raise PlanEvidenceRefusal("calendar-unavailable")
+    start, end = bounds
+    bars: list[Bar] = []
+    if len(evidence.bars) != (now - start) // _BAR_NS or now >= end:
+        raise PlanEvidenceRefusal("levels-unavailable")
+    for index, item in enumerate(evidence.bars):
+        bar = item.body
+        expected_start = start + index * _BAR_NS
+        if (
+            not isinstance(bar, Bar)
+            or item.stream.canonical_symbol != "SPX"
+            or item.stream != evidence.bars[0].stream
+            or bar.start_time_utc != expected_start
+            or bar.end_time_utc != expected_start + _BAR_NS
+        ):
+            raise PlanEvidenceRefusal("levels-unavailable")
+        bars.append(bar)
+    atr = wilder_atr(true_ranges(bars), _ATR_PERIOD)
+    if not atr:
+        raise PlanEvidenceRefusal("levels-unavailable")
+
+    # Put-call parity at matching strikes and expiry. Use the same ACT/365F
+    # fraction used by the existing Black-76 builder.
+    try:
+        with localcontext() as context:
+            context.prec = 28
+            years = exact_from_float(years_between_utc_ns(now, expiry))
+            growth = (rate.value * years).exp()
+            call_minus_put = (call.bid + call.ask - put.bid - put.ask) / Decimal(2)
+            forward = call.strike + growth * call_minus_put
+    except DecimalException as error:
+        raise PlanEvidenceRefusal("evidence-contract-mismatch") from error
+    selected = call if evidence.right == "call" else put
+    return SpxwIntradayInputs(
+        sentinel="GREEN",
+        feed="fresh",
+        as_of_utc=now,
+        source_time_utc=min(tick_times),
+        correlation_id=(
+            evidence.call if evidence.right == "call" else evidence.put
+        ).correlation_id,
+        right=evidence.right,
+        strike=selected.strike,
+        spot=spot.level,
+        forward=forward,
+        rate=rate.value,
+        bid=selected.bid,
+        ask=selected.ask,
+        session_low=min(bar.low.value for bar in bars),
+        session_high=max(bar.high.value for bar in bars),
+        atr=atr[-1],
+    )

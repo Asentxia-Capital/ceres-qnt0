@@ -36,11 +36,12 @@ visible at the replay cutoff before it resolves corrections or computes
 features. Legacy caller-map replay requires explicit offline diagnostic mode.
 Use the default path for any result intended for publication.
 
-The SPXW advisory publisher still accepts precomputed scalar inputs without
-record references. To enforce this gate there, the producer must derive the
-published quote, prices, and levels from verified inputs and preserve their
-lineage through publication. The Final Verifier and research-worker
-publication paths remain pending.
+The SPXW advisory route now derives plans from admitted observations and
+their original committed records. It verifies the binding before computing
+and refuses legacy scalar submissions. Synthetic route tests cover success,
+altered values, missing bars, stale quotes, future observations and missing
+provenance. Live provider wiring and approvals remain outstanding. The Final
+Verifier, research-worker and assistant publication paths remain open.
 
 ### Next proposed work package (PROPOSED, not started)
 

@@ -6,15 +6,25 @@ import asyncio
 import datetime as dt
 import math
 import os
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from p2_features_fixtures import (
+    make_config,
+    make_disposition,
+    make_index_level_body,
+    make_option_quote_body,
+    make_rate_body,
+    make_storage_record,
+)
 
 from ceres_bridge import (
     BridgeStore,
+    PlanEvidence,
     SourceInput,
     assert_loopback_host,
     create_app,
@@ -28,6 +38,7 @@ from ceres_bridge.models import (
     SpxwLadderResponse,
     SpxwPlanResponse,
 )
+from ceres_bridge.plan_evidence import RATE_CONVENTION
 from ceres_bridge.snapshot import compose_spx_state
 from ceres_contracts.authority import AuthorityBoundary
 from ceres_contracts.contracts import Bar, PriceValue
@@ -38,11 +49,13 @@ from ceres_contracts.provider_governance import (
     PurposePolicyExtension,
     load_yaml_model,
 )
+from ceres_contracts.storage_contracts import value_body_digest
 from ceres_features.config import StreamCapability
 from ceres_features.models import (
     AdmittedObservation,
     FeatureValue,
     FeatureWatermark,
+    ObservationBody,
     StreamKey,
 )
 from ceres_features.ood import BarPoint
@@ -52,6 +65,7 @@ from ceres_features.price_structure import (
     SegmentedBars,
 )
 from ceres_features.state_engine import build_market_state
+from ceres_features.watermark import admit
 from ceres_feed_moomoo import FeedError, admit_live_alerting_snapshot
 from ceres_feed_moomoo.feed import vendor_update_ns
 from ceres_guardian.models import WatchdogConfig, WatchdogObservation
@@ -78,7 +92,7 @@ def _ns(text: str) -> int:
     return seconds * 1_000_000_000 + delta.microseconds * 1000
 
 
-NOW = _ns("2026-12-15T15:00:00+00:00")
+NOW = _ns("2026-12-15T16:00:01+00:00")
 _ServerClock.instant = NOW
 
 
@@ -558,6 +572,99 @@ def _plan_inputs(**overrides: object) -> SpxwIntradayInputs:
     return SpxwIntradayInputs.model_validate(payload)
 
 
+def _plan_evidence(*, quote_age_seconds: int = 0) -> PlanEvidence:
+    second = 1_000_000_000
+    bid, ask, _, _ = _quote_pair()
+    option_fields = {
+        "expiration_date": "2026-12-15",
+        "bid": str(bid),
+        "ask": str(ask),
+    }
+    quote_time = NOW - quote_age_seconds * second - 10
+    observations: list[tuple[ObservationBody, str, str, int]] = [
+        (
+            make_option_quote_body(record_id="event:call", **option_fields),
+            "option-quote",
+            "SPXW",
+            quote_time,
+        ),
+        (
+            make_option_quote_body(
+                record_id="event:put", option_right="put", **option_fields
+            ),
+            "option-quote",
+            "SPXW",
+            quote_time,
+        ),
+        (
+            make_index_level_body(record_id="event:spot", level=str(FORWARD)),
+            "index-level",
+            "SPX",
+            quote_time,
+        ),
+        (
+            make_rate_body(record_id="event:rate", canonical_symbol="USD").model_copy(
+                update={"value": RATE, "convention": RATE_CONVENTION}
+            ),
+            "rate",
+            "USD",
+            NOW - second,
+        ),
+    ]
+    opened = _ns("2026-12-15T14:30:00+00:00")
+    for index in range(18):
+        start = opened + index * 300 * second
+        end = start + 300 * second
+        bar = _bar(index, start, (5000, 5010, 4990, 5000)).model_copy(
+            update={
+                "source": "test-feed",
+                "sequence_number": index + 5,
+                "end_time_utc": end,
+                "event_time_utc": end,
+                "received_time_utc": end,
+                "available_time_utc": end + 2,
+            }
+        )
+        observations.append((bar, "bar", "SPX", end))
+
+    dispositions = []
+    records = []
+    for index, (body, record_type, symbol, event_time) in enumerate(observations, 1):
+        record = make_storage_record(
+            record_type=record_type,
+            canonical_symbol=symbol,
+            source="test-feed",
+            entitlement_policy="entitlement:test-feed",
+            record_id=body.bar_id if isinstance(body, Bar) else body.record_id,
+            event_time_utc=event_time,
+            available_time_utc=event_time + 2,
+            sequence_number=index,
+        )
+        raw = body.model_dump_json()
+        record = record.model_copy(
+            update={"value_body_json": raw, "value_body_sha256": value_body_digest(raw)}
+        )
+        records.append(record)
+        dispositions.append(
+            make_disposition(record, arrival_index=index, order_index=index)
+        )
+    batch = admit(
+        [dispositions],
+        as_of_utc=NOW,
+        config=make_config(max_retained_observations_per_stream=30),
+    )
+    admitted = {item.record_id: item for log in batch.logs for item in log.observations}
+    return PlanEvidence(
+        right="call",
+        call=admitted["event:call"],
+        put=admitted["event:put"],
+        spot=admitted["event:spot"],
+        rate=admitted["event:rate"],
+        bars=tuple(admitted[f"bar:{index}"] for index in range(18)),
+        records=tuple(records),
+    )
+
+
 def test_ladder_provenance_comes_from_ceres_quant() -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
@@ -625,7 +732,7 @@ def test_plan_route_returns_unsized_plan_or_refusal() -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
-    store.set_plan(_plan_inputs(), sources=TEST_SOURCE)
+    store.set_plan_evidence(_plan_evidence())
     app = _app(store)
     published = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
     assert published.status == "ok"
@@ -636,9 +743,9 @@ def test_plan_route_returns_unsized_plan_or_refusal() -> None:
     store.set_plan(_plan_inputs(sentinel="RED"), sources=TEST_SOURCE)
     refused = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
     assert refused.status == "refused"
-    assert refused.reason == "sentinel-not-green"
+    assert refused.reason == "provenance-unverified"
     assert refused.plan is None
-    store.set_plan(_plan_inputs(feed="stale"), sources=TEST_SOURCE)
+    store.set_plan_evidence(_plan_evidence(quote_age_seconds=16))
     stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
     assert stale.status == "refused"
     assert stale.reason == "stale-feed"
@@ -683,7 +790,7 @@ def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
             "code": "US.SPXW261215C5000000",
             "bid_price": "10.5",
             "ask_price": "11.0",
-            "update_time": "2026-12-15T10:00:00-05:00",
+            "update_time": "2026-12-15T11:00:01-05:00",
             "option_valid": True,
             "option_delta": "0.5",
             "option_implied_volatility": "9.99",
@@ -700,7 +807,7 @@ def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
     assert option.admission == "live-alerting-only"
     assert option.timestamp_origin == "source_unknown"
     assert "9.99" not in option.model_dump_json()
-    stamped = vendor_update_ns("2026-12-15T10:00:00-05:00")
+    stamped = vendor_update_ns("2026-12-15T11:00:01-05:00")
     assert stamped == option.vendor_update_time_utc
     assert option.source_time_utc == option.vendor_update_time_utc
     feed_source = (ROOT / "src" / "ceres_feed_moomoo" / "feed.py").read_text(
@@ -714,10 +821,7 @@ def test_server_clock_rejects_stale_and_future_quotes() -> None:
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     app = _app(store)
-    store.set_plan(
-        _plan_inputs(feed="fresh", source_time_utc=NOW - 16 * 1_000_000_000),
-        sources=TEST_SOURCE,
-    )
+    store.set_plan_evidence(_plan_evidence(quote_age_seconds=16))
     stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
     assert stale.status == "refused"
     assert stale.reason == "stale-feed"
@@ -764,7 +868,7 @@ def test_sentinel_stays_non_green_across_later_payloads() -> None:
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     app = _app(store)
-    store.set_plan(_plan_inputs(), sources=TEST_SOURCE)
+    store.set_plan_evidence(_plan_evidence())
     store.set_ladder(_ladder_request(), sources=TEST_SOURCE)
     store.publish_frame(_state_frame(), sources=TEST_SOURCE)
     assert SpxwPlanResponse.model_validate(
@@ -972,3 +1076,61 @@ def test_frame_rights_are_rechecked_after_publication(monkeypatch) -> None:
     assert _get(app, "/v1/spx/state").json() is not None
     monkeypatch.setattr("ceres_bridge.store.server_now_ns", lambda: NOW + 1)
     assert _get(app, "/v1/spx/state").json() is None
+
+
+def test_plan_rejects_unverified_and_future_observations() -> None:
+    store = _authorized_store()
+    store.set_sentinel("GREEN")
+    store.set_registry(load_registry())
+    evidence = _plan_evidence()
+    app = _app(store)
+    unverified = evidence.call.model_copy(
+        update={"body_provenance": "caller-supplied-unverified"}
+    )
+    store.set_plan_evidence(replace(evidence, call=unverified))
+    assert _get(app, "/v1/spxw/plan").json()["reason"] == "provenance-unverified"
+    future = evidence.spot.model_copy(update={"available_time_utc": NOW + 1})
+    store.set_plan_evidence(replace(evidence, spot=future))
+    assert _get(app, "/v1/spxw/plan").json()["reason"] == "evidence-not-yet-available"
+    store.set_plan_evidence(
+        replace(
+            evidence,
+            bars=evidence.bars[1:],
+            records=evidence.records[:4] + evidence.records[5:],
+        )
+    )
+    assert _get(app, "/v1/spxw/plan").json()["reason"] == "levels-unavailable"
+
+
+def test_plan_rejects_a_price_changed_after_admission() -> None:
+    store = _authorized_store()
+    store.set_sentinel("GREEN")
+    store.set_registry(load_registry())
+    evidence = _plan_evidence()
+    changed_body = evidence.spot.body.model_copy(update={"level": Decimal("5012")})
+    changed_spot = evidence.spot.model_copy(update={"body": changed_body})
+    store.set_plan_evidence(replace(evidence, spot=changed_spot))
+    assert (
+        _get(_app(store), "/v1/spxw/plan").json()["reason"] == "provenance-unverified"
+    )
+
+
+def test_plan_refuses_if_sentinel_changes_during_computation(monkeypatch) -> None:
+    from ceres_bridge import store as bridge_store
+
+    store = _authorized_store()
+    store.set_sentinel("GREEN")
+    store.set_registry(load_registry())
+    store.set_plan_evidence(_plan_evidence())
+    build = bridge_store.build_spxw_intraday_plan
+
+    def build_then_stop(*args, **kwargs):
+        result = build(*args, **kwargs)
+        store.set_sentinel("RED")
+        return result
+
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", build_then_stop)
+    response = _get(_app(store), "/v1/spxw/plan").json()
+    assert response["reason"] == "sentinel-not-green"
+    assert response["sentinel"] == "RED"
+    assert response["plan"] is None
