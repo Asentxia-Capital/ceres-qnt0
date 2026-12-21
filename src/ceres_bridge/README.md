@@ -92,3 +92,14 @@ into `BridgeStore.set_plan_evidence`, reusing the exact original
   valid plan. Active-session progression tracking compares option quotes per
   contract `(expiry, strike, side)`, resets on a new 0DTE session date, and
   advances only after the full snapshot passes validation.
+- **Known limitations:** When `feature_config=None`,
+  `max_retained_observations_per_stream` defaults to
+  `max(128, expected_bars + 32)` on the shared `SPXW` `option-quote` stream;
+  sessions with more than 128 committed option quotes evict older quotes in
+  admission order unless callers pass a larger `feature_config`. Standalone
+  `build_spxw_plan_evidence` checks wall-clock `server_now_ns()` via
+  `source_clock_status` when `as_of_utc <= server_now_ns()` (refusing unmocked
+  historical calls as `stale-feed`), while skipping `source_clock_status` and
+  put-call parity arithmetic when `as_of_utc > server_now_ns()`;
+  `publish_spxw_plan_evidence` always validates against `server_now_ns()` via
+  `BridgeStore.set_plan_evidence`.

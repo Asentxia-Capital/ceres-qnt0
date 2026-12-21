@@ -2,9 +2,9 @@
 
 ## V2.1 Task 2 — Purpose-Based Data Authorization and Source Audit
 
-- **Branch:** `feat/v21-p1-purpose-governance` (local only; not pushed, no PR)
+- **Branch:** `feat/v21-p1-purpose-governance` (draft PR #41)
 - **Base SHA:** `a40c7bc9737108b20a3079143513351047b40fd6` (`main` after PR #40, V2.1 Task 1)
-- **Status:** Local implementation complete; awaiting independent review and owner approval.
+- **Status:** Draft PR #41 open with Task 2 purpose governance, cockpit bridge authorization, committed-observation replay/plan verification, and the offline SPXW advisory publisher; awaiting independent review and owner approval.
 - **Changed files:**
   - `src/ceres_contracts/provider_governance.py`: additive purpose-governance extension (version `2.1.0`): `PURPOSES` (`local_compute`, `display`, `store_retain`, `research`, `derived_use`, `model_export_training`, `redistribution`), `ARTIFACT_CLASSES`, `PurposeGrant`, `PurposePolicyExtension` (with `revoked_entitlement_policies`), `UseDecision`, `authorize_use(...)`, `authorize_join(...)`, and `require_authorized_use(...)`. No v1 type, function, or model in `PROVIDER_GOVERNANCE_MODELS` changed, so the generated schema is unchanged.
   - `src/ceres_contracts/__init__.py`: exports the new names.
@@ -51,6 +51,11 @@ cross-stream drift, concurrent refresh ordering, modified, future, superseded,
 and unauthorized evidence. Live provider wiring and approvals remain
 outstanding. The Final Verifier, research-worker and assistant publication
 paths remain open.
+
+**Known limitations (offline SPXW publisher):**
+
+- **Wide-chain retention limit:** When `feature_config=None`, `build_spxw_plan_evidence` sets `max_retained_observations_per_stream` to `max(128, expected_bars + 32)` (sized for 5-minute SPX bars). All SPXW strikes and both sides share one `StreamKey(source, "SPXW", "option-quote")`, so sessions with more than 128 committed option quotes evict older quotes in admission order (which can cause `evidence-contract-mismatch` or shift ATM strike selection) unless callers pass a larger `feature_config`.
+- **Historical replay clock behavior:** Standalone `build_spxw_plan_evidence` calls `build_verified_plan_inputs` when `as_of_utc <= server_now_ns()`, which runs `source_clock_status(item.event_time_utc)` against wall-clock `server_now_ns()` (so unmocked historical calls refuse as `stale-feed`). When `as_of_utc > server_now_ns()`, it runs `_validate_evidence_at_as_of`, which skips `source_clock_status` and the put-call parity arithmetic check. `publish_spxw_plan_evidence` is unaffected because `BridgeStore.set_plan_evidence` always enforces `build_verified_plan_inputs(..., server_now_ns())`.
 
 ### Next proposed work package (PROPOSED, not started)
 
