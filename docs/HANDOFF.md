@@ -31,7 +31,16 @@ also remains open.
 
 ### OPEN MANDATORY ACCEPTANCE GATE — Downstream provenance enforcement (Task 1)
 
-Legacy bodyless records admitted via caller maps carry `body_provenance == "caller-supplied-unverified"`. Before authoritative analytics (Final Verifier, advisory publication, research datasets) consume observations, downstream consumers **must** call `require_committed_provenance(...)` (or enforce `obs.body_provenance == "committed-storage"`) and refuse authoritative use when verified provenance cannot be established. This gate is still open and is not satisfied by Task 2 purpose authorization; both must pass.
+State assembly now requires committed-storage provenance on every observation
+visible at the replay cutoff before it resolves corrections or computes
+features. Legacy caller-map replay requires explicit offline diagnostic mode.
+Use the default path for any result intended for publication.
+
+The SPXW advisory publisher still accepts precomputed scalar inputs without
+record references. To enforce this gate there, the producer must derive the
+published quote, prices, and levels from verified inputs and preserve their
+lineage through publication. The Final Verifier and research-worker
+publication paths remain pending.
 
 ### Next proposed work package (PROPOSED, not started)
 

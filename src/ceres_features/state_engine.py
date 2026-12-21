@@ -62,6 +62,7 @@ from ceres_features.price_structure import (
     PriceStructureConfig,
     evaluate_price_structure,
 )
+from ceres_features.watermark import require_committed_provenance
 from ceres_replay.models import canonical_payload_bytes
 from ceres_sentinel.models import SentinelStatus
 
@@ -948,14 +949,19 @@ def assemble_replay(
     bindings: FeatureBindings,
     *,
     entitlement_registry: Path | None = None,
+    diagnostic: bool = False,
 ) -> StateAssembly:
     """Replay visible bars through price structure, novelty, and assembly.
 
     Observations later than ``as_of_utc`` are ignored. A correction replaces
     its slot once its availability is reached. The same visible prefix matches
-    whether it arrives alone or inside a longer tuple.
+    whether it arrives alone or inside a longer tuple. Diagnostic replay can
+    inspect legacy bodies. Its output is for offline inspection only.
     """
-    visible = _live(_visible(request))
+    visible = _visible(request)
+    if not diagnostic:
+        visible = require_committed_provenance(visible)
+    visible = _live(visible)
     status, permitted, certainty = _dominant_sentinel(request, visible)
     watermark = _watermark(visible, request.as_of_utc, request.admission_facts)
     newest = _newest(visible)
@@ -1042,12 +1048,13 @@ def assemble_replay(
 
 @dataclass(frozen=True)
 class StateAssemblyNode:
-    """Pure replay node. The caller supplies the clock inside the request."""
+    """Pure replay node. Only offline diagnostics may use legacy bodies."""
 
     bindings: FeatureBindings
     node_id: str = "state_assembly"
     dependencies: tuple[str, ...] = ("state_request",)
     entitlement_registry: Path | None = None
+    diagnostic: bool = False
 
     def evaluate(self, inputs: Mapping[str, CeresBaseModel]) -> StateAssembly:
         request = inputs["state_request"]
@@ -1057,4 +1064,5 @@ class StateAssemblyNode:
             request,
             self.bindings,
             entitlement_registry=self.entitlement_registry,
+            diagnostic=self.diagnostic,
         )
