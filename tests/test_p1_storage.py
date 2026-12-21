@@ -2236,3 +2236,80 @@ def test_storage_schema_models_reject_model_construct_bypass(tmp_path: Path) -> 
                 entitlement_fixture(),
                 STORE_TIME,
             )
+
+
+@P1_STORAGE_05
+def test_duckdb_filters_by_record_type_and_reports_manifest_policies(
+    tmp_path: Path,
+) -> None:
+    entitlement = entitlement_fixture()
+    quote = storage_record_fixture(
+        record_id="event:q1",
+        record_type="synthetic-option-quote",
+        sequence_number=1,
+    )
+    other = storage_record_fixture(
+        record_id="event:i1",
+        record_type="synthetic-index-level",
+        sequence_number=1,
+    )
+    with ParquetSegmentStorage(tmp_path) as storage:
+        storage.write_segment((quote,), entitlement, STORE_TIME)
+        storage.write_segment((other,), entitlement, STORE_TIME)
+        reader = DuckDBHistoryReader(StorageLayout(tmp_path))
+
+        contract_payload = load_fixture("provider_timestamp_contract.json")
+        contract_payload["record_type"] = "synthetic-option-quote"
+        contract = ProviderTimestampContract.model_validate(contract_payload)
+
+        filtered = reader.read(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=STORE_TIME,
+            entitlement=entitlement,
+            as_of_utc=STORE_TIME,
+            purpose="replay",
+            timestamp_contract=contract,
+            record_type="synthetic-option-quote",
+        )
+        assert filtered.num_rows == 1
+        assert filtered.to_pylist()[0]["record_id"] == "event:q1"
+
+        fp_quote = reader.manifest_fingerprint(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=STORE_TIME,
+            record_type="synthetic-option-quote",
+        )
+        fp_other = reader.manifest_fingerprint(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=STORE_TIME,
+            record_type="synthetic-index-level",
+        )
+        assert fp_quote != fp_other
+
+        policies = reader.manifest_policies(
+            "silver",
+            "synthetic-provider",
+            available_from_utc=AS_OF,
+            available_to_utc=STORE_TIME,
+            record_type="synthetic-option-quote",
+        )
+        assert policies == (entitlement.records[0].entitlement_policy,)
+
+        with pytest.raises(StorageEntitlementError, match="record type"):
+            reader.read(
+                "silver",
+                "synthetic-provider",
+                available_from_utc=AS_OF,
+                available_to_utc=STORE_TIME,
+                entitlement=entitlement,
+                as_of_utc=STORE_TIME,
+                purpose="replay",
+                timestamp_contract=contract,
+                record_type="synthetic-index-level",
+            )

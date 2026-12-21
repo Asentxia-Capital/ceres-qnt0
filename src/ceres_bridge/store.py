@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import queue
 from dataclasses import dataclass
 from threading import Lock
 
+from pydantic import TypeAdapter, ValidationError
+
+from ceres_contracts.contracts import NanosecondTimestamp
 from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     PurposePolicyExtension,
 )
+from ceres_features.models import AdmittedObservation, OptionQuoteObservation
 from ceres_guardian.models import WatchdogConfig, WatchdogObservation
 from ceres_guardian.watchdog import evaluate_watchdog
 from ceres_ranking.models import AdvisoryPlan
@@ -39,6 +44,80 @@ from .snapshot import compose_spx_state
 class Published[PayloadT]:
     payload: PayloadT
     sources: tuple[SourceInput, ...]
+
+
+@dataclass(frozen=True)
+class _SuppressedPlan:
+    reason: str
+
+
+def _evidence_session_date(evidence: PlanEvidence) -> dt.date | None:
+    body = evidence.call.body
+    if not isinstance(body, OptionQuoteObservation):
+        return None
+    try:
+        return dt.date.fromisoformat(body.expiration_date)
+    except ValueError:
+        return None
+
+
+_NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
+
+
+def _validate_as_of_utc(value: int) -> int:
+    try:
+        return _NANOSECOND_ADAPTER.validate_python(value)
+    except ValidationError as error:
+        raise ValueError("invalid plan as_of_utc") from error
+
+
+def _progress_key(obs: AdmittedObservation) -> tuple[str, ...]:
+    if isinstance(obs.body, OptionQuoteObservation):
+        return (
+            obs.stream.source,
+            obs.stream.canonical_symbol,
+            obs.stream.record_type,
+            obs.body.expiration_date,
+            format(obs.body.strike.normalize(), "f"),
+            obs.body.option_right,
+        )
+    return (
+        obs.stream.source,
+        obs.stream.canonical_symbol,
+        obs.stream.record_type,
+    )
+
+
+def _is_older_evidence(
+    evidence: PlanEvidence,
+    obs_session: dt.date | None,
+    active_session: dt.date | None,
+    revisions: dict[tuple[str, str, str], int],
+    stream_sequences: dict[tuple[str, ...], int],
+) -> bool:
+    if active_session is None:
+        return False
+    if obs_session is not None and obs_session < active_session:
+        return True
+    if obs_session is not None and obs_session > active_session:
+        return False
+    observations = evidence.observations()
+    if any(
+        obs.revision
+        < revisions.get((obs.stream.source, obs.stream.record_type, obs.record_id), -1)
+        for obs in observations
+    ):
+        return True
+    stream_max: dict[tuple[str, ...], int] = {}
+    for obs in observations:
+        progress_key = _progress_key(obs)
+        prior = stream_max.get(progress_key, -1)
+        if obs.sequence_number > prior:
+            stream_max[progress_key] = obs.sequence_number
+    return any(
+        seq < stream_sequences.get(progress_key, -1)
+        for progress_key, seq in stream_max.items()
+    )
 
 
 def _enqueue(
@@ -80,9 +159,84 @@ class BridgeStore:
         self._watchdog_config: WatchdogConfig | None = None
         self._frame: Published[SpxStateFrame] | None = None
         self._ladder: Published[LadderRequest] | None = None
-        self._plan: Published[SpxwIntradayInputs | PlanEvidence] | None = None
+        self._plan: (
+            Published[SpxwIntradayInputs | PlanEvidence] | _SuppressedPlan | None
+        ) = None
         self._registry: Registry | None = None
+        self._next_plan_refresh_id: int = 0
+        self._latest_published_plan_refresh_id: int = 0
+        self._latest_published_plan_as_of_utc: int | None = None
+        self._plan_revision_session: dt.date | None = None
+        self._plan_revisions: dict[tuple[str, str, str], int] = {}
+        self._plan_stream_sequences: dict[tuple[str, ...], int] = {}
         self._subscribers: list[queue.Queue[Published[SpxStateFrame] | None]] = []
+
+    @property
+    def entitlements(self) -> EntitlementRegistry | None:
+        return self._entitlements
+
+    @property
+    def purpose_policy(self) -> PurposePolicyExtension | None:
+        return self._purpose_policy
+
+    def begin_plan_refresh(self) -> int:
+        """Allocate a monotonically increasing refresh ID for plan publication."""
+        with self._lock:
+            self._next_plan_refresh_id += 1
+            return self._next_plan_refresh_id
+
+    def _validate_refresh_id(self, refresh_id: int) -> None:
+        if type(refresh_id) is not int or not (
+            1 <= refresh_id <= self._next_plan_refresh_id
+        ):
+            raise ValueError("invalid plan refresh id")
+
+    def require_plan_authorization(
+        self,
+        sources: tuple[SourceInput, ...],
+        *,
+        as_of_utc: int | None = None,
+    ) -> None:
+        """Require local_compute, derived_use, and display rights for plan inputs."""
+        check_time = server_now_ns() if as_of_utc is None else as_of_utc
+        require_display_inputs(
+            sources,
+            self._entitlements,
+            self._purpose_policy,
+            check_time,
+            compute=True,
+        )
+
+    def suppress_plan(
+        self,
+        reason: str,
+        *,
+        refresh_id: int | None = None,
+        as_of_utc: int | None = None,
+    ) -> bool:
+        """Suppress the current plan unless a newer refresh or cutoff applied."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("suppression reason must be a non-empty string")
+        if as_of_utc is not None:
+            _validate_as_of_utc(as_of_utc)
+        with self._lock:
+            if refresh_id is not None:
+                self._validate_refresh_id(refresh_id)
+                if refresh_id < self._latest_published_plan_refresh_id:
+                    return False
+            if (
+                as_of_utc is not None
+                and self._latest_published_plan_as_of_utc is not None
+                and as_of_utc < self._latest_published_plan_as_of_utc
+            ):
+                return False
+            if refresh_id is not None:
+                self._latest_published_plan_refresh_id = refresh_id
+            else:
+                self._next_plan_refresh_id += 1
+                self._latest_published_plan_refresh_id = self._next_plan_refresh_id
+            self._plan = _SuppressedPlan(reason=reason)
+            return True
 
     def set_sentinel(self, status: SentinelName) -> None:
         with self._lock:
@@ -115,10 +269,136 @@ class BridgeStore:
         with self._lock:
             self._plan = Published(inputs, tuple(sources))
 
-    def set_plan_evidence(self, evidence: PlanEvidence) -> None:
-        """Store the observation snapshot used to derive a publishable plan."""
+    def set_plan_evidence(
+        self,
+        evidence: PlanEvidence,
+        *,
+        refresh_id: int | None = None,
+        as_of_utc: int | None = None,
+    ) -> None:
+        """Store the observation snapshot used to derive a publishable plan.
+
+        When ``refresh_id`` is supplied (by a refresh publisher), validation
+        runs before commit: failures suppress the prior plan unless a newer
+        refresh or newer ``as_of_utc`` cutoff already applied, and older
+        refreshes, cutoffs, or revisions never overwrite or hide a newer valid
+        plan. Active-session revision and per-contract progress tracking
+        advances only after the entire snapshot passes validation.
+        """
+        if as_of_utc is not None:
+            _validate_as_of_utc(as_of_utc)
+        obs_session = _evidence_session_date(evidence)
         with self._lock:
-            self._plan = Published(evidence, evidence.sources())
+            if refresh_id is not None:
+                self._validate_refresh_id(refresh_id)
+                if refresh_id < self._latest_published_plan_refresh_id:
+                    raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                as_of_utc is not None
+                and self._latest_published_plan_as_of_utc is not None
+                and as_of_utc < self._latest_published_plan_as_of_utc
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if _is_older_evidence(
+                evidence,
+                obs_session,
+                self._plan_revision_session,
+                self._plan_revisions,
+                self._plan_stream_sequences,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            registry = self._registry
+
+        sources = evidence.sources()
+        published = Published(evidence, sources)
+        authorized = self._can_display(sources, compute=True, historical=True)
+        failure_reason: str | None = None
+        permission_failure = False
+        validated_session: dt.date | None = None
+
+        if not authorized:
+            failure_reason = "purpose-unauthorized"
+            permission_failure = True
+        elif registry is None:
+            failure_reason = "feed-unavailable"
+        else:
+            try:
+                verified = build_verified_plan_inputs(
+                    evidence, registry, server_now_ns()
+                )
+            except PlanEvidenceRefusal as error:
+                failure_reason = str(error)
+            else:
+                built = build_spxw_intraday_plan(verified, registry=registry)
+                if not isinstance(built, AdvisoryPlan):
+                    failure_reason = built.reason
+                elif not _source_is_live(verified.source_time_utc):
+                    failure_reason = "stale-feed"
+                elif not self._can_display(sources, compute=True, historical=True):
+                    failure_reason = "purpose-unauthorized"
+                    permission_failure = True
+                else:
+                    validated_session = obs_session
+
+        if refresh_id is not None and failure_reason is not None:
+            self.suppress_plan(
+                failure_reason, refresh_id=refresh_id, as_of_utc=as_of_utc
+            )
+            if permission_failure:
+                raise PermissionError(f"use refused: {failure_reason}")
+            raise PlanEvidenceRefusal(failure_reason)
+
+        with self._lock:
+            if refresh_id is not None:
+                if refresh_id < self._latest_published_plan_refresh_id:
+                    raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                as_of_utc is not None
+                and self._latest_published_plan_as_of_utc is not None
+                and as_of_utc < self._latest_published_plan_as_of_utc
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if _is_older_evidence(
+                evidence,
+                obs_session,
+                self._plan_revision_session,
+                self._plan_revisions,
+                self._plan_stream_sequences,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if failure_reason is None and validated_session is not None:
+                if (
+                    self._plan_revision_session is None
+                    or validated_session > self._plan_revision_session
+                ):
+                    self._plan_revisions.clear()
+                    self._plan_stream_sequences.clear()
+                    self._plan_revision_session = validated_session
+                for obs in evidence.observations():
+                    key = (obs.stream.source, obs.stream.record_type, obs.record_id)
+                    existing = self._plan_revisions.get(key, -1)
+                    if obs.revision > existing:
+                        self._plan_revisions[key] = obs.revision
+                    progress_key = _progress_key(obs)
+                    existing_seq = self._plan_stream_sequences.get(progress_key, -1)
+                    if obs.sequence_number > existing_seq:
+                        self._plan_stream_sequences[progress_key] = obs.sequence_number
+                commit_as_of = (
+                    as_of_utc
+                    if as_of_utc is not None
+                    else max(obs.available_time_utc for obs in evidence.observations())
+                )
+                if (
+                    self._latest_published_plan_as_of_utc is None
+                    or commit_as_of > self._latest_published_plan_as_of_utc
+                ):
+                    self._latest_published_plan_as_of_utc = commit_as_of
+                if refresh_id is not None:
+                    self._latest_published_plan_refresh_id = refresh_id
+                else:
+                    self._next_plan_refresh_id += 1
+                    self._latest_published_plan_refresh_id = self._next_plan_refresh_id
+            self._plan = published
 
     def publish_frame(
         self, frame: SpxStateFrame, *, sources: tuple[SourceInput, ...] = ()
@@ -283,6 +563,8 @@ class BridgeStore:
             return refuse("sentinel-not-green")
         if inputs is None or registry is None:
             return refuse("feed-unavailable")
+        if isinstance(inputs, _SuppressedPlan):
+            return refuse(inputs.reason)
         if not self._can_display(
             inputs.sources,
             compute=True,

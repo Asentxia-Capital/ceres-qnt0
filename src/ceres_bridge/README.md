@@ -56,3 +56,39 @@ from the verified regular-session open. The first ATR needs 15 bars.
 Provider rights are checked for every input, including the historical rate.
 The publisher must supply the current admitted revisions from trusted
 storage. The bridge exposes no write route for this snapshot.
+
+### Offline SPXW publisher
+
+`build_spxw_plan_evidence` and `publish_spxw_plan_evidence` trace committed
+Silver segments through `DuckDBHistoryReader` (with `record_type` filtering),
+`ReplayEngine.run_storage`, and `ceres_features.watermark.admit(..., bodies=None)`
+into `BridgeStore.set_plan_evidence`, reusing the exact original
+`StorageRecord` instances bound to the selected observations.
+
+- **Cross-stream consistency:** manifest fingerprints for all four streams
+  (`option-quote`, `index-level`, `rate`, `bar`) are checked before and after
+  the combined read; any change refuses the refresh as `evidence-superseded`.
+- **Pre-replay authorization and read-time rechecks:** `local_compute`,
+  `derived_use`, and `display` rights are checked against the actual manifest
+  source, policy, instrument, and freshness before replay or plan computation.
+  HTTP reads continue to recheck rights at the server clock so expired or
+  revoked rights block previously accepted snapshots.
+- **Deterministic quote selection:** `spot` and `rate` use the single newest
+  active observation before validity checks. Active 0DTE SPXW quotes are
+  partitioned by `(strike, option_right)` and reduced to the single newest
+  active observation per pair (ordered by event time, availability time,
+  sequence, revision, record ID) before validity, admissibility, or clock
+  checks. A newer quote or correction never silently falls back to an older
+  quote. When no explicit strike is given, the publisher selects the paired ATM
+  strike closest to the latest spot (tie-breaking to the lower strike). Call,
+  put, and spot event times must agree within one second.
+- **Refresh-tied publish and suppression:** every refresh allocates a monotonic
+  refresh ID via `BridgeStore.begin_plan_refresh()`. Publication and
+  suppression are guarded against both older refresh IDs and older `as_of_utc`
+  cutoffs (including failures before evidence selection). Confirmed corruption,
+  revocation, supersession, or other refresh validation failures suppress the
+  previous plan only if no newer refresh or cutoff has already applied.
+  Rejected older submissions or older refreshes never overwrite or hide a newer
+  valid plan. Active-session progression tracking compares option quotes per
+  contract `(expiry, strike, side)`, resets on a new 0DTE session date, and
+  advances only after the full snapshot passes validation.

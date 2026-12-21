@@ -910,6 +910,49 @@ class DuckDBHistoryReader:
         self.layout = layout
         self.memory_limit = memory_limit
 
+    def manifest_policies(
+        self,
+        layer: StorageLayer,
+        source: str,
+        *,
+        available_from_utc: NanosecondTimestamp,
+        available_to_utc: NanosecondTimestamp,
+        record_type: str | None = None,
+    ) -> tuple[str, ...]:
+        """Return sorted entitlement policies for manifest entries in one window."""
+        available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
+        available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
+        if available_to_utc < available_from_utc:
+            raise ValueError("available_to_utc must not precede available_from_utc")
+        if not source.strip():
+            raise ValueError("source cannot be blank")
+        if record_type is not None and (
+            not isinstance(record_type, str) or not record_type.strip()
+        ):
+            raise ValueError("record_type cannot be blank")
+        self.layout.for_layer(layer)
+        manifest_path = self.layout.state / "storage.sqlite3"
+        if not manifest_path.is_file():
+            return ()
+        with SqliteStorage(
+            manifest_path,
+            initialize=False,
+            read_only=True,
+        ) as manifest:
+            return tuple(
+                sorted(
+                    {
+                        entry.entitlement_policy
+                        for entry in manifest.segment_manifest()
+                        if entry.storage_layer == layer
+                        and entry.source == source
+                        and (record_type is None or entry.record_type == record_type)
+                        and entry.available_time_end_utc >= available_from_utc
+                        and entry.available_time_start_utc <= available_to_utc
+                    }
+                )
+            )
+
     def manifest_fingerprint(
         self,
         layer: StorageLayer,
@@ -917,6 +960,7 @@ class DuckDBHistoryReader:
         *,
         available_from_utc: NanosecondTimestamp,
         available_to_utc: NanosecondTimestamp,
+        record_type: str | None = None,
     ) -> str:
         """Hash exact manifest and revision-index evidence for one read window."""
         available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
@@ -925,6 +969,10 @@ class DuckDBHistoryReader:
             raise ValueError("available_to_utc must not precede available_from_utc")
         if not source.strip():
             raise ValueError("source cannot be blank")
+        if record_type is not None and (
+            not isinstance(record_type, str) or not record_type.strip()
+        ):
+            raise ValueError("record_type cannot be blank")
         self.layout.for_layer(layer)
         manifest_path = self.layout.state / "storage.sqlite3"
         if not manifest_path.is_file():
@@ -939,6 +987,7 @@ class DuckDBHistoryReader:
                 for entry in manifest.segment_manifest()
                 if entry.storage_layer == layer
                 and entry.source == source
+                and (record_type is None or entry.record_type == record_type)
                 and entry.available_time_end_utc >= available_from_utc
                 and entry.available_time_start_utc <= available_to_utc
             )
@@ -1018,6 +1067,7 @@ class DuckDBHistoryReader:
         purpose: Literal["display", "replay"] = "display",
         timestamp_contract: ProviderTimestampContract | None = None,
         latest_revisions_only: bool = False,
+        record_type: str | None = None,
     ) -> pa.Table:
         available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
         available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
@@ -1036,6 +1086,10 @@ class DuckDBHistoryReader:
             )
         if not source.strip():
             raise ValueError("source cannot be blank")
+        if record_type is not None and (
+            not isinstance(record_type, str) or not record_type.strip()
+        ):
+            raise ValueError("record_type cannot be blank")
         entitlement = ParquetSegmentStorage._resolve_entitlement(
             entitlement,
             source=source,
@@ -1067,6 +1121,13 @@ class DuckDBHistoryReader:
                 raise StorageEntitlementError(
                     "timestamp contract is not strict-replay eligible"
                 )
+            if (
+                record_type is not None
+                and timestamp_contract.record_type != record_type
+            ):
+                raise StorageEntitlementError(
+                    "timestamp record type does not match the read records"
+                )
         self.layout.for_layer(layer)
         manifest_path = self.layout.state / "storage.sqlite3"
         if not manifest_path.is_file():
@@ -1085,6 +1146,7 @@ class DuckDBHistoryReader:
                     for entry in manifest.segment_manifest()
                     if entry.storage_layer == layer
                     and entry.source == source
+                    and (record_type is None or entry.record_type == record_type)
                     and entry.available_time_end_utc >= available_from_utc
                     and entry.available_time_start_utc <= available_to_utc
                 )
@@ -1175,6 +1237,17 @@ class DuckDBHistoryReader:
                 if latest_revisions_only
                 else ""
             )
+            record_type_clause = (
+                "AND record_type = ?" if record_type is not None else ""
+            )
+            params: list[object] = [
+                layer,
+                source,
+                available_from_utc,
+                available_to_utc,
+            ]
+            if record_type is not None:
+                params.append(record_type)
             return connection.execute(
                 f"""
                 SELECT *
@@ -1183,6 +1256,7 @@ class DuckDBHistoryReader:
                   AND source = ?
                   AND available_time_utc >= ?
                   AND available_time_utc <= ?
+                  {record_type_clause}
                 {revision_clause}
                 ORDER BY available_time_utc, received_time_utc,
                          provider_time_utc, event_time_utc, source,
@@ -1192,12 +1266,7 @@ class DuckDBHistoryReader:
                          record_type, payload_json, value_body_json,
                          value_body_sha256
                 """,
-                [
-                    layer,
-                    source,
-                    available_from_utc,
-                    available_to_utc,
-                ],
+                params,
             ).to_arrow_table()
 
     @staticmethod

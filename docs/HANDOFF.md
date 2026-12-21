@@ -38,10 +38,19 @@ Use the default path for any result intended for publication.
 
 The SPXW advisory route now derives plans from admitted observations and
 their original committed records. It verifies the binding before computing
-and refuses legacy scalar submissions. Synthetic route tests cover success,
-altered values, missing bars, stale quotes, future observations and missing
-provenance. Live provider wiring and approvals remain outstanding. The Final
-Verifier, research-worker and assistant publication paths remain open.
+and refuses legacy scalar submissions. An offline SPXW publisher
+(`ceres_bridge.publisher`) now traces committed synthetic Silver segments
+through `DuckDBHistoryReader` (with optional `record_type` filtering),
+`ReplayEngine.run_storage` (including macro `USD` rate records), and
+`ceres_features.watermark.admit(..., bodies=None)` into
+`BridgeStore.set_plan_evidence`, with cross-stream manifest fingerprint checks,
+pre-replay purpose authorization, deterministic quote selection without silent
+fallback, active-session bounded revision tracking, and refresh-tied publish/
+suppression guards. Synthetic route and publisher tests cover success,
+cross-stream drift, concurrent refresh ordering, modified, future, superseded,
+and unauthorized evidence. Live provider wiring and approvals remain
+outstanding. The Final Verifier, research-worker and assistant publication
+paths remain open.
 
 ### Next proposed work package (PROPOSED, not started)
 

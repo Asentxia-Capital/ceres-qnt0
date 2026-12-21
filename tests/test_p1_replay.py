@@ -1997,3 +1997,201 @@ class ReplayStateMachine(RuleBasedStateMachine):
 
 TestReplayStateMachine = ReplayStateMachine.TestCase
 TestReplayStateMachine = P1_REPLAY_05(TestReplayStateMachine)
+
+
+@P1_REPLAY_04
+def test_storage_replay_supports_macro_rate_without_exchange_calendar(
+    tmp_path: Path,
+) -> None:
+    from ceres_contracts.storage_contracts import value_body_digest
+    from ceres_features.models import RateObservation
+
+    event_time = local_to_utc_ns(
+        dt.date(2026, 6, 16),
+        "10:00",
+        ZoneInfo("America/New_York"),
+    )
+    available_time = event_time + 3
+    as_of = available_time + 100
+    entitlement = entitlement_registry()
+    contract = timestamp_contract().model_copy(update={"record_type": "rate"})
+    rate_body = RateObservation(
+        schema_version="1.0.0",
+        record_id="event:usd-rate-1",
+        revision=0,
+        canonical_symbol="USD",
+        rate_id="rate:usd",
+        value="0.05",
+        convention="annual-continuous-act-365f",
+    )
+    raw = rate_body.model_dump_json()
+    event = MarketEvent(
+        schema_version="1.0.0",
+        event_id="event:usd-rate-1",
+        correlation_id="corr:usd-rate-1",
+        event_type="macro",
+        source="synthetic-provider",
+        source_symbol="USD-RATE",
+        canonical_symbol="USD",
+        event_time_utc=event_time,
+        provider_time_utc=event_time + 1,
+        received_time_utc=event_time + 2,
+        available_time_utc=available_time,
+        sequence_number=1,
+        quality_state="green",
+        entitlement_policy="entitlement:synthetic-options",
+    )
+    rate_record = StorageRecord(
+        schema_version="1.0.0",
+        storage_layer="silver",
+        data_classification="normalized",
+        source=event.source,
+        record_type="rate",
+        record_id=event.event_id,
+        correlation_id=event.correlation_id,
+        source_symbol=event.source_symbol,
+        canonical_symbol=event.canonical_symbol,
+        sequence_number=event.sequence_number,
+        revision=0,
+        event_time_utc=event.event_time_utc,
+        provider_time_utc=event.provider_time_utc,
+        received_time_utc=event.received_time_utc,
+        available_time_utc=event.available_time_utc,
+        entitlement_policy=event.entitlement_policy,
+        payload_json=event.model_dump_json(),
+        value_body_json=raw,
+        value_body_sha256=value_body_digest(raw),
+    )
+    with ParquetSegmentStorage(tmp_path / "storage") as storage:
+        storage.write_segment((rate_record,), entitlement, as_of)
+
+    def rate_sentinel(context: ReplayEvaluationContext) -> SentinelEvaluationRequest:
+        ev = context.event
+        avail = ev.available_time_utc
+        feed = FeedDependencySignal(
+            schema_version="1.0.0",
+            dependency_id="dependency:feed",
+            source=ev.source,
+            canonical_symbol=ev.canonical_symbol,
+            source_time_utc=avail - 1,
+            evaluation_time_utc=avail,
+            connection_state="connected",
+            last_heartbeat_time_utc=avail - 1,
+            source_watermark=ev.sequence_number,
+            observations=(
+                FeedObservation(
+                    schema_version="1.0.0",
+                    event_id=ev.event_id,
+                    correlation_id=ev.correlation_id,
+                    source_symbol=ev.source_symbol,
+                    mapped_canonical_symbol=ev.canonical_symbol,
+                    event_time_utc=ev.event_time_utc,
+                    provider_time_utc=ev.provider_time_utc,
+                    received_time_utc=ev.received_time_utc,
+                    available_time_utc=avail,
+                    sequence_number=ev.sequence_number,
+                    source_watermark=ev.sequence_number,
+                    revision=0,
+                    correction=False,
+                    supersedes_event_id=None,
+                    bid="1.00",
+                    ask="1.01",
+                    bid_size="1",
+                    ask_size="1",
+                    evidence_refs=("fixture:rate",),
+                ),
+            ),
+            reference_quotes=(),
+            symbol_map_failure=None,
+            evidence_refs=("fixture:rate-feed",),
+        )
+        return SentinelEvaluationRequest(
+            schema_version="1.0.0",
+            evaluation_id="evaluation:rate",
+            correlation_id=ev.correlation_id,
+            code_version=context.code_version,
+            evaluation_time_utc=avail,
+            configuration=SentinelConfiguration(
+                schema_version="1.0.0",
+                configuration_id="configuration:rate",
+                required_dependencies=(
+                    DependencyRequirement(
+                        schema_version="1.0.0",
+                        dependency_id="dependency:feed",
+                        kind="provider-feed",
+                        source=ev.source,
+                        canonical_symbol=ev.canonical_symbol,
+                        expected_source_symbols=(ev.source_symbol,),
+                        expected_watermark_source="provider",
+                        expected_watermark=ev.sequence_number,
+                        evidence_refs=("fixture:rate-req",),
+                    ),
+                ),
+                thresholds=thresholds(),
+                amber_certainty_multiplier="0.5",
+            ),
+            feed_signals=(feed,),
+            recovery_evidence=(
+                recovery_evidence(
+                    "dependency:feed",
+                    avail,
+                    ev.sequence_number,
+                    hashlib.sha256(feed.model_dump_json().encode("utf-8")).hexdigest(),
+                ),
+            ),
+        )
+
+    engine = checkpoint_test_engine()
+    reader = DuckDBHistoryReader(StorageLayout(tmp_path / "storage"))
+    result = engine.run_storage(
+        reader,
+        layer="silver",
+        source="synthetic-provider",
+        record_type="rate",
+        available_from_utc=available_time,
+        available_to_utc=available_time,
+        entitlement=entitlement,
+        as_of_utc=as_of,
+        timestamp_contract=contract,
+        sentinel_request_factory=rate_sentinel,
+        event_time_gap_limit_ns=60_000_000_000,
+        replay_id="replay:macro-rate",
+    )
+    assert len(result.state.dispositions) == 1
+    assert "accepted" in result.state.dispositions[0].classifications
+    assert result.state.dispositions[0].storage_record == rate_record
+
+    # Non-rate exchange symbol without a registry calendar still fails closed.
+    bad_event = event.model_copy(
+        update={
+            "event_id": "event:unknown-symbol-1",
+            "event_type": "quote",
+            "canonical_symbol": "USD",
+        }
+    )
+    bad_record = rate_record.model_copy(
+        update={
+            "record_type": "quote",
+            "record_id": bad_event.event_id,
+            "payload_json": bad_event.model_dump_json(),
+            "value_body_json": None,
+            "value_body_sha256": None,
+        }
+    )
+    with pytest.raises(ReplayCheckpointError, match="calendar"):
+        engine.run(
+            (bad_record,),
+            replay_id="replay:bad-symbol",
+            source="synthetic-provider",
+            record_type="quote",
+            as_of_utc=as_of,
+            entitlement=entitlement,
+            timestamp_contract=timestamp_contract().model_copy(
+                update={"record_type": "quote"}
+            ),
+            sentinel_request_factory=sentinel_factory,
+            authorization=synthetic_authorization().model_copy(
+                update={"record_type": "quote"}
+            ),
+            event_time_gap_limit_ns=60_000_000_000,
+        )
