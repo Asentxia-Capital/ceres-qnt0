@@ -92,6 +92,19 @@ into `BridgeStore.set_plan_evidence`, reusing the exact original
   valid plan. Active-session progression tracking compares option quotes per
   contract `(expiry, strike, side)`, resets on a new 0DTE session date, and
   advances only after the full snapshot passes validation.
+- **Publication and read decision points:** During publication, the final
+  `verify_committed_records(..., verify_record_payloads=True,
+  stream_windows=stream_windows)` call inside `BridgeStore.set_plan_evidence`
+  under the commit lock is the authoritative publication decision point. It pins
+  one read-only SQLite WAL snapshot across the selected records and all four
+  build-cutoff stream windows: writes committed before that snapshot starts are
+  rejected, while concurrent writes committed after it is pinned cannot split
+  the four-stream check and are observed by later reads or refreshes. On HTTP
+  `GET /v1/spxw/plan`, the authoritative read decision point runs at
+  `decision_now = server_now_ns()` immediately before returning `status="ok"`,
+  checking rights, live clocks, and one read-only SQLite snapshot plus the
+  selected Parquet segment files without replaying storage or rescanning all
+  four streams.
 - **Known limitations:** When `feature_config=None`,
   `max_retained_observations_per_stream` defaults to
   `max(128, expected_bars + 32)` on the shared `SPXW` `option-quote` stream;

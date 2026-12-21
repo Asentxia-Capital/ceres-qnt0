@@ -57,7 +57,7 @@ from .plan_evidence import (
     PlanEvidenceRefusal,
     build_verified_plan_inputs,
 )
-from .store import BridgeStore
+from .store import BridgeStore, PlanStreamWindow, _validate_effective_cutoff
 
 _REQUIRED_STREAM_TYPES: dict[str, str] = {
     "option-quotes": "option-quote",
@@ -259,6 +259,84 @@ def _authorize_planned_sources(
     if pre_replay_authorizer is not None:
         pre_replay_authorizer(planned)
     return planned
+
+
+def _highest_visible_revisions(
+    replay_results: tuple[ReplayResult, ...],
+    *,
+    as_of_utc: int,
+) -> dict[tuple[str, str, str], int]:
+    """Track highest committed revision visible at ``as_of_utc`` from replay.
+
+    Checked before relying on the bounded admission log so a committed, visible
+    correction skipped by admission (for example, a bodyless correction) cannot
+    silently leave an older revision selected.
+    """
+    highest: dict[tuple[str, str, str], int] = {}
+    for result in replay_results:
+        for disposition in result.state.dispositions:
+            record = disposition.storage_record
+            if record.available_time_utc > as_of_utc:
+                continue
+            key = (record.source, record.record_type, record.record_id)
+            previous = highest.get(key, -1)
+            if record.revision > previous:
+                highest[key] = record.revision
+    return highest
+
+
+def _reject_unprovably_irrelevant_bodyless(
+    replay_results: tuple[ReplayResult, ...],
+    *,
+    selected_spot: AdmittedObservation,
+    selected_rate: AdmittedObservation,
+    streams: SpxwPlanStreams,
+    as_of_utc: int,
+) -> None:
+    """Refuse visible bodyless records that could affect plan selection.
+
+    Option-quote strike/expiry/right and bar start/end intervals exist only in
+    ``value_body_json``, so any visible bodyless record on the SPXW option-quote
+    or SPX bar stream cannot be proven irrelevant. On the SPX spot and USD rate
+    streams, a visible bodyless record at or after the selected recency key
+    cannot be ruled out from displacing the selected observation. Records on
+    unrelated canonical symbols (for example ``SPY``) are provably ignored.
+    """
+    option_stream = (streams.option_quotes.source, "SPXW", "option-quote")
+    bar_stream = (streams.bars.source, "SPX", "bar")
+    spot_stream = (streams.spot.source, "SPX", "index-level")
+    rate_stream = (streams.rate.source, "USD", "rate")
+    spot_key = _recency_key(selected_spot)
+    rate_key = _recency_key(selected_rate)
+
+    for result in replay_results:
+        for disposition in result.state.dispositions:
+            record = disposition.storage_record
+            if record.available_time_utc > as_of_utc:
+                continue
+            if (
+                record.value_body_json is not None
+                and record.value_body_sha256 is not None
+            ):
+                continue
+            stream_tuple = (
+                record.source,
+                record.canonical_symbol,
+                record.record_type,
+            )
+            if stream_tuple in (option_stream, bar_stream):
+                raise PlanEvidenceRefusal("provenance-unverified")
+            rec_key = (
+                record.event_time_utc,
+                record.available_time_utc,
+                record.sequence_number,
+                record.revision,
+                record.record_id,
+            )
+            if stream_tuple == spot_stream and rec_key >= spot_key:
+                raise PlanEvidenceRefusal("provenance-unverified")
+            if stream_tuple == rate_stream and rec_key >= rate_key:
+                raise PlanEvidenceRefusal("provenance-unverified")
 
 
 def _index_original_records(
@@ -522,7 +600,7 @@ def _validate_evidence_at_as_of(
         raise PlanEvidenceRefusal("levels-unavailable")
 
 
-def build_spxw_plan_evidence(
+def _build_spxw_plan_evidence_with_windows(
     *,
     reader: DuckDBHistoryReader,
     replay_engine: ReplayEngine,
@@ -536,15 +614,7 @@ def build_spxw_plan_evidence(
     replay_id_prefix: str = "replay:spxw-plan",
     feature_config: FeatureEngineConfig | None = None,
     _pre_replay_authorizer: Callable[[tuple[SourceInput, ...]], None] | None = None,
-) -> PlanEvidence:
-    """Read, replay, admit, and bind committed Silver records into ``PlanEvidence``.
-
-    Checks purpose authorization before replay, snapshots all four stream
-    manifest fingerprints before and after the combined read, deterministically
-    selects active observations without silent fallback, and reuses the exact
-    original ``StorageRecord`` instances in ``PlanEvidence.observations()``
-    order.
-    """
+) -> tuple[PlanEvidence, tuple[PlanStreamWindow, ...]]:
     if right not in {"call", "put"}:
         raise PlanEvidenceRefusal("evidence-contract-mismatch")
     if strike is not None and (not isinstance(strike, Decimal) or strike <= 0):
@@ -647,6 +717,7 @@ def build_spxw_plan_evidence(
     else:
         config = feature_config
 
+    highest_revisions = _highest_visible_revisions(replay_results, as_of_utc=as_of_utc)
     batch = admit(replay_results, bodies=None, as_of_utc=as_of_utc, config=config)
     original_records = _index_original_records(replay_results)
 
@@ -660,6 +731,19 @@ def build_spxw_plan_evidence(
     )
 
     selected_obs = (call, put, spot, rate, *bars)
+    for obs in selected_obs:
+        rev_key = (obs.stream.source, obs.stream.record_type, obs.record_id)
+        highest_rev = highest_revisions.get(rev_key)
+        if highest_rev is not None and obs.revision < highest_rev:
+            raise PlanEvidenceRefusal("evidence-superseded")
+    _reject_unprovably_irrelevant_bodyless(
+        replay_results,
+        selected_spot=spot,
+        selected_rate=rate,
+        streams=streams,
+        as_of_utc=as_of_utc,
+    )
+
     try:
         verified_obs = require_committed_provenance(selected_obs)
     except FeatureIntegrityError as error:
@@ -704,6 +788,57 @@ def build_spxw_plan_evidence(
             rth_end=rth_end,
             as_of_utc=as_of_utc,
         )
+    stream_windows = tuple(
+        PlanStreamWindow(
+            source=item.spec.source,
+            record_type=item.spec.record_type,
+            available_from_utc=item.available_from_utc,
+            available_to_utc=as_of_utc,
+            manifest_sha256=fingerprints_before[item.name],
+        )
+        for item in resolved
+    )
+    return evidence, stream_windows
+
+
+def build_spxw_plan_evidence(
+    *,
+    reader: DuckDBHistoryReader,
+    replay_engine: ReplayEngine,
+    streams: SpxwPlanStreams,
+    entitlements: EntitlementRegistry,
+    sentinel_request_factory: SentinelRequestFactory,
+    as_of_utc: int,
+    right: Literal["call", "put"],
+    purpose_policy: PurposePolicyExtension | None = None,
+    strike: Decimal | None = None,
+    replay_id_prefix: str = "replay:spxw-plan",
+    feature_config: FeatureEngineConfig | None = None,
+    _pre_replay_authorizer: Callable[[tuple[SourceInput, ...]], None] | None = None,
+) -> PlanEvidence:
+    """Read, replay, admit, and bind committed Silver records into ``PlanEvidence``.
+
+    Checks purpose authorization before replay, snapshots all four stream
+    manifest fingerprints before and after the combined read, checks replay
+    dispositions for superseding revisions before relying on the bounded
+    admission log, deterministically selects active observations without silent
+    fallback, and reuses the exact original ``StorageRecord`` instances in
+    ``PlanEvidence.observations()`` order.
+    """
+    evidence, _windows = _build_spxw_plan_evidence_with_windows(
+        reader=reader,
+        replay_engine=replay_engine,
+        streams=streams,
+        entitlements=entitlements,
+        sentinel_request_factory=sentinel_request_factory,
+        as_of_utc=as_of_utc,
+        right=right,
+        purpose_policy=purpose_policy,
+        strike=strike,
+        replay_id_prefix=replay_id_prefix,
+        feature_config=feature_config,
+        _pre_replay_authorizer=_pre_replay_authorizer,
+    )
     return evidence
 
 
@@ -722,33 +857,38 @@ def publish_spxw_plan_evidence(
     replay_id_prefix: str = "replay:spxw-plan",
     feature_config: FeatureEngineConfig | None = None,
 ) -> PlanEvidence:
-    """Refresh ``store`` from committed Silver storage with refresh-tied guards.
+    """Refresh ``store`` from committed Silver storage with selective invalidation.
 
-    Does not modify ``store`` sentinel state. Confirmed failures suppress the
-    previous plan only if no newer refresh has already published. Rejected
-    older submissions never overwrite or suppress a newer valid plan.
+    Validates the single effective cutoff before allocating a refresh ID or
+    touching publication/suppression state. Does not modify ``store`` sentinel
+    state. On failure, suppresses an already-published plan only when the
+    store's authoritative permissions at current server time fail or the served
+    plan's own committed records/segments are corrected or corrupted.
     """
+    effective_as_of = _validate_effective_cutoff(as_of_utc)
     refresh_id = store.begin_plan_refresh()
     effective_entitlements = (
         entitlements if entitlements is not None else store.entitlements
     )
     if effective_entitlements is None:
-        store.suppress_plan(
-            "purpose-unauthorized", refresh_id=refresh_id, as_of_utc=as_of_utc
+        store.invalidate_plan_on_failure(
+            "purpose-unauthorized",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
         )
         raise PermissionError("use refused: entitlement-missing")
     effective_policy = (
         purpose_policy if purpose_policy is not None else store.purpose_policy
     )
     try:
-        evidence = build_spxw_plan_evidence(
+        evidence, stream_windows = _build_spxw_plan_evidence_with_windows(
             reader=reader,
             replay_engine=replay_engine,
             streams=streams,
             entitlements=effective_entitlements,
             purpose_policy=effective_policy,
             sentinel_request_factory=sentinel_request_factory,
-            as_of_utc=as_of_utc,
+            as_of_utc=effective_as_of,
             right=right,
             strike=strike,
             replay_id_prefix=replay_id_prefix,
@@ -758,13 +898,17 @@ def publish_spxw_plan_evidence(
             ),
         )
     except (PermissionError, StorageEntitlementError):
-        store.suppress_plan(
-            "purpose-unauthorized", refresh_id=refresh_id, as_of_utc=as_of_utc
+        store.invalidate_plan_on_failure(
+            "purpose-unauthorized",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
         )
         raise
     except (StorageReadError, FeatureIntegrityError):
-        store.suppress_plan(
-            "provenance-unverified", refresh_id=refresh_id, as_of_utc=as_of_utc
+        store.invalidate_plan_on_failure(
+            "provenance-unverified",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
         )
         raise
     except ReplayCheckpointError as error:
@@ -775,10 +919,24 @@ def publish_spxw_plan_evidence(
             reason = "evidence-not-yet-available"
         else:
             reason = "provenance-unverified"
-        store.suppress_plan(reason, refresh_id=refresh_id, as_of_utc=as_of_utc)
+        store.invalidate_plan_on_failure(
+            reason,
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
         raise
     except PlanEvidenceRefusal as error:
-        store.suppress_plan(str(error), refresh_id=refresh_id, as_of_utc=as_of_utc)
+        store.invalidate_plan_on_failure(
+            str(error),
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
         raise
-    store.set_plan_evidence(evidence, refresh_id=refresh_id, as_of_utc=as_of_utc)
+    store.set_plan_evidence(
+        evidence,
+        refresh_id=refresh_id,
+        as_of_utc=effective_as_of,
+        reader=reader,
+        stream_windows=stream_windows,
+    )
     return evidence

@@ -422,9 +422,11 @@ def _sentinel_factory(context: ReplayEvaluationContext) -> SentinelEvaluationReq
         evidence_refs=("fixture:quote",),
     )
     observations.append(obs)
+    feed_dep_id = f"dependency:feed-{event.canonical_symbol}"
+    session_dep_id = f"dependency:session-{event.canonical_symbol}"
     feed = FeedDependencySignal(
         schema_version="1.0.0",
-        dependency_id="dependency:feed",
+        dependency_id=feed_dep_id,
         source=event.source,
         canonical_symbol=event.canonical_symbol,
         source_time_utc=available - 1,
@@ -440,7 +442,7 @@ def _sentinel_factory(context: ReplayEvaluationContext) -> SentinelEvaluationReq
     required = [
         DependencyRequirement(
             schema_version="1.0.0",
-            dependency_id="dependency:feed",
+            dependency_id=feed_dep_id,
             kind="provider-feed",
             source=event.source,
             canonical_symbol=event.canonical_symbol,
@@ -466,7 +468,7 @@ def _sentinel_factory(context: ReplayEvaluationContext) -> SentinelEvaluationReq
     sessions = ()
     if context.storage_record.record_type != "rate":
         session = session_signal(
-            dependency_id="dependency:session",
+            dependency_id=session_dep_id,
             source="registry",
             canonical_symbol=event.canonical_symbol,
             registry=context.registry,
@@ -476,7 +478,7 @@ def _sentinel_factory(context: ReplayEvaluationContext) -> SentinelEvaluationReq
         required.append(
             DependencyRequirement(
                 schema_version="1.0.0",
-                dependency_id="dependency:session",
+                dependency_id=session_dep_id,
                 kind="session",
                 source="registry",
                 canonical_symbol=event.canonical_symbol,
@@ -961,14 +963,52 @@ def test_cross_stream_change_between_reads_suppresses_previous_plan(
     with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
         _publish(store, root, engine)
 
+    # An ordinary new rev=0 tick arriving mid-read aborts the torn refresh
+    # while leaving the uncorrupted, uncorrected prior plan visible.
+    still_ok = _get_plan(app)
+    assert still_ok.status == "ok"
+
+    engine.run_storage = original_run_storage  # type: ignore[method-assign]
+    updated = _publish(store, root, engine)
+    assert updated.spot.record_id == "event:spot-2"
+    assert _get_plan(app).status == "ok"
+
+    # A mid-read correction (revision=1) on the currently served spot record
+    # invalidates the served plan and withholds it on HTTP GET.
+    corr_injected = {"done": False}
+
+    def drift_with_correction(*args, **kwargs):
+        result = original_run_storage(*args, **kwargs)
+        if kwargs.get("record_type") == "option-quote" and not corr_injected["done"]:
+            corr_injected["done"] = True
+            spot_corr = _committed_record(
+                make_index_level_body(
+                    record_id="event:spot-2",
+                    revision=1,
+                    level=str(_SPOT + Decimal("3")),
+                ),
+                source=_LIVE_SOURCE,
+                record_type="index-level",
+                canonical_symbol="SPX",
+                entitlement_policy=_LIVE_POLICY,
+                record_id="event:spot-2",
+                revision=1,
+                event_time_utc=NOW - 9,
+                available_time_utc=NOW - 2,
+                sequence_number=3,
+            )
+            with ParquetSegmentStorage(root) as storage:
+                storage.write_segment((spot_corr,), ents, NOW)
+        return result
+
+    engine.run_storage = drift_with_correction  # type: ignore[method-assign]
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
+        _publish(store, root, engine)
     refused = _get_plan(app)
     assert refused.status == "refused"
     assert refused.reason == "evidence-superseded"
     assert refused.plan is None
-
     engine.run_storage = original_run_storage  # type: ignore[method-assign]
-    _publish(store, root, engine)
-    assert _get_plan(app).status == "ok"
 
 
 def test_refresh_race_a_fails_after_b_publishes_keeps_b_and_rechecks_auth(
@@ -1046,19 +1086,24 @@ def test_modified_evidence_suppresses_prior_plan_and_refuses_http(
     evidence = _publish(store, root, engine)
     assert _get_plan(app).status == "ok"
 
-    # Post-admission tamper on a bound observation body fails at HTTP read time
-    # and does not advance active-session revision tracking.
+    # Post-admission tamper on a bound observation body is rejected directly
+    # without hiding the valid plan or advancing active-session revision tracking.
     tampered_body = evidence.spot.body.model_copy(
         update={"level": _SPOT + Decimal("15")}
     )
     tampered_spot = evidence.spot.model_copy(
         update={"revision": 5, "body": tampered_body}
     )
-    store.set_plan_evidence(replace(evidence, spot=tampered_spot))
-    resp = _get_plan(app)
-    assert resp.status == "refused"
-    assert resp.reason == "provenance-unverified"
-    assert resp.plan is None
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(
+            replace(evidence, spot=tampered_spot),
+            as_of_utc=NOW,
+            reader=reader,
+        )
+    still_ok = _get_plan(app)
+    assert still_ok.status == "ok"
+    assert still_ok.correlation_id == evidence.call.correlation_id
 
     # Re-publishing the original revision=0 snapshot still succeeds because
     # failed revision=5 did not advance _plan_revisions.
@@ -1105,7 +1150,7 @@ def test_future_evidence_excluded_at_cutoff_and_refused_on_http(
     assert _get_plan(app).status == "refused"
 
     # Build genuine committed future evidence at future_as_of, then submit while
-    # server clock is still NOW -> HTTP refuses evidence-not-yet-available.
+    # server clock is still NOW -> rejected as evidence-not-yet-available.
     reader = DuckDBHistoryReader(StorageLayout(root))
     future_ev = build_spxw_plan_evidence(
         reader=reader,
@@ -1117,10 +1162,10 @@ def test_future_evidence_excluded_at_cutoff_and_refused_on_http(
         as_of_utc=future_as_of,
         right="call",
     )
-    store.set_plan_evidence(future_ev)
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        store.set_plan_evidence(future_ev, reader=reader)
     resp = _get_plan(app)
     assert resp.status == "refused"
-    assert resp.reason == "evidence-not-yet-available"
     assert resp.plan is None
 
 
@@ -1168,21 +1213,23 @@ def test_superseded_evidence_and_rejected_older_submission(
     assert _get_plan(app).correlation_id == ev_v2.call.correlation_id
 
     # Submitting older ev_v1 must NOT overwrite or suppress P2.
+    reader = DuckDBHistoryReader(StorageLayout(root))
     with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
-        store.set_plan_evidence(ev_v1)
+        store.set_plan_evidence(ev_v1, reader=reader)
     still_ok = _get_plan(app)
     assert still_ok.status == "ok"
     assert still_ok.correlation_id == ev_v2.call.correlation_id
 
     # Pairing superseded ev_v1 StorageRecord with admitted ev_v2 observation
-    # fails provenance verification on HTTP read.
-    store.set_plan_evidence(
-        replace(ev_v2, records=(seeded["option_quotes"][0], *ev_v2.records[1:]))
-    )
-    mismatch = _get_plan(app)
-    assert mismatch.status == "refused"
-    assert mismatch.reason == "provenance-unverified"
-    assert mismatch.plan is None
+    # is rejected without hiding P2.
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(
+            replace(ev_v2, records=(seeded["option_quotes"][0], *ev_v2.records[1:])),
+            as_of_utc=NOW,
+            reader=reader,
+        )
+    assert _get_plan(app).status == "ok"
+    assert _get_plan(app).correlation_id == ev_v2.call.correlation_id
 
     # Restore valid ev_v2 and verify in-flight HTTP supersession.
     _publish(store, root, engine)
@@ -1271,6 +1318,10 @@ def test_unauthorized_refresh_never_reaches_builders_and_suppresses_prior_plan(
     def fail_called(*_args, **_kwargs):
         pytest.fail("denied refresh reached replay or plan builder")
 
+    orig_run_storage = engine.run_storage
+    orig_build_verified = pe_mod.build_verified_plan_inputs
+    orig_build_plan = bridge_store.build_spxw_intraday_plan
+
     monkeypatch.setattr(engine, "run_storage", fail_called)
     monkeypatch.setattr(pe_mod, "build_verified_plan_inputs", fail_called)
     monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", fail_called)
@@ -1301,6 +1352,24 @@ def test_unauthorized_refresh_never_reaches_builders_and_suppresses_prior_plan(
             purpose_policy=denied_policy,
         )
 
+    # Restore builders before checking HTTP GET on the still-authorized plan.
+    monkeypatch.setattr(engine, "run_storage", orig_run_storage)
+    monkeypatch.setattr(pe_mod, "build_verified_plan_inputs", orig_build_verified)
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", orig_build_plan)
+
+    # Candidate permission overrides must NOT hide a plan the store still authorizes.
+    still_authorized = _get_plan(app)
+    assert still_authorized.status == "ok"
+
+    # When the store's own authoritative rights fail, the plan IS withheld
+    # and the denied refresh still never reaches replay or builders.
+    monkeypatch.setattr(engine, "run_storage", fail_called)
+    monkeypatch.setattr(pe_mod, "build_verified_plan_inputs", fail_called)
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", fail_called)
+    store._entitlements = denied_ents
+    store._purpose_policy = denied_policy
+    with pytest.raises((PermissionError, StorageEntitlementError)):
+        _publish(store, root, engine)
     refused = _get_plan(app)
     assert refused.status == "refused"
     assert refused.reason == "purpose-unauthorized"
@@ -1384,6 +1453,8 @@ def test_deterministic_atm_selection_and_no_silent_fallback(tmp_path: Path) -> N
 
     # Sub-case B: a newer GREEN crossed call quote must refuse with
     # evidence-contract-mismatch instead of falling back to the earlier valid quote.
+    # On an already-published store whose served quote is uncorrupted/uncorrected,
+    # the valid prior plan remains visible; on a fresh store HTTP GET refuses.
     crossed_root = tmp_path / "crossed_storage"
     _seed_storage(crossed_root, ents, quote_event_time=NOW - 10)
     crossed_store = _make_store(ents)
@@ -1416,7 +1487,12 @@ def test_deterministic_atm_selection_and_no_silent_fallback(tmp_path: Path) -> N
 
     with pytest.raises(PlanEvidenceRefusal, match="evidence-contract-mismatch"):
         _publish(crossed_store, crossed_root, engine)
-    refused = _get_plan(crossed_app)
+    assert _get_plan(crossed_app).status == "ok"
+    fresh_crossed_store = _make_store(ents)
+    fresh_crossed_app = create_app(environment={}, store=fresh_crossed_store)
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-contract-mismatch"):
+        _publish(fresh_crossed_store, crossed_root, engine)
+    refused = _get_plan(fresh_crossed_app)
     assert refused.status == "refused"
     assert refused.reason == "evidence-contract-mismatch"
     assert refused.plan is None
@@ -1640,4 +1716,982 @@ def test_validate_as_of_utc_matches_nanosecond_timestamp_contract() -> None:
 
     for valid in (0, 2**63 - 1):
         assert _validate_as_of_utc(valid) == valid
+        _ServerClock.instant = max(NOW, valid)
         assert store.suppress_plan("provenance-unverified", as_of_utc=valid) is True
+    _ServerClock.instant = NOW
+
+
+def test_bodyless_spxw_quote_and_correction_refuse(
+    tmp_path: Path,
+) -> None:
+    ents = _entitlements()
+    engine = _make_engine()
+
+    # Sub-case A: a visible bodyless SPXW option-quote with a new record_id
+    # cannot be proven irrelevant to ATM selection and must refuse.
+    new_id_root = tmp_path / "new_id_bodyless"
+    _seed_storage(new_id_root, ents)
+    new_id_store = _make_store(ents)
+    new_id_app = create_app(environment={}, store=new_id_store)
+    bodyless_new = make_storage_record(
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:spxw-bodyless",
+        revision=0,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW - 5,
+        sequence_number=3,
+        correlation_id="corr:spxw-bodyless-r0",
+    )
+    assert bodyless_new.value_body_json is None
+    assert bodyless_new.value_body_sha256 is None
+    with ParquetSegmentStorage(new_id_root) as storage:
+        storage.write_segment((bodyless_new,), ents, NOW)
+
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        _publish(new_id_store, new_id_root, engine)
+    new_id_refused = _get_plan(new_id_app)
+    assert new_id_refused.status == "refused"
+    assert new_id_refused.reason == "provenance-unverified"
+    assert new_id_refused.plan is None
+
+    # Sub-case B: a visible bodyless revision=1 correction on the selected quote
+    # (event:call) must refuse as superseded even though admission skips it.
+    corr_root = tmp_path / "corr_bodyless"
+    _seed_storage(corr_root, ents)
+    corr_store = _make_store(ents)
+    corr_app = create_app(environment={}, store=corr_store)
+    _publish(corr_store, corr_root, engine)
+    assert _get_plan(corr_app).status == "ok"
+
+    bodyless_corr = make_storage_record(
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:call",
+        revision=1,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW - 4,
+        sequence_number=3,
+        correlation_id="corr:event:call-r1",
+    )
+    assert bodyless_corr.value_body_json is None
+    assert bodyless_corr.value_body_sha256 is None
+    with ParquetSegmentStorage(corr_root) as storage:
+        storage.write_segment((bodyless_corr,), ents, NOW)
+
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
+        _publish(corr_store, corr_root, engine)
+    refused = _get_plan(corr_app)
+    assert refused.status == "refused"
+    assert refused.reason == "evidence-superseded"
+    assert refused.plan is None
+
+
+def test_unrelated_symbol_bodyless_quote_does_not_block_valid_spxw_plan(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "storage"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    spy_bodyless = make_storage_record(
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPY",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:spy-bodyless",
+        revision=0,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW - 5,
+        sequence_number=3,
+        correlation_id="corr:spy-bodyless-r0",
+    )
+    assert spy_bodyless.value_body_json is None
+    assert spy_bodyless.value_body_sha256 is None
+    with ParquetSegmentStorage(root) as storage:
+        storage.write_segment((spy_bodyless,), ents, NOW)
+
+    evidence = _publish(store, root, engine)
+    assert evidence.call.record_id == "event:call"
+    ok = _get_plan(app)
+    assert ok.status == "ok"
+    assert ok.plan is not None
+    assert ok.correlation_id == evidence.call.correlation_id
+
+
+def test_late_selection_changing_option_quote_in_single_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ceres_bridge import store as bridge_store
+    from ceres_contracts.storage_sqlite import SqliteStorage
+
+    ents = _entitlements()
+    engine = _make_engine()
+    c_bid, c_ask, _, _ = _quote_pair()
+
+    def _late_call(record_id: str) -> StorageRecord:
+        return _committed_record(
+            make_option_quote_body(
+                record_id=record_id,
+                revision=0,
+                option_right="call",
+                strike=str(_SPOT),
+                expiration_date="2026-12-15",
+                bid=str(c_bid + Decimal("0.03")),
+                ask=str(c_ask + Decimal("0.03")),
+            ),
+            source=_LIVE_SOURCE,
+            record_type="option-quote",
+            canonical_symbol="SPXW",
+            entitlement_policy=_LIVE_POLICY,
+            record_id=record_id,
+            revision=0,
+            event_time_utc=NOW - 9,
+            available_time_utc=NOW - 1,
+            sequence_number=3,
+        )
+
+    # Sub-case 1: selection-changing quote with new record_id committed after
+    # builder's fingerprints_after check and before the publication snapshot.
+    root_pre = tmp_path / "late_before_pub_snapshot"
+    _seed_storage(root_pre, ents)
+    store_pre = _make_store(ents)
+    app_pre = create_app(environment={}, store=store_pre)
+    orig_set = store_pre.set_plan_evidence
+    injected_pre = {"done": False}
+
+    def inject_before_store_commit(*args, **kwargs):
+        if not injected_pre["done"]:
+            injected_pre["done"] = True
+            with ParquetSegmentStorage(root_pre) as storage:
+                storage.write_segment((_late_call("event:call-late-5000"),), ents, NOW)
+        return orig_set(*args, **kwargs)
+
+    store_pre.set_plan_evidence = inject_before_store_commit  # type: ignore[method-assign]
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
+        _publish(store_pre, root_pre, engine)
+    resp_pre = _get_plan(app_pre)
+    assert resp_pre.status == "refused"
+    assert resp_pre.reason == "evidence-superseded"
+    assert resp_pre.plan is None
+
+    # Sub-case 2: race reproduced INSIDE the final check after first validation
+    # snapshot, verifying selected records + all 4 streams run in 1 snapshot.
+    root_final = tmp_path / "late_inside_final_check"
+    _seed_storage(root_final, ents)
+    store_final = _make_store(ents)
+    app_final = create_app(environment={}, store=store_final)
+
+    orig_build_plan = bridge_store.build_spxw_intraday_plan
+    orig_read_snapshot = SqliteStorage.read_snapshot
+    injected_final = {"done": False}
+    final_snapshot_count = {"count": 0}
+
+    def build_then_commit_late_quote(*args, **kwargs):
+        result = orig_build_plan(*args, **kwargs)
+        if not injected_final["done"]:
+            injected_final["done"] = True
+            with ParquetSegmentStorage(root_final) as storage:
+                storage.write_segment((_late_call("event:call-race-final"),), ents, NOW)
+            final_snapshot_count["count"] = 0
+        return result
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def counting_read_snapshot(self):
+        if injected_final["done"]:
+            final_snapshot_count["count"] += 1
+        with orig_read_snapshot(self) as snap:
+            yield snap
+
+    monkeypatch.setattr(
+        bridge_store, "build_spxw_intraday_plan", build_then_commit_late_quote
+    )
+    monkeypatch.setattr(SqliteStorage, "read_snapshot", counting_read_snapshot)
+
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
+        _publish(store_final, root_final, engine)
+
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", orig_build_plan)
+    monkeypatch.setattr(SqliteStorage, "read_snapshot", orig_read_snapshot)
+
+    assert injected_final["done"] is True
+    assert final_snapshot_count["count"] == 1
+    resp_final = _get_plan(app_final)
+    assert resp_final.status == "refused"
+    assert resp_final.reason == "evidence-superseded"
+    assert resp_final.plan is None
+
+
+def test_final_publication_snapshot_pins_all_four_stream_reads_across_writer_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    from ceres_bridge import store as bridge_store
+    from ceres_contracts.storage_sqlite import SqliteStorage
+
+    root = tmp_path / "storage"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    c_bid, c_ask, _, _ = _quote_pair()
+    after_pin_call = _committed_record(
+        make_option_quote_body(
+            record_id="event:call-after-pin",
+            revision=0,
+            option_right="call",
+            strike=str(_SPOT),
+            expiration_date="2026-12-15",
+            bid=str(c_bid + Decimal("0.04")),
+            ask=str(c_ask + Decimal("0.04")),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:call-after-pin",
+        revision=0,
+        event_time_utc=NOW - 9,
+        available_time_utc=NOW - 1,
+        sequence_number=3,
+    )
+
+    orig_build_plan = bridge_store.build_spxw_intraday_plan
+    orig_read_snapshot = SqliteStorage.read_snapshot
+    orig_fp_in_snap = DuckDBHistoryReader._manifest_fingerprint_in_snapshot
+
+    in_final_check = {"active": False}
+    final_snapshot_entries = {"count": 0}
+    seen_windows: list[tuple[str | None, int, tuple[str, ...]]] = []
+    writer_state: dict[str, object] = {"committed": False, "checking_fresh": False}
+
+    def mark_final_check(*args, **kwargs):
+        result = orig_build_plan(*args, **kwargs)
+        in_final_check["active"] = True
+        return result
+
+    @contextmanager
+    def counting_read_snapshot(self):
+        if in_final_check["active"] and not writer_state["checking_fresh"]:
+            final_snapshot_entries["count"] += 1
+        with orig_read_snapshot(self) as snap:
+            yield snap
+
+    def wrapped_fp_in_snapshot(
+        self,
+        manifest,
+        layer,
+        source,
+        *,
+        available_from_utc,
+        available_to_utc,
+        record_type=None,
+    ):
+        if in_final_check["active"] and not writer_state["checking_fresh"]:
+            seg_ids = tuple(entry.segment_id for entry in manifest.segment_manifest())
+            seen_windows.append((record_type, id(manifest), seg_ids))
+        result = orig_fp_in_snap(
+            self,
+            manifest,
+            layer,
+            source,
+            available_from_utc=available_from_utc,
+            available_to_utc=available_to_utc,
+            record_type=record_type,
+        )
+        if (
+            in_final_check["active"]
+            and record_type == "option-quote"
+            and not writer_state["committed"]
+        ):
+            writer_state["committed"] = True
+            with ParquetSegmentStorage(root) as writer:
+                writer.write_segment((after_pin_call,), ents, NOW)
+            # Confirm an independent reader sees the committed quote immediately.
+            writer_state["checking_fresh"] = True
+            try:
+                fresh_reader = DuckDBHistoryReader(StorageLayout(root))
+                fresh_sha = fresh_reader.manifest_fingerprint(
+                    "silver",
+                    source,
+                    available_from_utc=available_from_utc,
+                    available_to_utc=available_to_utc,
+                    record_type="option-quote",
+                )
+            finally:
+                writer_state["checking_fresh"] = False
+            writer_state["fresh_sha"] = fresh_sha
+            writer_state["pinned_sha"] = result
+        return result
+
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", mark_final_check)
+    monkeypatch.setattr(SqliteStorage, "read_snapshot", counting_read_snapshot)
+    monkeypatch.setattr(
+        DuckDBHistoryReader,
+        "_manifest_fingerprint_in_snapshot",
+        wrapped_fp_in_snapshot,
+    )
+
+    published = _publish(store, root, engine)
+
+    monkeypatch.setattr(bridge_store, "build_spxw_intraday_plan", orig_build_plan)
+    monkeypatch.setattr(SqliteStorage, "read_snapshot", orig_read_snapshot)
+    monkeypatch.setattr(
+        DuckDBHistoryReader,
+        "_manifest_fingerprint_in_snapshot",
+        orig_fp_in_snap,
+    )
+
+    assert writer_state["committed"] is True
+    assert writer_state["fresh_sha"] != writer_state["pinned_sha"]
+    assert final_snapshot_entries["count"] == 1
+    assert [row[0] for row in seen_windows] == [
+        "option-quote",
+        "index-level",
+        "rate",
+        "bar",
+    ]
+    assert len({row[1] for row in seen_windows}) == 1
+    assert len({row[2] for row in seen_windows}) == 1
+    assert published.call.record_id == "event:call"
+    ok = _get_plan(app)
+    assert ok.status == "ok"
+    assert ok.correlation_id == published.call.correlation_id
+
+    # Next refresh observes the separately committed quote.
+    next_ev = _publish(store, root, engine)
+    assert next_ev.call.record_id == "event:call-after-pin"
+    next_ok = _get_plan(app)
+    assert next_ok.status == "ok"
+    assert next_ok.correlation_id == after_pin_call.correlation_id
+
+
+def test_direct_store_rejects_evidence_after_supplied_cutoff(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "storage"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    p0 = _publish(store, root, engine, as_of_utc=NOW - 5)
+    assert _get_plan(app).status == "ok"
+
+    c_bid, c_ask, _, _ = _quote_pair()
+    call_later = _committed_record(
+        make_option_quote_body(
+            record_id="event:call-2",
+            revision=0,
+            option_right="call",
+            strike=str(_SPOT),
+            expiration_date="2026-12-15",
+            bid=str(c_bid + Decimal("0.01")),
+            ask=str(c_ask + Decimal("0.01")),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:call-2",
+        revision=0,
+        event_time_utc=NOW - 9,
+        available_time_utc=NOW - 2,
+        sequence_number=3,
+    )
+    with ParquetSegmentStorage(root) as storage:
+        storage.write_segment((call_later,), ents, NOW)
+
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    ev_later = build_spxw_plan_evidence(
+        reader=reader,
+        replay_engine=engine,
+        streams=_streams(),
+        entitlements=ents,
+        purpose_policy=_purpose_policy(ents),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+    assert ev_later.call.available_time_utc == NOW - 2
+
+    state_before = (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+        store._plan,
+        dict(store._plan_revisions),
+        dict(store._plan_stream_sequences),
+    )
+
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        store.set_plan_evidence(ev_later, as_of_utc=NOW - 3, reader=reader)
+
+    assert (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+        store._plan,
+        dict(store._plan_revisions),
+        dict(store._plan_stream_sequences),
+    ) == state_before
+    still_ok = _get_plan(app)
+    assert still_ok.status == "ok"
+    assert still_ok.correlation_id == p0.call.correlation_id
+
+    empty_store = _make_store(ents)
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        empty_store.set_plan_evidence(ev_later, as_of_utc=NOW - 3, reader=reader)
+    assert empty_store._plan is None
+    assert empty_store._next_plan_refresh_id == 0
+
+
+def test_storage_verification_at_publish_and_get(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ceres_bridge import store as bridge_store
+    from ceres_bridge.governance import SourceInput
+    from ceres_ranking import SpxwIntradayInputs
+
+    def _legacy_inputs() -> SpxwIntradayInputs:
+        c_bid, c_ask, _, _ = _quote_pair()
+        return SpxwIntradayInputs(
+            sentinel="GREEN",
+            feed="fresh",
+            as_of_utc=NOW,
+            source_time_utc=NOW - 10,
+            correlation_id="corr:legacy",
+            right="call",
+            strike=_SPOT,
+            spot=_SPOT,
+            forward=_SPOT,
+            rate=_RATE,
+            bid=c_bid,
+            ask=c_ask,
+            session_low=Decimal("4990"),
+            session_high=Decimal("5010"),
+            atr=Decimal("10"),
+        )
+
+    # 1. Unverified submissions and legacy set_plan cannot hide a verified plan.
+    root = tmp_path / "unverified"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    p1 = _publish(store, root, engine)
+    assert _get_plan(app).status == "ok"
+
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan(
+            _legacy_inputs(),
+            sources=(SourceInput(_LIVE_SOURCE, "SPXW", _LIVE_POLICY),),
+        )
+    still_ok = _get_plan(app)
+    assert still_ok.status == "ok"
+    assert still_ok.correlation_id == p1.call.correlation_id
+
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(p1)
+    assert _get_plan(app).status == "ok"
+
+    tampered_spot = p1.spot.model_copy(
+        update={
+            "body": p1.spot.body.model_copy(update={"level": _SPOT + Decimal("15")})
+        }
+    )
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(
+            replace(p1, spot=tampered_spot),
+            as_of_utc=NOW,
+            reader=DuckDBHistoryReader(StorageLayout(root)),
+        )
+    assert _get_plan(app).status == "ok"
+
+    fresh_store = _make_store(ents)
+    fresh_app = create_app(environment={}, store=fresh_store)
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        fresh_store.set_plan_evidence(p1)
+    assert _get_plan(fresh_app).status == "refused"
+    assert _get_plan(fresh_app).plan is None
+
+    # 2. Publication-time checks: missing segment, mutated segment, late visible record.
+    def _opt_segment_file(storage_root: Path) -> Path:
+        from ceres_contracts.storage_sqlite import SqliteStorage
+
+        manifest_path = storage_root / "state" / "storage.sqlite3"
+        with SqliteStorage(manifest_path, initialize=False, read_only=True) as manifest:
+            for entry in manifest.segment_manifest():
+                if entry.record_type == "option-quote":
+                    return storage_root / entry.relative_path
+        raise AssertionError("option-quote parquet segment not found")
+
+    for mode in ("missing-segment", "mutated-segment", "late-visible-record"):
+        case_root = tmp_path / f"pub_{mode}"
+        _seed_storage(case_root, ents)
+        case_store = _make_store(ents)
+        case_app = create_app(environment={}, store=case_store)
+        orig_set = case_store.set_plan_evidence
+        injected = {"done": False}
+
+        def inject_before_commit(
+            *args,
+            _mode=mode,
+            _root=case_root,
+            _orig=orig_set,
+            _inj=injected,
+            **kwargs,
+        ):
+            if not _inj["done"]:
+                _inj["done"] = True
+                if _mode == "missing-segment":
+                    _opt_segment_file(_root).unlink()
+                elif _mode == "mutated-segment":
+                    target = _opt_segment_file(_root)
+                    raw = target.read_bytes()
+                    target.write_bytes(b"corrupted" + raw[9:])
+                else:
+                    late_spot = _committed_record(
+                        make_index_level_body(
+                            record_id="event:spot-late",
+                            revision=0,
+                            level=str(_SPOT + Decimal("2")),
+                        ),
+                        source=_LIVE_SOURCE,
+                        record_type="index-level",
+                        canonical_symbol="SPX",
+                        entitlement_policy=_LIVE_POLICY,
+                        record_id="event:spot-late",
+                        revision=0,
+                        event_time_utc=NOW - 10,
+                        available_time_utc=NOW - 1,
+                        sequence_number=2,
+                    )
+                    with ParquetSegmentStorage(_root) as storage:
+                        storage.write_segment((late_spot,), ents, NOW)
+            return _orig(*args, **kwargs)
+
+        case_store.set_plan_evidence = inject_before_commit  # type: ignore[method-assign]
+        expected_reason = (
+            "evidence-superseded"
+            if mode == "late-visible-record"
+            else "provenance-unverified"
+        )
+        with pytest.raises(PlanEvidenceRefusal, match=expected_reason):
+            _publish(case_store, case_root, engine)
+        case_resp = _get_plan(case_app)
+        assert case_resp.status == "refused"
+        assert case_resp.reason == expected_reason
+        assert case_resp.plan is None
+
+    # 3. HTTP GET checks without replaying storage:
+    #    ordinary new tick OK, straddling segment (future vs visible),
+    #    direct correction, selected segment mutation, selected segment deletion.
+    get_root = tmp_path / "get_checks"
+    _seed_storage(get_root, ents)
+    get_store = _make_store(ents)
+    get_app = create_app(environment={}, store=get_store)
+    p_get = _publish(get_store, get_root, engine)
+    assert _get_plan(get_app).status == "ok"
+
+    def fail_replay(*_args, **_kwargs):
+        pytest.fail("HTTP GET must not replay storage")
+
+    orig_run_storage = ReplayEngine.run_storage
+    monkeypatch.setattr(ReplayEngine, "run_storage", fail_replay)
+
+    # Ordinary new rev=0 tick waits for next refresh while current plan stays fresh.
+    new_spot = _committed_record(
+        make_index_level_body(
+            record_id="event:spot-new",
+            revision=0,
+            level=str(_SPOT + Decimal("1")),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="index-level",
+        canonical_symbol="SPX",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:spot-new",
+        revision=0,
+        event_time_utc=NOW - 9,
+        available_time_utc=NOW - 3,
+        sequence_number=2,
+    )
+    with ParquetSegmentStorage(get_root) as storage:
+        storage.write_segment((new_spot,), ents, NOW)
+    still_fresh = _get_plan(get_app)
+    assert still_fresh.status == "ok"
+    assert still_fresh.correlation_id == p_get.call.correlation_id
+
+    # Straddling segment (start <= NOW < end): correction row at NOW + 2 is
+    # not yet visible at NOW, then becomes visible at server clock NOW + 2.
+    c_bid, c_ask, _, _ = _quote_pair()
+    unrelated_now = _committed_record(
+        make_option_quote_body(
+            record_id="event:other-now",
+            revision=0,
+            option_right="call",
+            strike="5010",
+            expiration_date="2026-12-15",
+            bid=str(c_bid),
+            ask=str(c_ask),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:other-now",
+        revision=0,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW - 1,
+        sequence_number=3,
+    )
+    future_corr = _committed_record(
+        make_option_quote_body(
+            record_id="event:call",
+            revision=1,
+            option_right="call",
+            strike=str(_SPOT),
+            expiration_date="2026-12-15",
+            bid=str(c_bid + Decimal("0.01")),
+            ask=str(c_ask + Decimal("0.01")),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:call",
+        revision=1,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW + 2,
+        sequence_number=4,
+    )
+    with ParquetSegmentStorage(get_root) as storage:
+        storage.write_segment((unrelated_now, future_corr), ents, NOW + 2)
+
+    assert _get_plan(get_app).status == "ok"
+    _ServerClock.instant = NOW + 2
+    straddle_refused = _get_plan(get_app)
+    assert straddle_refused.status == "refused"
+    assert straddle_refused.reason == "evidence-superseded"
+    assert straddle_refused.plan is None
+    _ServerClock.instant = NOW
+
+    # Restore run_storage to seed direct correction / mutation / deletion cases.
+    monkeypatch.setattr(ReplayEngine, "run_storage", orig_run_storage)
+
+    # Direct non-straddling correction between publish and GET.
+    corr_root = tmp_path / "get_direct_corr"
+    _seed_storage(corr_root, ents)
+    corr_store = _make_store(ents)
+    corr_app = create_app(environment={}, store=corr_store)
+    _publish(corr_store, corr_root, engine)
+    assert _get_plan(corr_app).status == "ok"
+    corr_now = _committed_record(
+        make_option_quote_body(
+            record_id="event:call",
+            revision=1,
+            option_right="call",
+            strike=str(_SPOT),
+            expiration_date="2026-12-15",
+            bid=str(c_bid + Decimal("0.02")),
+            ask=str(c_ask + Decimal("0.02")),
+        ),
+        source=_LIVE_SOURCE,
+        record_type="option-quote",
+        canonical_symbol="SPXW",
+        entitlement_policy=_LIVE_POLICY,
+        record_id="event:call",
+        revision=1,
+        event_time_utc=NOW - 10,
+        available_time_utc=NOW - 1,
+        sequence_number=3,
+    )
+    with ParquetSegmentStorage(corr_root) as storage:
+        storage.write_segment((corr_now,), ents, NOW)
+    direct_corr_resp = _get_plan(corr_app)
+    assert direct_corr_resp.status == "refused"
+    assert direct_corr_resp.reason == "evidence-superseded"
+    assert direct_corr_resp.plan is None
+
+    # Selected Parquet segment MUTATION between publish and GET.
+    mut_root = tmp_path / "get_mut"
+    _seed_storage(mut_root, ents)
+    mut_store = _make_store(ents)
+    mut_app = create_app(environment={}, store=mut_store)
+    _publish(mut_store, mut_root, engine)
+    assert _get_plan(mut_app).status == "ok"
+    mut_seg = _opt_segment_file(mut_root)
+    mut_raw = mut_seg.read_bytes()
+    mut_seg.write_bytes(b"mutated!!" + mut_raw[9:])
+    mut_resp = _get_plan(mut_app)
+    assert mut_resp.status == "refused"
+    assert mut_resp.reason == "provenance-unverified"
+    assert mut_resp.plan is None
+
+    # Selected Parquet segment DELETION between publish and GET.
+    del_root = tmp_path / "get_del"
+    _seed_storage(del_root, ents)
+    del_store = _make_store(ents)
+    del_app = create_app(environment={}, store=del_store)
+    _publish(del_store, del_root, engine)
+    assert _get_plan(del_app).status == "ok"
+    _opt_segment_file(del_root).unlink()
+    del_resp = _get_plan(del_app)
+    assert del_resp.status == "refused"
+    assert del_resp.reason == "provenance-unverified"
+    assert del_resp.plan is None
+
+    _ = bridge_store
+
+
+def test_future_cutoff_plus_1ns_rejected_before_refresh_id_publish_or_suppression(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "storage"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    current = _publish(store, root, engine, as_of_utc=NOW)
+    assert _get_plan(app).status == "ok"
+    snapshot_state = (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+    )
+
+    # Publisher path: valid inputs at NOW + 1.
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        _publish(store, root, engine, as_of_utc=NOW + 1)
+    assert _get_plan(app).status == "ok"
+    assert _get_plan(app).correlation_id == current.call.correlation_id
+    assert (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+    ) == snapshot_state
+
+    # Publisher path: missing explicit strike at NOW + 1.
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        _publish(store, root, engine, as_of_utc=NOW + 1, strike=Decimal("9999"))
+    assert _get_plan(app).status == "ok"
+    assert _get_plan(app).correlation_id == current.call.correlation_id
+    assert (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+    ) == snapshot_state
+
+    # Direct store paths: NOW + 1 and invalid int64 cutoffs.
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        store.set_plan_evidence(current, as_of_utc=NOW + 1, reader=reader)
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        store.suppress_plan("manual-halt", as_of_utc=NOW + 1)
+    for bad in (True, -1, 2**63):
+        with pytest.raises(ValueError, match="invalid plan as_of_utc"):
+            _publish(store, root, engine, as_of_utc=bad)
+        with pytest.raises(ValueError, match="invalid plan as_of_utc"):
+            store.set_plan_evidence(current, as_of_utc=bad, reader=reader)
+        with pytest.raises(ValueError, match="invalid plan as_of_utc"):
+            store.suppress_plan("manual-halt", as_of_utc=bad)
+
+    assert _get_plan(app).status == "ok"
+    assert _get_plan(app).correlation_id == current.call.correlation_id
+    assert (
+        store._next_plan_refresh_id,
+        store._latest_published_plan_refresh_id,
+        store._latest_published_plan_as_of_utc,
+    ) == snapshot_state
+
+    # A refresh at NOW must still work.
+    refreshed = _publish(store, root, engine, as_of_utc=NOW)
+    assert refreshed.call.correlation_id == current.call.correlation_id
+    assert _get_plan(app).status == "ok"
+
+
+def test_refresh_failures_selective_invalidation_and_store_rights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ceres_replay import ReplayCheckpointError
+
+    root = tmp_path / "storage"
+    ents = _entitlements()
+    _seed_storage(root, ents)
+    store = _make_store(ents)
+    engine = _make_engine()
+    app = create_app(environment={}, store=store)
+
+    # 1. T starts, later-started T - 1 fails, then T successfully publishes.
+    p0 = _publish(store, root, engine, as_of_utc=NOW - 5)
+    assert _get_plan(app).status == "ok"
+
+    engine_t = _make_engine()
+    orig_run_t = engine_t.run_storage
+    interleaved = {"done": False}
+
+    def pause_t_fail_t_minus_1(*args, **kwargs):
+        result = orig_run_t(*args, **kwargs)
+        if kwargs.get("record_type") == "option-quote" and not interleaved["done"]:
+            interleaved["done"] = True
+            with pytest.raises(PlanEvidenceRefusal, match="evidence-contract-mismatch"):
+                _publish(
+                    store,
+                    root,
+                    engine,
+                    as_of_utc=NOW - 1,
+                    strike=Decimal("9999"),
+                )
+            # P0 must stay visible after the failed T - 1 attempt.
+            assert _get_plan(app).status == "ok"
+            assert _get_plan(app).correlation_id == p0.call.correlation_id
+        return result
+
+    engine_t.run_storage = pause_t_fail_t_minus_1  # type: ignore[method-assign]
+    p_t = _publish(store, root, engine_t, as_of_utc=NOW)
+    assert _get_plan(app).status == "ok"
+    assert _get_plan(app).correlation_id == p_t.call.correlation_id
+
+    # Same ordering from an empty store (no prior valid plan).
+    empty_store = _make_store(ents)
+    empty_app = create_app(environment={}, store=empty_store)
+    engine_empty_t = _make_engine()
+    orig_empty_t = engine_empty_t.run_storage
+    interleaved_empty = {"done": False}
+
+    def pause_empty_t_fail_t_minus_1(*args, **kwargs):
+        result = orig_empty_t(*args, **kwargs)
+        if (
+            kwargs.get("record_type") == "option-quote"
+            and not interleaved_empty["done"]
+        ):
+            interleaved_empty["done"] = True
+            with pytest.raises(PlanEvidenceRefusal, match="evidence-contract-mismatch"):
+                _publish(
+                    empty_store,
+                    root,
+                    engine,
+                    as_of_utc=NOW - 1,
+                    strike=Decimal("9999"),
+                )
+        return result
+
+    engine_empty_t.run_storage = pause_empty_t_fail_t_minus_1  # type: ignore[method-assign]
+    _publish(empty_store, root, engine_empty_t, as_of_utc=NOW)
+    assert _get_plan(empty_app).status == "ok"
+
+    # 2. Non-invalidating failures leave valid plan visible:
+    #    missing strike, empty alternate storage root, unrelated same-cutoff failure,
+    #    and denied candidate permissions while store still authorizes the plan.
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-contract-mismatch"):
+        _publish(store, root, engine, as_of_utc=NOW, strike=Decimal("9999"))
+    assert _get_plan(app).status == "ok"
+
+    empty_alt = tmp_path / "empty_alt"
+    empty_alt.mkdir()
+    with pytest.raises(ReplayCheckpointError):
+        _publish(store, empty_alt, engine, as_of_utc=NOW)
+    assert _get_plan(app).status == "ok"
+
+    # Denied candidate permissions must NOT hide a plan the store still authorizes.
+    denied_policy = _purpose_policy(ents, revoked_policies=(_LIVE_POLICY,))
+
+    def fail_called(*_args, **_kwargs):
+        pytest.fail("denied candidate reached replay")
+
+    orig_run = engine.run_storage
+    monkeypatch.setattr(engine, "run_storage", fail_called)
+    with pytest.raises(PermissionError):
+        _publish(
+            store,
+            root,
+            engine,
+            entitlements=ents,
+            purpose_policy=denied_policy,
+            as_of_utc=NOW,
+        )
+    monkeypatch.setattr(engine, "run_storage", orig_run)
+    still_authorized = _get_plan(app)
+    assert still_authorized.status == "ok"
+    assert still_authorized.correlation_id == p_t.call.correlation_id
+
+    # Unrelated same-cutoff failure (new rev=0 spot tick) leaves plan visible.
+    injected_tick = {"done": False}
+
+    def drift_new_tick(*args, **kwargs):
+        result = orig_run(*args, **kwargs)
+        if kwargs.get("record_type") == "option-quote" and not injected_tick["done"]:
+            injected_tick["done"] = True
+            spot_extra = _committed_record(
+                make_index_level_body(
+                    record_id="event:spot-unrelated",
+                    revision=0,
+                    level=str(_SPOT + Decimal("1")),
+                ),
+                source=_LIVE_SOURCE,
+                record_type="index-level",
+                canonical_symbol="SPX",
+                entitlement_policy=_LIVE_POLICY,
+                record_id="event:spot-unrelated",
+                revision=0,
+                event_time_utc=NOW - 9,
+                available_time_utc=NOW - 1,
+                sequence_number=2,
+            )
+            with ParquetSegmentStorage(root) as storage:
+                storage.write_segment((spot_extra,), ents, NOW)
+        return result
+
+    engine.run_storage = drift_new_tick  # type: ignore[method-assign]
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-superseded"):
+        _publish(store, root, engine, as_of_utc=NOW)
+    engine.run_storage = orig_run  # type: ignore[method-assign]
+    assert _get_plan(app).status == "ok"
+
+    # 3. Actual revocation on the store hides the plan.
+    revoked_store = _make_store(ents)
+    revoked_app = create_app(environment={}, store=revoked_store)
+    _publish(revoked_store, root, engine, as_of_utc=NOW)
+    assert _get_plan(revoked_app).status == "ok"
+    revoked_store._purpose_policy = _purpose_policy(
+        ents, revoked_policies=(_LIVE_POLICY,)
+    )
+    with pytest.raises(PermissionError):
+        _publish(revoked_store, root, engine, as_of_utc=NOW)
+    revoked_resp = _get_plan(revoked_app)
+    assert revoked_resp.status == "refused"
+    assert revoked_resp.reason == "purpose-unauthorized"
+    assert revoked_resp.plan is None
+
+    # 4. Separate manual suppression does not advance _latest_published_plan_refresh_id
+    #    and clears cleanly on the next valid publish.
+    manual_store = _make_store(ents)
+    manual_app = create_app(environment={}, store=manual_store)
+    _publish(manual_store, root, engine, as_of_utc=NOW)
+    pub_rid_before = manual_store._latest_published_plan_refresh_id
+    assert manual_store.suppress_plan("operator-halt", as_of_utc=NOW) is True
+    assert manual_store._latest_published_plan_refresh_id == pub_rid_before
+    halted = _get_plan(manual_app)
+    assert halted.status == "refused"
+    assert halted.reason == "operator-halt"
+    assert halted.plan is None
+    _publish(manual_store, root, engine, as_of_utc=NOW)
+    assert _get_plan(manual_app).status == "ok"

@@ -38,8 +38,13 @@ from ceres_bridge.models import (
     SpxwLadderResponse,
     SpxwPlanResponse,
 )
-from ceres_bridge.plan_evidence import RATE_CONVENTION
+from ceres_bridge.plan_evidence import RATE_CONVENTION, PlanEvidenceRefusal
 from ceres_bridge.snapshot import compose_spx_state
+from ceres_contracts import (
+    DuckDBHistoryReader,
+    ParquetSegmentStorage,
+    StorageLayout,
+)
 from ceres_contracts.authority import AuthorityBoundary
 from ceres_contracts.contracts import Bar, PriceValue
 from ceres_contracts.provider_governance import (
@@ -98,17 +103,12 @@ _ServerClock.instant = NOW
 
 @pytest.fixture(autouse=True)
 def _freeze_server_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _DateTime(dt.datetime):
-        @classmethod
-        def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:
-            fixed = dt.datetime.fromtimestamp(
-                _ServerClock.instant / 1_000_000_000, tz=dt.UTC
-            )
-            if tz is None:
-                return fixed.replace(tzinfo=None)
-            return fixed.astimezone(tz)
+    def _fixed_now_ns() -> int:
+        return _ServerClock.instant
 
-    monkeypatch.setattr("ceres_registry.timeutil.dt.datetime", _DateTime)
+    monkeypatch.setattr("ceres_registry.timeutil.server_now_ns", _fixed_now_ns)
+    monkeypatch.setattr("ceres_bridge.store.server_now_ns", _fixed_now_ns)
+    monkeypatch.setattr("ceres_bridge.publisher.server_now_ns", _fixed_now_ns)
 
 
 RATE = Decimal("0.05")
@@ -665,6 +665,31 @@ def _plan_evidence(*, quote_age_seconds: int = 0) -> PlanEvidence:
     )
 
 
+def _commit_plan_evidence(
+    tmp_path: Path, *, quote_age_seconds: int = 0
+) -> tuple[PlanEvidence, DuckDBHistoryReader]:
+    evidence = _plan_evidence(quote_age_seconds=quote_age_seconds)
+    entitlements = EntitlementRegistry(
+        schema_version="1.0.0",
+        records=(
+            _test_entitlement(
+                data_classification="normalized",
+                storage_right="allowed",
+                retention_right="allowed",
+                retention_days=30,
+            ),
+        ),
+    )
+    by_type: dict[str, list[object]] = {}
+    for record in evidence.records:
+        by_type.setdefault(record.record_type, []).append(record)
+    root = tmp_path / f"bridge_storage_age_{quote_age_seconds}"
+    with ParquetSegmentStorage(root) as storage:
+        for group in by_type.values():
+            storage.write_segment(tuple(group), entitlements, NOW)  # type: ignore[arg-type]
+    return evidence, DuckDBHistoryReader(StorageLayout(root))
+
+
 def test_ladder_provenance_comes_from_ceres_quant() -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
@@ -728,11 +753,12 @@ def test_ladder_abstains_when_the_feed_is_not_fresh(feed: str, reason: str) -> N
     assert body.rungs == ()
 
 
-def test_plan_route_returns_unsized_plan_or_refusal() -> None:
+def test_plan_route_returns_unsized_plan_or_refusal(tmp_path: Path) -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
-    store.set_plan_evidence(_plan_evidence())
+    evidence, reader = _commit_plan_evidence(tmp_path)
+    store.set_plan_evidence(evidence, reader=reader)
     app = _app(store)
     published = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
     assert published.status == "ok"
@@ -740,16 +766,31 @@ def test_plan_route_returns_unsized_plan_or_refusal() -> None:
     assert published.plan.size_state == "not-sized"
     assert published.plan.contract.root == "SPXW"
     assert published.plan.dte == 0
-    store.set_plan(_plan_inputs(sentinel="RED"), sources=TEST_SOURCE)
-    refused = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan(_plan_inputs(sentinel="RED"), sources=TEST_SOURCE)
+    still_ok = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+    assert still_ok.status == "ok"
+    fresh_store = _authorized_store()
+    fresh_store.set_sentinel("GREEN")
+    fresh_store.set_registry(load_registry())
+    fresh_store.set_plan(_plan_inputs(sentinel="RED"), sources=TEST_SOURCE)
+    refused = SpxwPlanResponse.model_validate(
+        _get(_app(fresh_store), "/v1/spxw/plan").json()
+    )
     assert refused.status == "refused"
     assert refused.reason == "provenance-unverified"
     assert refused.plan is None
-    store.set_plan_evidence(_plan_evidence(quote_age_seconds=16))
-    stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
-    assert stale.status == "refused"
-    assert stale.reason == "stale-feed"
-    assert stale.plan is None
+    stale_evidence, stale_reader = _commit_plan_evidence(tmp_path, quote_age_seconds=16)
+    with pytest.raises(PlanEvidenceRefusal, match="stale-feed"):
+        store.set_plan_evidence(stale_evidence, as_of_utc=NOW, reader=stale_reader)
+    _ServerClock.instant = NOW + 16 * 1_000_000_000
+    try:
+        stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+        assert stale.status == "refused"
+        assert stale.reason == "stale-feed"
+        assert stale.plan is None
+    finally:
+        _ServerClock.instant = NOW
 
 
 def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
@@ -816,16 +857,24 @@ def test_live_alerting_admission_is_opt_in_and_ignores_vendor_greeks() -> None:
     assert "admit_live_alerting_snapshot" not in feed_source
 
 
-def test_server_clock_rejects_stale_and_future_quotes() -> None:
+def test_server_clock_rejects_stale_and_future_quotes(tmp_path: Path) -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     app = _app(store)
-    store.set_plan_evidence(_plan_evidence(quote_age_seconds=16))
-    stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
-    assert stale.status == "refused"
-    assert stale.reason == "stale-feed"
-    assert stale.plan is None
+    stale_evidence, stale_reader = _commit_plan_evidence(tmp_path, quote_age_seconds=16)
+    with pytest.raises(PlanEvidenceRefusal, match="stale-feed"):
+        store.set_plan_evidence(stale_evidence, as_of_utc=NOW, reader=stale_reader)
+    evidence, reader = _commit_plan_evidence(tmp_path)
+    store.set_plan_evidence(evidence, reader=reader)
+    _ServerClock.instant = NOW + 16 * 1_000_000_000
+    try:
+        stale = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
+        assert stale.status == "refused"
+        assert stale.reason == "stale-feed"
+        assert stale.plan is None
+    finally:
+        _ServerClock.instant = NOW
     store.set_ladder(
         _ladder_request(feed="fresh", source_time_utc=NOW + 2 * 1_000_000_000),
         sources=TEST_SOURCE,
@@ -863,19 +912,21 @@ def test_server_clock_rejects_stale_and_future_quotes() -> None:
         )
 
 
-def test_sentinel_stays_non_green_across_later_payloads() -> None:
+def test_sentinel_stays_non_green_across_later_payloads(tmp_path: Path) -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
     app = _app(store)
-    store.set_plan_evidence(_plan_evidence())
+    evidence, reader = _commit_plan_evidence(tmp_path)
+    store.set_plan_evidence(evidence, reader=reader)
     store.set_ladder(_ladder_request(), sources=TEST_SOURCE)
     store.publish_frame(_state_frame(), sources=TEST_SOURCE)
     assert SpxwPlanResponse.model_validate(
         _get(app, "/v1/spxw/plan").json()
     ).status == ("ok")
     store.set_sentinel("RED")
-    store.set_plan(_plan_inputs(sentinel="GREEN"), sources=TEST_SOURCE)
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan(_plan_inputs(sentinel="GREEN"), sources=TEST_SOURCE)
     store.set_ladder(_ladder_request(sentinel="GREEN"), sources=TEST_SOURCE)
     store.publish_frame(_state_frame(), sources=TEST_SOURCE)
     plan = SpxwPlanResponse.model_validate(_get(app, "/v1/spxw/plan").json())
@@ -1078,50 +1129,56 @@ def test_frame_rights_are_rechecked_after_publication(monkeypatch) -> None:
     assert _get(app, "/v1/spx/state").json() is None
 
 
-def test_plan_rejects_unverified_and_future_observations() -> None:
+def test_plan_rejects_unverified_and_future_observations(tmp_path: Path) -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
-    evidence = _plan_evidence()
+    evidence, reader = _commit_plan_evidence(tmp_path)
     app = _app(store)
     unverified = evidence.call.model_copy(
         update={"body_provenance": "caller-supplied-unverified"}
     )
-    store.set_plan_evidence(replace(evidence, call=unverified))
-    assert _get(app, "/v1/spxw/plan").json()["reason"] == "provenance-unverified"
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(replace(evidence, call=unverified), reader=reader)
+    assert _get(app, "/v1/spxw/plan").json()["status"] == "refused"
     future = evidence.spot.model_copy(update={"available_time_utc": NOW + 1})
-    store.set_plan_evidence(replace(evidence, spot=future))
-    assert _get(app, "/v1/spxw/plan").json()["reason"] == "evidence-not-yet-available"
-    store.set_plan_evidence(
-        replace(
-            evidence,
-            bars=evidence.bars[1:],
-            records=evidence.records[:4] + evidence.records[5:],
+    with pytest.raises(PlanEvidenceRefusal, match="evidence-not-yet-available"):
+        store.set_plan_evidence(replace(evidence, spot=future), reader=reader)
+    assert _get(app, "/v1/spxw/plan").json()["status"] == "refused"
+    with pytest.raises(PlanEvidenceRefusal, match="levels-unavailable"):
+        store.set_plan_evidence(
+            replace(
+                evidence,
+                bars=evidence.bars[1:],
+                records=evidence.records[:4] + evidence.records[5:],
+            ),
+            reader=reader,
         )
-    )
-    assert _get(app, "/v1/spxw/plan").json()["reason"] == "levels-unavailable"
+    assert _get(app, "/v1/spxw/plan").json()["status"] == "refused"
 
 
-def test_plan_rejects_a_price_changed_after_admission() -> None:
+def test_plan_rejects_a_price_changed_after_admission(tmp_path: Path) -> None:
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
-    evidence = _plan_evidence()
+    evidence, reader = _commit_plan_evidence(tmp_path)
     changed_body = evidence.spot.body.model_copy(update={"level": Decimal("5012")})
     changed_spot = evidence.spot.model_copy(update={"body": changed_body})
-    store.set_plan_evidence(replace(evidence, spot=changed_spot))
-    assert (
-        _get(_app(store), "/v1/spxw/plan").json()["reason"] == "provenance-unverified"
-    )
+    with pytest.raises(PlanEvidenceRefusal, match="provenance-unverified"):
+        store.set_plan_evidence(replace(evidence, spot=changed_spot), reader=reader)
+    assert _get(_app(store), "/v1/spxw/plan").json()["status"] == "refused"
 
 
-def test_plan_refuses_if_sentinel_changes_during_computation(monkeypatch) -> None:
+def test_plan_refuses_if_sentinel_changes_during_computation(
+    tmp_path: Path, monkeypatch
+) -> None:
     from ceres_bridge import store as bridge_store
 
     store = _authorized_store()
     store.set_sentinel("GREEN")
     store.set_registry(load_registry())
-    store.set_plan_evidence(_plan_evidence())
+    evidence, reader = _commit_plan_evidence(tmp_path)
+    store.set_plan_evidence(evidence, reader=reader)
     build = bridge_store.build_spxw_intraday_plan
 
     def build_then_stop(*args, **kwargs):

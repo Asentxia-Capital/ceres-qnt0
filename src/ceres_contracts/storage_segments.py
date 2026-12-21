@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final, Literal
 
@@ -953,44 +954,25 @@ class DuckDBHistoryReader:
                 )
             )
 
-    def manifest_fingerprint(
+    def _manifest_fingerprint_in_snapshot(
         self,
+        manifest: SqliteStorage,
         layer: StorageLayer,
         source: str,
         *,
-        available_from_utc: NanosecondTimestamp,
-        available_to_utc: NanosecondTimestamp,
+        available_from_utc: int,
+        available_to_utc: int,
         record_type: str | None = None,
     ) -> str:
-        """Hash exact manifest and revision-index evidence for one read window."""
-        available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
-        available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
-        if available_to_utc < available_from_utc:
-            raise ValueError("available_to_utc must not precede available_from_utc")
-        if not source.strip():
-            raise ValueError("source cannot be blank")
-        if record_type is not None and (
-            not isinstance(record_type, str) or not record_type.strip()
-        ):
-            raise ValueError("record_type cannot be blank")
-        self.layout.for_layer(layer)
-        manifest_path = self.layout.state / "storage.sqlite3"
-        if not manifest_path.is_file():
-            return hashlib.sha256(b"[]").hexdigest()
-        with SqliteStorage(
-            manifest_path,
-            initialize=False,
-            read_only=True,
-        ) as manifest:
-            selected = tuple(
-                (entry, manifest.segment_records(entry.segment_id))
-                for entry in manifest.segment_manifest()
-                if entry.storage_layer == layer
-                and entry.source == source
-                and (record_type is None or entry.record_type == record_type)
-                and entry.available_time_end_utc >= available_from_utc
-                and entry.available_time_start_utc <= available_to_utc
-            )
+        selected = tuple(
+            (entry, manifest.segment_records(entry.segment_id))
+            for entry in manifest.segment_manifest()
+            if entry.storage_layer == layer
+            and entry.source == source
+            and (record_type is None or entry.record_type == record_type)
+            and entry.available_time_end_utc >= available_from_utc
+            and entry.available_time_start_utc <= available_to_utc
+        )
         evidence: list[dict[str, object]] = []
         for entry, indexed_records in selected:
             path = self.layout.root / entry.relative_path
@@ -1054,6 +1036,201 @@ class DuckDBHistoryReader:
             allow_nan=False,
         ).encode("utf-8")
         return hashlib.sha256(content).hexdigest()
+
+    def manifest_fingerprint(
+        self,
+        layer: StorageLayer,
+        source: str,
+        *,
+        available_from_utc: NanosecondTimestamp,
+        available_to_utc: NanosecondTimestamp,
+        record_type: str | None = None,
+    ) -> str:
+        """Hash exact manifest and revision-index evidence for one read window."""
+        available_from_utc = NANOSECOND_ADAPTER.validate_python(available_from_utc)
+        available_to_utc = NANOSECOND_ADAPTER.validate_python(available_to_utc)
+        if available_to_utc < available_from_utc:
+            raise ValueError("available_to_utc must not precede available_from_utc")
+        if not source.strip():
+            raise ValueError("source cannot be blank")
+        if record_type is not None and (
+            not isinstance(record_type, str) or not record_type.strip()
+        ):
+            raise ValueError("record_type cannot be blank")
+        self.layout.for_layer(layer)
+        manifest_path = self.layout.state / "storage.sqlite3"
+        if not manifest_path.is_file():
+            return hashlib.sha256(b"[]").hexdigest()
+        with SqliteStorage(
+            manifest_path,
+            initialize=False,
+            read_only=True,
+        ) as manifest:
+            with manifest.read_snapshot():
+                return self._manifest_fingerprint_in_snapshot(
+                    manifest,
+                    layer,
+                    source,
+                    available_from_utc=available_from_utc,
+                    available_to_utc=available_to_utc,
+                    record_type=record_type,
+                )
+
+    def verify_committed_records(
+        self,
+        records: Sequence[StorageRecord],
+        *,
+        as_of_utc: NanosecondTimestamp,
+        verify_record_payloads: bool = False,
+        stream_windows: Sequence[tuple[str, str, int, int, str]] | None = None,
+    ) -> str | None:
+        """Verify selected committed records and check for visible corrections.
+
+        Opens one consistent read-only SQLite snapshot. Always verifies that
+        each selected record matches its manifest/index entry and that its
+        underlying Parquet segment file exists with matching byte size and
+        SHA-256 (deduplicated per segment). When ``verify_record_payloads`` is
+        True, also parses each selected segment and compares canonical record
+        payloads.
+
+        Checks higher revisions only for the selected ``record_id`` keys;
+        ordinary new records with distinct IDs are ignored. For a higher
+        revision whose segment straddles ``as_of_utc``, reads and checksums
+        only that single segment to decide visibility.
+
+        When ``stream_windows`` is supplied (for publication), also verifies
+        every ``(source, record_type, available_from_utc, available_to_utc,
+        expected_sha256)`` window against the exact same SQLite snapshot.
+        """
+        as_of_utc = NANOSECOND_ADAPTER.validate_python(as_of_utc)
+        if not records:
+            return "provenance-unverified"
+        manifest_path = self.layout.state / "storage.sqlite3"
+        if not manifest_path.is_file():
+            return "provenance-unverified"
+
+        verified_file_segments: set[str] = set()
+        parsed_segments: dict[str, dict[tuple[str, int], StorageRecord]] = {}
+
+        def _verify_segment_file(entry: SegmentManifestEntry) -> bytes | None:
+            path = self.layout.root / entry.relative_path
+            if not path.is_file():
+                return None
+            try:
+                content = path.read_bytes()
+            except OSError:
+                return None
+            if (
+                len(content) != entry.byte_size
+                or hashlib.sha256(content).hexdigest() != entry.sha256
+            ):
+                return None
+            return content
+
+        def _parse_segment_rows(
+            manifest: SqliteStorage,
+            entry: SegmentManifestEntry,
+        ) -> dict[tuple[str, int], StorageRecord] | None:
+            cached = parsed_segments.get(entry.segment_id)
+            if cached is not None:
+                return cached
+            content = _verify_segment_file(entry)
+            if content is None:
+                return None
+            try:
+                table = align_storage_table(pq.read_table(pa.BufferReader(content)))
+                rows = tuple(
+                    StorageRecord.model_validate(row) for row in table.to_pylist()
+                )
+            except (pa.ArrowException, ValidationError, StorageReadError):
+                return None
+            indexed = set(manifest.segment_records(entry.segment_id))
+            by_key: dict[tuple[str, int], StorageRecord] = {}
+            for rec in rows:
+                if record_index_row(rec) not in indexed:
+                    return None
+                by_key[(rec.record_id, rec.revision)] = rec
+            parsed_segments[entry.segment_id] = by_key
+            verified_file_segments.add(entry.segment_id)
+            return by_key
+
+        with SqliteStorage(
+            manifest_path,
+            initialize=False,
+            read_only=True,
+        ) as manifest:
+            with manifest.read_snapshot():
+                for record in records:
+                    rows = manifest.record_revisions(
+                        record.storage_layer, record.record_id
+                    )
+                    matched_entry: SegmentManifestEntry | None = None
+                    for row_rev, row_seq, row_sha, entry in rows:
+                        if row_rev == record.revision:
+                            if (
+                                row_seq != record.sequence_number
+                                or row_sha != record.value_body_sha256
+                                or entry.source != record.source
+                                or entry.record_type != record.record_type
+                                or entry.entitlement_policy != record.entitlement_policy
+                            ):
+                                return "provenance-unverified"
+                            matched_entry = entry
+                            break
+                    if matched_entry is None:
+                        return "provenance-unverified"
+
+                    if verify_record_payloads:
+                        seg_rows = _parse_segment_rows(manifest, matched_entry)
+                        if seg_rows is None:
+                            return "provenance-unverified"
+                        seg_record = seg_rows.get((record.record_id, record.revision))
+                        if seg_record is None or (
+                            storage_record_canonical_payload(seg_record)
+                            != storage_record_canonical_payload(record)
+                        ):
+                            return "provenance-unverified"
+                    elif matched_entry.segment_id not in verified_file_segments:
+                        if _verify_segment_file(matched_entry) is None:
+                            return "provenance-unverified"
+                        verified_file_segments.add(matched_entry.segment_id)
+
+                    for row_rev, _row_seq, _row_sha, entry in rows:
+                        if row_rev <= record.revision:
+                            continue
+                        if entry.available_time_end_utc <= as_of_utc:
+                            return "evidence-superseded"
+                        if entry.available_time_start_utc <= as_of_utc:
+                            seg_rows = _parse_segment_rows(manifest, entry)
+                            if seg_rows is None:
+                                return "provenance-unverified"
+                            higher = seg_rows.get((record.record_id, row_rev))
+                            if higher is None:
+                                return "provenance-unverified"
+                            if higher.available_time_utc <= as_of_utc:
+                                return "evidence-superseded"
+                if stream_windows is not None:
+                    for (
+                        source,
+                        record_type,
+                        avail_from,
+                        avail_to,
+                        expected_sha,
+                    ) in stream_windows:
+                        try:
+                            current_sha = self._manifest_fingerprint_in_snapshot(
+                                manifest,
+                                "silver",
+                                source,
+                                available_from_utc=avail_from,
+                                available_to_utc=avail_to,
+                                record_type=record_type,
+                            )
+                        except (StorageReadError, OSError):
+                            return "provenance-unverified"
+                        if current_sha != expected_sha:
+                            return "evidence-superseded"
+        return None
 
     def read(
         self,
