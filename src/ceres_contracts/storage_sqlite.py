@@ -967,6 +967,71 @@ class SqliteStorage:
             for row in self.connection.execute(query, (segment_id,))
         )
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[SqliteStorage]:
+        """Pin one consistent WAL read transaction across multiple queries."""
+        if not self.read_only:
+            raise StorageTransactionError(
+                "read_snapshot requires a read-only SQLite connection"
+            )
+        self.connection.execute("BEGIN")
+        try:
+            yield self
+        finally:
+            try:
+                self.connection.execute("ROLLBACK")
+            except apsw.Error:
+                pass
+
+    def record_revisions(
+        self,
+        storage_layer: str,
+        record_id: str,
+    ) -> tuple[tuple[int, int, str | None, SegmentManifestEntry], ...]:
+        """Return indexed revisions and manifest entries for one record key."""
+        columns = {
+            str(row[1])
+            for row in self.connection.execute("PRAGMA table_info(segment_records)")
+        }
+        if "value_body_sha256" in columns:
+            query = """
+                SELECT sr.revision, sr.sequence_number, sr.value_body_sha256,
+                       sm.entry_json
+                FROM segment_records AS sr
+                JOIN segment_manifest AS sm
+                  ON sm.segment_id = sr.segment_id
+                WHERE sr.storage_layer = ?
+                  AND sr.record_id = ?
+                ORDER BY sr.revision
+                """
+            return tuple(
+                (
+                    int(row[0]),
+                    int(row[1]),
+                    None if row[2] is None else str(row[2]),
+                    SegmentManifestEntry.model_validate_json(str(row[3])),
+                )
+                for row in self.connection.execute(query, (storage_layer, record_id))
+            )
+        query = """
+            SELECT sr.revision, sr.sequence_number, sm.entry_json
+            FROM segment_records AS sr
+            JOIN segment_manifest AS sm
+              ON sm.segment_id = sr.segment_id
+            WHERE sr.storage_layer = ?
+              AND sr.record_id = ?
+            ORDER BY sr.revision
+            """
+        return tuple(
+            (
+                int(row[0]),
+                int(row[1]),
+                None,
+                SegmentManifestEntry.model_validate_json(str(row[2])),
+            )
+            for row in self.connection.execute(query, (storage_layer, record_id))
+        )
+
     def integrity_check(self) -> tuple[str, ...]:
         return tuple(
             str(row[0]) for row in self.connection.execute("PRAGMA integrity_check")

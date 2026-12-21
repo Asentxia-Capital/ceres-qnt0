@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     WithJsonSchema,
     model_validator,
 )
@@ -896,3 +900,487 @@ PROVIDER_GOVERNANCE_MODELS = (
     ProviderTimestampContract,
     TimestampContractRegistry,
 )
+
+
+# ---------------------------------------------------------------------------
+# V2.1 Task 2: purpose-based data authorization (additive, fail-closed).
+#
+# This extension never grants a right that `config/entitlements.yaml` leaves
+# `unknown` or `denied`. Purposes without a v1 right field (local compute,
+# research, derived use, model export/training) require an explicit, evidenced
+# `PurposeGrant`; without one they are refused. Redistribution and
+# model export/training are refused unless explicitly authorized.
+# ---------------------------------------------------------------------------
+
+PURPOSE_GOVERNANCE_VERSION = "2.1.0"
+PurposeGovernanceVersion = Literal["2.1.0"]
+
+UsePurpose = Literal[
+    "local_compute",
+    "display",
+    "store_retain",
+    "research",
+    "derived_use",
+    "model_export_training",
+    "redistribution",
+]
+PURPOSES: tuple[UsePurpose, ...] = (
+    "local_compute",
+    "display",
+    "store_retain",
+    "research",
+    "derived_use",
+    "model_export_training",
+    "redistribution",
+)
+ArtifactClass = Literal[
+    "raw-provider",
+    "raw-opra",
+    "normalized",
+    "derived",
+    "reference",
+]
+ARTIFACT_CLASSES: tuple[ArtifactClass, ...] = (
+    "raw-provider",
+    "raw-opra",
+    "normalized",
+    "derived",
+    "reference",
+)
+# Artifact class a purpose operates on by default. `None` means the purpose
+# operates on the source's own classification (raw input or reference data).
+PURPOSE_ARTIFACT_CLASS: dict[str, str | None] = {
+    "local_compute": None,
+    "display": None,
+    "store_retain": None,
+    "research": None,
+    "derived_use": "derived",
+    "model_export_training": "derived",
+    "redistribution": None,
+}
+_DERIVED_ONLY_PURPOSES = frozenset({"derived_use", "model_export_training"})
+_GRANT_ONLY_PURPOSES = frozenset(
+    {"local_compute", "research", "derived_use", "model_export_training"}
+)
+_RAW_ARTIFACT_CLASSES = frozenset({"raw-provider", "raw-opra"})
+RequestedFreshness = Literal["live", "delayed", "end-of-day", "historical"]
+_REQUESTED_FRESHNESS = frozenset({"live", "delayed", "end-of-day", "historical"})
+_INACTIVE_TIERS = frozenset({"disabled", "planned-not-wired", "human-use-only"})
+_INACTIVE_SOURCES = frozenset({"databento", "unusual-whales", "benzinga"})
+MAX_INT64_NS = 2**63 - 1
+
+
+class PurposeGrant(BaseModel):
+    """Explicit, evidenced authorization of one purpose for one entitlement."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: PurposeGovernanceVersion
+    entitlement_policy: EntitlementPolicy
+    source: SourceSlug
+    purpose: UsePurpose
+    artifact_classes: tuple[ArtifactClass, ...] = Field(min_length=1)
+    decision: EntitlementRight
+    verification_status: VerificationStatus
+    evidence_refs: tuple[StrippedNonEmpty, ...] = Field(min_length=1)
+    reviewed_at_utc: NanosecondTimestamp
+    expires_at_utc: NanosecondTimestamp
+    revoked_at_utc: NanosecondTimestamp | None = None
+
+    @model_validator(mode="after")
+    def validate_grant(self) -> PurposeGrant:
+        if self.expires_at_utc <= self.reviewed_at_utc:
+            raise ValueError("expires_at_utc must follow reviewed_at_utc")
+        if len(self.artifact_classes) != len(set(self.artifact_classes)):
+            raise ValueError("artifact classes must be unique")
+        return self
+
+
+class PurposePolicyExtension(BaseModel):
+    """Versioned purpose policy layered on top of v1 entitlements."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: PurposeGovernanceVersion
+    grants: tuple[PurposeGrant, ...] = ()
+    revoked_entitlement_policies: tuple[EntitlementPolicy, ...] = ()
+
+
+@dataclass(frozen=True)
+class UseDecision:
+    """Deterministic authorization decision with a stable reason code."""
+
+    allowed: bool
+    reason_code: str
+    purpose: str | None
+    artifact_class: str | None
+    sources: tuple[str, ...] = ()
+    blocking_sources: tuple[str, ...] = ()
+    schema_version: str = PURPOSE_GOVERNANCE_VERSION
+
+    @property
+    def contributing_sources(self) -> tuple[str, ...]:
+        return self.sources
+
+
+def _valid_as_of(value: object) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= MAX_INT64_NS
+    )
+
+
+def _is_inactive(entitlement: ProviderEntitlement) -> bool:
+    return (
+        entitlement.tier in _INACTIVE_TIERS
+        or entitlement.source in _INACTIVE_SOURCES
+        or entitlement.source.startswith("databento-")
+    )
+
+
+TRUSTED_CAPABILITY_REGISTRY_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "source-capabilities.yaml"
+)
+
+
+@lru_cache(maxsize=1)
+def _load_trusted_capability_snapshot(
+    path: str,
+) -> SourceCapabilityMatrix | None:
+    """Load and validate the on-disk capability registry; None if unusable."""
+    try:
+        return load_yaml_model(Path(path), SourceCapabilityMatrix)
+    except (OSError, ValueError, ValidationError, yaml.YAMLError):
+        return None
+
+
+def _trusted_capability_snapshot() -> SourceCapabilityMatrix | None:
+    """Return the trusted capability registry snapshot (cached, fail closed)."""
+    return _load_trusted_capability_snapshot(str(TRUSTED_CAPABILITY_REGISTRY_PATH))
+
+
+def _matrix_feed_is_live(
+    matrix: object,
+    entitlement: ProviderEntitlement,
+    instrument: str,
+    as_of_utc: int,
+) -> bool:
+    """True only if the exact (source, instrument) row is valid and live."""
+    if not isinstance(matrix, SourceCapabilityMatrix):
+        return False
+    matches = [row for row in matrix.rows if row.source == entitlement.source]
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    if row.entitlement_policy != entitlement.entitlement_policy:
+        return False
+    if row.enabled is not True:
+        return False
+    if not (row.evaluated_at_utc <= as_of_utc < row.expires_at_utc):
+        return False
+    for feed in row.feeds:
+        if feed.instrument == instrument:
+            return feed.freshness == "live" and feed.delay_seconds == 0
+    return False
+
+
+def _live_supported(
+    entitlement: ProviderEntitlement,
+    instrument: object,
+    capabilities: object,
+    as_of_utc: int,
+) -> bool:
+    if entitlement.delivery_mode == "live" and entitlement.delay_seconds == 0:
+        return True
+    if entitlement.delivery_mode != "mixed":
+        return False
+    if not isinstance(instrument, str):
+        return False
+    # Authority is the trusted registry snapshot, never the caller's matrix.
+    if not _matrix_feed_is_live(
+        _trusted_capability_snapshot(), entitlement, instrument, as_of_utc
+    ):
+        return False
+    # A caller-supplied matrix may only narrow the trusted result.
+    if capabilities is not None and not _matrix_feed_is_live(
+        capabilities, entitlement, instrument, as_of_utc
+    ):
+        return False
+    return True
+
+
+def _v1_right_reason(entitlement: ProviderEntitlement, purpose: str) -> str | None:
+    if purpose == "display":
+        rights = (entitlement.display_right,)
+    elif purpose == "store_retain":
+        rights = (entitlement.storage_right, entitlement.retention_right)
+    elif purpose == "redistribution":
+        rights = (entitlement.redistribution_right,)
+    else:
+        return None
+    # Report the first non-allowed right in field order (deterministic).
+    for right in rights:
+        if right == "denied":
+            return "purpose-right-denied"
+        if right != "allowed":
+            return "purpose-right-unknown"
+    return None
+
+
+_GRANT_REASON_ORDER = (
+    "entitlement-revoked",
+    "entitlement-expired",
+    "entitlement-not-yet-effective",
+    "entitlement-unverified",
+    "purpose-right-denied",
+    "purpose-right-unknown",
+    "artifact-class-not-granted",
+)
+
+
+def _grant_reason(
+    entitlement: ProviderEntitlement,
+    purpose: str,
+    artifact_class: str,
+    as_of_utc: int,
+    policy: PurposePolicyExtension,
+) -> str | None:
+    grants = [
+        grant
+        for grant in policy.grants
+        if grant.entitlement_policy == entitlement.entitlement_policy
+        and grant.source == entitlement.source
+        and grant.purpose == purpose
+    ]
+    if not grants:
+        if purpose in _GRANT_ONLY_PURPOSES:
+            return "purpose-right-missing"
+        return None
+    # Most restrictive grant wins.
+    reasons: list[str] = []
+    for grant in grants:
+        if grant.revoked_at_utc is not None and grant.revoked_at_utc <= as_of_utc:
+            reasons.append("entitlement-revoked")
+        elif as_of_utc < grant.reviewed_at_utc:
+            reasons.append("entitlement-not-yet-effective")
+        elif as_of_utc >= grant.expires_at_utc:
+            reasons.append("entitlement-expired")
+        elif grant.verification_status not in APPROVED_VERIFICATION_STATUSES or (
+            not grant.evidence_refs
+        ):
+            reasons.append("entitlement-unverified")
+        elif grant.decision == "denied":
+            reasons.append("purpose-right-denied")
+        elif grant.decision != "allowed":
+            reasons.append("purpose-right-unknown")
+        elif artifact_class not in grant.artifact_classes:
+            reasons.append("artifact-class-not-granted")
+    if reasons:
+        return min(reasons, key=_GRANT_REASON_ORDER.index)
+    return None
+
+
+def authorize_use(
+    entitlement: object,
+    purpose: object,
+    as_of_utc: object,
+    artifact_class: object,
+    *,
+    purpose_policy: object = None,
+    requested_freshness: object = None,
+    instrument: object = None,
+    capabilities: object = None,
+) -> UseDecision:
+    """Decide whether one entitlement permits one purpose (fail closed)."""
+    purpose_text = purpose if isinstance(purpose, str) else None
+    artifact_text = artifact_class if isinstance(artifact_class, str) else None
+
+    def decide(reason: str, sources: tuple[str, ...] = ()) -> UseDecision:
+        return UseDecision(
+            allowed=reason == "allowed",
+            reason_code=reason,
+            purpose=purpose_text,
+            artifact_class=artifact_text,
+            sources=sources,
+            blocking_sources=() if reason == "allowed" else sources,
+        )
+
+    if not _valid_as_of(as_of_utc):
+        return decide("as-of-invalid")
+    if purpose_text is None or purpose_text not in PURPOSES:
+        return decide("purpose-unknown")
+    if artifact_text is None or artifact_text not in ARTIFACT_CLASSES:
+        return decide("artifact-class-unknown")
+    if requested_freshness is not None and (
+        not isinstance(requested_freshness, str)
+        or requested_freshness not in _REQUESTED_FRESHNESS
+    ):
+        return decide("freshness-unknown")
+    if entitlement is None:
+        return decide("entitlement-missing")
+    if not isinstance(entitlement, ProviderEntitlement):
+        return decide("entitlement-invalid")
+    sources = (entitlement.source,)
+    if purpose_policy is None:
+        policy = PurposePolicyExtension(schema_version=PURPOSE_GOVERNANCE_VERSION)
+    elif isinstance(purpose_policy, PurposePolicyExtension):
+        policy = purpose_policy
+    else:
+        return decide("purpose-policy-invalid", sources)
+    assert isinstance(as_of_utc, int)
+
+    if purpose_text in _DERIVED_ONLY_PURPOSES:
+        if artifact_text != "derived":
+            return decide("artifact-class-mismatch", sources)
+    elif (
+        artifact_text in _RAW_ARTIFACT_CLASSES
+        and artifact_text != entitlement.data_classification
+    ):
+        return decide("artifact-class-mismatch", sources)
+
+    if entitlement.entitlement_policy in policy.revoked_entitlement_policies:
+        return decide("entitlement-revoked", sources)
+    if as_of_utc < entitlement.reviewed_at_utc:
+        return decide("entitlement-not-yet-effective", sources)
+    if as_of_utc >= entitlement.expires_at_utc:
+        return decide("entitlement-expired", sources)
+    if entitlement.verification_status not in APPROVED_VERIFICATION_STATUSES:
+        return decide("entitlement-unverified", sources)
+    if not entitlement.evidence_refs:
+        return decide("entitlement-unverified", sources)
+    if requested_freshness == "live" and not _live_supported(
+        entitlement, instrument, capabilities, as_of_utc
+    ):
+        return decide("delayed-as-live", sources)
+
+    if _is_inactive(entitlement):
+        return decide("source-inactive", sources)
+    if purpose_text in _GRANT_ONLY_PURPOSES and (
+        entitlement.storage_right != "allowed"
+    ):
+        # Non-display purposes presuppose permitted local storage of inputs.
+        return decide(
+            "purpose-right-denied"
+            if entitlement.storage_right == "denied"
+            else "purpose-right-unknown",
+            sources,
+        )
+    v1_reason = _v1_right_reason(entitlement, purpose_text)
+    if v1_reason is not None:
+        return decide(v1_reason, sources)
+    if purpose_text == "redistribution" and (
+        entitlement.data_classification.startswith("raw-")
+    ):
+        return decide("purpose-right-denied", sources)
+    grant_reason = _grant_reason(
+        entitlement, purpose_text, artifact_text, as_of_utc, policy
+    )
+    if grant_reason is not None:
+        return decide(grant_reason, sources)
+    return decide("allowed", sources)
+
+
+def authorize_join(
+    entitlements: object,
+    purpose: object,
+    as_of_utc: object,
+    artifact_class: object,
+    *,
+    purpose_policy: object = None,
+    requested_freshness: object = None,
+    instruments: object = None,
+    capabilities: object = None,
+) -> UseDecision:
+    """Authorize a combined artifact; the most restrictive source wins."""
+    members: tuple[object, ...] = (
+        tuple(entitlements) if isinstance(entitlements, (tuple, list)) else ()
+    )
+    decisions: list[UseDecision] = []
+    for index, member in enumerate(members):
+        instrument = None
+        if isinstance(instruments, (tuple, list)) and index < len(instruments):
+            instrument = instruments[index]
+        decisions.append(
+            authorize_use(
+                member,
+                purpose,
+                as_of_utc,
+                artifact_class,
+                purpose_policy=purpose_policy,
+                requested_freshness=requested_freshness,
+                instrument=instrument,
+                capabilities=capabilities,
+            )
+        )
+    sources = tuple(
+        decision.sources[0] if decision.sources else "<missing>"
+        for decision in decisions
+    )
+    purpose_text = purpose if isinstance(purpose, str) else None
+    artifact_text = artifact_class if isinstance(artifact_class, str) else None
+    if len(members) < 2:
+        reason = "join-too-few-sources"
+        for decision in decisions:
+            if decision.reason_code in {
+                "as-of-invalid",
+                "purpose-unknown",
+                "artifact-class-unknown",
+                "freshness-unknown",
+            }:
+                reason = decision.reason_code
+        return UseDecision(
+            allowed=False,
+            reason_code=reason,
+            purpose=purpose_text,
+            artifact_class=artifact_text,
+            sources=sources,
+            blocking_sources=sources,
+        )
+    distinct_sources = {
+        member.source for member in members if isinstance(member, ProviderEntitlement)
+    }
+    if len(distinct_sources) < 2 and all(
+        isinstance(member, ProviderEntitlement) for member in members
+    ):
+        return UseDecision(
+            allowed=False,
+            reason_code="join-too-few-sources",
+            purpose=purpose_text,
+            artifact_class=artifact_text,
+            sources=sources,
+            blocking_sources=sources,
+        )
+    refused = [decision for decision in decisions if not decision.allowed]
+    if refused:
+        blocking = tuple(
+            decision.sources[0] if decision.sources else "<missing>"
+            for decision in refused
+        )
+        return UseDecision(
+            allowed=False,
+            reason_code=refused[0].reason_code,
+            purpose=purpose_text,
+            artifact_class=artifact_text,
+            sources=sources,
+            blocking_sources=blocking,
+        )
+    return UseDecision(
+        allowed=True,
+        reason_code="allowed",
+        purpose=purpose_text,
+        artifact_class=artifact_text,
+        sources=sources,
+    )
+
+
+def require_authorized_use(decision: UseDecision) -> UseDecision:
+    """Raise ``PermissionError`` unless the decision explicitly allows use."""
+    if (
+        not isinstance(decision, UseDecision)
+        or decision.allowed is not True
+        or decision.reason_code != "allowed"
+    ):
+        reason = getattr(decision, "reason_code", "entitlement-invalid")
+        raise PermissionError(f"use refused: {reason}")
+    return decision

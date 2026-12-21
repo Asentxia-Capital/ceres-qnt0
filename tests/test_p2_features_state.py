@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 
 import pytest
+from p2_features_fixtures import make_config, make_disposition, make_storage_record
 from pydantic import ValidationError
 
 from ceres_contracts.contracts import Bar, PriceValue
+from ceres_contracts.storage_contracts import value_body_digest
 from ceres_features.bindings import FeatureBindings
 from ceres_features.catalog import FEATURE_CATALOG, validate_catalog
 from ceres_features.config import StreamCapability
@@ -49,11 +52,15 @@ from ceres_features.state_engine import (
     StateRequest,
     StreamAdmissionFacts,
     assemble_prepared,
-    assemble_replay,
     engine_sha256,
     select_precedence,
 )
+from ceres_features.state_engine import assemble_replay as assemble_verified_replay
+from ceres_features.watermark import admit
 from ceres_registry import load_registry
+
+# Legacy synthetic histories exercise offline diagnostics.
+assemble_replay = partial(assemble_verified_replay, diagnostic=True)
 
 pytestmark = [
     pytest.mark.__getattr__("P2-FEATURES-11"),
@@ -777,7 +784,9 @@ def test_incremental_replay_matches_batch_and_ignores_future_bars(
     bindings: FeatureBindings,
 ) -> None:
     observed = entries()
-    fast = FeatureDAG([RootNode("state_request"), StateAssemblyNode(bindings)])
+    fast = FeatureDAG(
+        [RootNode("state_request"), StateAssemblyNode(bindings, diagnostic=True)]
+    )
     for count in range(1, len(observed) + 1):
         prefix = observed[:count]
         moment = prefix[-1].available_time_utc
@@ -793,7 +802,7 @@ def test_incremental_replay_matches_batch_and_ignores_future_bars(
             {"state_request": alone}, as_of_utc=alone.as_of_utc
         )
         cold = FeatureDAG(
-            [RootNode("state_request"), StateAssemblyNode(bindings)]
+            [RootNode("state_request"), StateAssemblyNode(bindings, diagnostic=True)]
         ).stabilize({"state_request": alone}, as_of_utc=alone.as_of_utc, cutoff=False)
         assert (
             incremental.canonical_bytes["state_assembly"]
@@ -1148,7 +1157,7 @@ def test_correction_replaces_the_slot_only_after_it_is_visible(
     replay = request_for(
         original + (corrected,), after_clock, bindings, max_age_ns=16 * STEP
     )
-    node = StateAssemblyNode(bindings)
+    node = StateAssemblyNode(bindings, diagnostic=True)
     assert (
         node.evaluate({"state_request": replay}).market_state.state_sha256
         == after.market_state.state_sha256
@@ -1465,3 +1474,67 @@ def test_deterministic_modules_do_not_read_the_wall_clock() -> None:
         source = (ROOT / "src" / "ceres_features" / name).read_text(encoding="utf-8")
         assert "datetime.now" not in source
         assert "time.time" not in source
+
+
+def test_default_state_node_requires_committed_input(bindings: FeatureBindings) -> None:
+    legacy = entries(1)[0]
+    body = legacy.body
+    record = make_storage_record(
+        source=KEY.source,
+        record_type="bar",
+        event_type="bar",
+        record_id=legacy.record_id,
+        canonical_symbol=KEY.canonical_symbol,
+        event_time_utc=legacy.event_time_utc,
+        available_time_utc=legacy.available_time_utc + 2,
+        entitlement_policy=POLICY,
+    )
+    body = body.model_copy(update={"available_time_utc": record.available_time_utc})
+    raw = body.model_dump_json()
+    stored = record.model_copy(
+        update={"value_body_json": raw, "value_body_sha256": value_body_digest(raw)}
+    )
+    now = record.available_time_utc
+    config = make_config()
+    batch = admit([[make_disposition(stored)]], as_of_utc=now, config=config)
+    legacy_batch = admit(
+        [[make_disposition(record)]],
+        {(record.source, record.record_type, record.record_id, 0): body},
+        as_of_utc=now,
+        config=config,
+    )
+    (legacy,) = legacy_batch.logs[0].observations
+    (verified,) = batch.logs[0].observations
+    node = StateAssemblyNode(bindings)
+    request = request_for((verified,), now, bindings, max_age_ns=10)
+    allowed = node.evaluate({"state_request": request})
+    assert allowed.feature_set is not None
+
+    future = entries(2)[1]
+    assert (
+        node.evaluate(
+            {
+                "state_request": request.model_copy(
+                    update={"observations": (verified, future)}
+                )
+            }
+        )
+        == allowed
+    )
+    refused = request_for((legacy,), now, bindings)
+    with pytest.raises(FeatureIntegrityError, match="unverified provenance"):
+        node.evaluate({"state_request": refused})
+    with pytest.raises(FeatureIntegrityError, match="unverified provenance"):
+        assemble_verified_replay(refused, bindings)
+
+    correction = legacy.model_copy(
+        update={"revision": 1, "classifications": ("accepted", "correction")}
+    )
+    with pytest.raises(FeatureIntegrityError, match="unverified provenance"):
+        node.evaluate(
+            {
+                "state_request": request.model_copy(
+                    update={"observations": (verified, correction)}
+                )
+            }
+        )

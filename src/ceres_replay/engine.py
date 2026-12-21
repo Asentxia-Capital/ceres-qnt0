@@ -441,6 +441,7 @@ class ReplayEngine:
             source,
             available_from_utc=available_from_utc,
             available_to_utc=available_to_utc,
+            record_type=record_type,
         )
         table = reader.read(
             layer,
@@ -451,6 +452,7 @@ class ReplayEngine:
             as_of_utc=as_of_utc,
             purpose="replay",
             timestamp_contract=timestamp_contract,
+            record_type=record_type,
         )
         records = self._records_from_arrow(table)
         manifest_sha256 = reader.manifest_fingerprint(
@@ -458,6 +460,7 @@ class ReplayEngine:
             source,
             available_from_utc=available_from_utc,
             available_to_utc=available_to_utc,
+            record_type=record_type,
         )
         if manifest_sha256 != manifest_before:
             raise ReplayCheckpointError(
@@ -1081,15 +1084,18 @@ class ReplayEngine:
                 ),
             )
             return
-        try:
-            session_kind = self.registry.session_at(
-                event.canonical_symbol,
-                event.available_time_utc,
-            )
-        except (RegistryError, UnverifiedFactError) as error:
-            raise ReplayCheckpointError(
-                "registry session or calendar state is unavailable for replay"
-            ) from error
+        if record.record_type == "rate" and event.event_type == "macro":
+            session_kind: str | None = None
+        else:
+            try:
+                session_kind = self.registry.session_at(
+                    event.canonical_symbol,
+                    event.available_time_utc,
+                )
+            except (RegistryError, UnverifiedFactError) as error:
+                raise ReplayCheckpointError(
+                    "registry session or calendar state is unavailable for replay"
+                ) from error
         classifications.insert(0, "accepted")
         previous_health = tuple(
             sorted(

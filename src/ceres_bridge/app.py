@@ -201,7 +201,7 @@ def _register(app: FastAPI) -> None:
                     continue
                 if not app.state.store.admit_stream_frame(frame):
                     continue
-                await websocket.send_json(frame.model_dump(mode="json"))
+                await websocket.send_json(frame.payload.model_dump(mode="json"))
         except (WebSocketDisconnect, WebSocketDisconnected, asyncio.CancelledError):
             return
         finally:

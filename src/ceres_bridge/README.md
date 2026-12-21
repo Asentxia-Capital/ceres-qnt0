@@ -20,3 +20,99 @@ unsized.
 **PROPOSAL** — The bridge does not open a ThetaData client and does not
 read vendor IV or greeks. Callers publish completed inputs into
 `BridgeStore`.
+
+## Provider data authorization
+
+At startup, pass the trusted `EntitlementRegistry` and approved in-memory
+`PurposePolicyExtension` to `BridgeStore`. Publishers supply an immutable tuple
+of `SourceInput(source, instrument)` entries covering every contributor,
+including upstream inputs to precomputed frames. The bridge trusts its
+in-process publisher to report complete and accurate lineage. A store without
+configured rights or a publication without lineage refuses provider data.
+
+Frame reads and stream delivery require derived-use and display rights.
+Ladder and plan builds also require local-compute rights for the inputs, as
+does composing a frame inside the store. Every contributor must be eligible
+for live use. This includes any reference inputs supplied to these live views.
+The bridge checks rights at the server's current time. Apply policy changes
+by creating the store with the new snapshot and restarting the serving process.
+
+### Verified SPXW plan inputs
+
+The trusted in-process publisher stores `PlanEvidence` with
+`BridgeStore.set_plan_evidence`. Pass original committed records from the
+storage reader and the admitted observations derived from those records.
+The records use the same order as `PlanEvidence.observations()`: call, put,
+SPX spot, USD rate, then the ordered SPX bars. The bridge checks identity,
+revision, clocks, entitlement policy and value-body digest at read time.
+A legacy `set_plan` submission produces a provenance refusal.
+
+The plan uses same-source, same-strike 0DTE option mids to infer the forward
+by put-call parity. The quote pair and spot must be fresh and within one
+second of each other. The rate must be an annualized continuous ACT/365F
+decimal marked `annual-continuous-act-365f`, at most seven days old.
+Levels and Wilder ATR(14) use consecutive completed five-minute SPX bars
+from the verified regular-session open. The first ATR needs 15 bars.
+Provider rights are checked for every input, including the historical rate.
+The publisher must supply the current admitted revisions from trusted
+storage. The bridge exposes no write route for this snapshot.
+
+### Offline SPXW publisher
+
+`build_spxw_plan_evidence` and `publish_spxw_plan_evidence` trace committed
+Silver segments through `DuckDBHistoryReader` (with `record_type` filtering),
+`ReplayEngine.run_storage`, and `ceres_features.watermark.admit(..., bodies=None)`
+into `BridgeStore.set_plan_evidence`, reusing the exact original
+`StorageRecord` instances bound to the selected observations.
+
+- **Cross-stream consistency:** manifest fingerprints for all four streams
+  (`option-quote`, `index-level`, `rate`, `bar`) are checked before and after
+  the combined read; any change refuses the refresh as `evidence-superseded`.
+- **Pre-replay authorization and read-time rechecks:** `local_compute`,
+  `derived_use`, and `display` rights are checked against the actual manifest
+  source, policy, instrument, and freshness before replay or plan computation.
+  HTTP reads continue to recheck rights at the server clock so expired or
+  revoked rights block previously accepted snapshots.
+- **Deterministic quote selection:** `spot` and `rate` use the single newest
+  active observation before validity checks. Active 0DTE SPXW quotes are
+  partitioned by `(strike, option_right)` and reduced to the single newest
+  active observation per pair (ordered by event time, availability time,
+  sequence, revision, record ID) before validity, admissibility, or clock
+  checks. A newer quote or correction never silently falls back to an older
+  quote. When no explicit strike is given, the publisher selects the paired ATM
+  strike closest to the latest spot (tie-breaking to the lower strike). Call,
+  put, and spot event times must agree within one second.
+- **Refresh-tied publish and suppression:** every refresh allocates a monotonic
+  refresh ID via `BridgeStore.begin_plan_refresh()`. Publication and
+  suppression are guarded against both older refresh IDs and older `as_of_utc`
+  cutoffs (including failures before evidence selection). Confirmed corruption,
+  revocation, supersession, or other refresh validation failures suppress the
+  previous plan only if no newer refresh or cutoff has already applied.
+  Rejected older submissions or older refreshes never overwrite or hide a newer
+  valid plan. Active-session progression tracking compares option quotes per
+  contract `(expiry, strike, side)`, resets on a new 0DTE session date, and
+  advances only after the full snapshot passes validation.
+- **Publication and read decision points:** During publication, the final
+  `verify_committed_records(..., verify_record_payloads=True,
+  stream_windows=stream_windows)` call inside `BridgeStore.set_plan_evidence`
+  under the commit lock is the authoritative publication decision point. It pins
+  one read-only SQLite WAL snapshot across the selected records and all four
+  build-cutoff stream windows: writes committed before that snapshot starts are
+  rejected, while concurrent writes committed after it is pinned cannot split
+  the four-stream check and are observed by later reads or refreshes. On HTTP
+  `GET /v1/spxw/plan`, the authoritative read decision point runs at
+  `decision_now = server_now_ns()` immediately before returning `status="ok"`,
+  checking rights, live clocks, and one read-only SQLite snapshot plus the
+  selected Parquet segment files without replaying storage or rescanning all
+  four streams.
+- **Known limitations:** When `feature_config=None`,
+  `max_retained_observations_per_stream` defaults to
+  `max(128, expected_bars + 32)` on the shared `SPXW` `option-quote` stream;
+  sessions with more than 128 committed option quotes evict older quotes in
+  admission order unless callers pass a larger `feature_config`. Standalone
+  `build_spxw_plan_evidence` checks wall-clock `server_now_ns()` via
+  `source_clock_status` when `as_of_utc <= server_now_ns()` (refusing unmocked
+  historical calls as `stale-feed`), while skipping `source_clock_status` and
+  put-call parity arithmetic when `as_of_utc > server_now_ns()`;
+  `publish_spxw_plan_evidence` always validates against `server_now_ns()` via
+  `BridgeStore.set_plan_evidence`.
