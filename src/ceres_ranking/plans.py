@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from pathlib import Path
 from typing import Literal
@@ -975,6 +975,7 @@ def build_spxw_intraday_plan(
     *,
     registry: Registry,
     config: RankingConfig | None = None,
+    clock: Callable[[], int] | None = None,
 ) -> AdvisoryPlan | SpxwPlanRefusal:
     """Build one unsized 0DTE plan, or a typed refusal.
 
@@ -998,9 +999,9 @@ def build_spxw_intraday_plan(
         return refuse("stale-feed")
     if inputs.feed != "fresh":
         return refuse("feed-unavailable")
-    clock = source_clock_status(inputs.source_time_utc)
-    if clock == "stale-feed" or clock == "clock-skew":
-        return refuse(clock)
+    clock_status = source_clock_status(inputs.source_time_utc, clock=clock)
+    if clock_status == "stale-feed" or clock_status == "clock-skew":
+        return refuse(clock_status)
     found = resolve_spxw_zero_dte(registry, inputs.as_of_utc)
     if isinstance(found, str):
         return refuse(found)

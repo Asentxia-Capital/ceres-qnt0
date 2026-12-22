@@ -4,25 +4,21 @@ from __future__ import annotations
 
 import datetime as dt
 import queue
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 
-import apsw
-from pydantic import TypeAdapter, ValidationError
-
-from ceres_contracts.contracts import NanosecondTimestamp
 from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     PurposePolicyExtension,
 )
-from ceres_contracts.storage_segments import DuckDBHistoryReader, StorageReadError
+from ceres_contracts.storage_segments import DuckDBHistoryReader
 from ceres_features.models import AdmittedObservation, OptionQuoteObservation
 from ceres_guardian.models import WatchdogConfig, WatchdogObservation
 from ceres_guardian.watchdog import evaluate_watchdog
 from ceres_ranking.models import AdvisoryPlan
 from ceres_ranking.plans import (
     SpxwIntradayInputs,
-    SpxwPlanRefusal,
     build_spxw_intraday_plan,
 )
 from ceres_registry import Registry
@@ -40,17 +36,14 @@ from .models import (
 )
 from .plan_evidence import PlanEvidence, PlanEvidenceRefusal, build_verified_plan_inputs
 from .snapshot import compose_spx_state
-
-
-@dataclass(frozen=True)
-class PlanStreamWindow:
-    """Committed stream window fingerprint captured during publisher build."""
-
-    source: str
-    record_type: str
-    available_from_utc: int
-    available_to_utc: int
-    manifest_sha256: str
+from .verifier import (
+    PlanStreamWindow,
+    _check_time_sensitive_gates,
+    _read_clock,
+    _validate_as_of_utc,
+    _verify_storage_freshness,
+    verify_spxw_plan_evidence,
+)
 
 
 @dataclass(frozen=True)
@@ -58,6 +51,7 @@ class Published[PayloadT]:
     payload: PayloadT
     sources: tuple[SourceInput, ...]
     reader: DuckDBHistoryReader | None = None
+    evidence_cutoff_utc: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,16 +69,6 @@ def _evidence_session_date(evidence: PlanEvidence) -> dt.date | None:
         return dt.date.fromisoformat(body.expiration_date)
     except ValueError:
         return None
-
-
-_NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
-
-
-def _validate_as_of_utc(value: int) -> int:
-    try:
-        return _NANOSECOND_ADAPTER.validate_python(value)
-    except ValidationError as error:
-        raise ValueError("invalid plan as_of_utc") from error
 
 
 def _validate_effective_cutoff(value: int, *, now: int | None = None) -> int:
@@ -112,39 +96,6 @@ def _is_older_plan_op(
     if refresh_id is not None and other_refresh_id > 0:
         return refresh_id < other_refresh_id
     return False
-
-
-def _verify_storage_freshness(
-    reader: DuckDBHistoryReader,
-    evidence: PlanEvidence,
-    *,
-    as_of_utc: int,
-    verify_record_payloads: bool,
-    stream_windows: tuple[PlanStreamWindow, ...] | None = None,
-) -> str | None:
-    window_tuples = (
-        tuple(
-            (
-                window.source,
-                window.record_type,
-                window.available_from_utc,
-                window.available_to_utc,
-                window.manifest_sha256,
-            )
-            for window in stream_windows
-        )
-        if stream_windows is not None
-        else None
-    )
-    try:
-        return reader.verify_committed_records(
-            evidence.records,
-            as_of_utc=as_of_utc,
-            verify_record_payloads=verify_record_payloads,
-            stream_windows=window_tuples,
-        )
-    except (StorageReadError, OSError, apsw.Error, ValueError):
-        return "provenance-unverified"
 
 
 def _progress_key(obs: AdmittedObservation) -> tuple[str, ...]:
@@ -204,8 +155,12 @@ def _enqueue(
     enqueue(updates, frame)
 
 
-def _source_is_live(source_time_utc: int) -> bool:
-    return source_clock_status(source_time_utc) == "ok"
+def _source_is_live(
+    source_time_utc: int,
+    *,
+    clock: Callable[[], int] | None = None,
+) -> bool:
+    return source_clock_status(source_time_utc, clock=clock) == "ok"
 
 
 def _dequeue(
@@ -227,10 +182,12 @@ class BridgeStore:
         entitlements: EntitlementRegistry | None = None,
         purpose_policy: PurposePolicyExtension | None = None,
         storage_reader: DuckDBHistoryReader | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> None:
         self._entitlements = entitlements
         self._purpose_policy = purpose_policy
         self._storage_reader = storage_reader
+        self._clock = clock
         self._lock = Lock()
         self._sentinel: SentinelName = "UNKNOWN"
         self._watchdog_observation: WatchdogObservation | None = None
@@ -257,6 +214,13 @@ class BridgeStore:
     def purpose_policy(self) -> PurposePolicyExtension | None:
         return self._purpose_policy
 
+    @property
+    def clock(self) -> Callable[[], int] | None:
+        return self._clock
+
+    def now_ns(self) -> int:
+        return server_now_ns() if self._clock is None else self._clock()
+
     def begin_plan_refresh(self) -> int:
         """Allocate a monotonically increasing refresh ID for plan publication."""
         with self._lock:
@@ -276,7 +240,7 @@ class BridgeStore:
         as_of_utc: int | None = None,
     ) -> None:
         """Require local_compute, derived_use, and display rights for plan inputs."""
-        check_time = server_now_ns() if as_of_utc is None else as_of_utc
+        check_time = self.now_ns() if as_of_utc is None else as_of_utc
         require_display_inputs(
             sources,
             self._entitlements,
@@ -301,7 +265,9 @@ class BridgeStore:
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("suppression reason must be a non-empty string")
         validated_as_of = (
-            _validate_effective_cutoff(as_of_utc) if as_of_utc is not None else None
+            _validate_effective_cutoff(as_of_utc, now=self.now_ns())
+            if as_of_utc is not None
+            else None
         )
         with self._lock:
             if (
@@ -332,7 +298,7 @@ class BridgeStore:
         """
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("suppression reason must be a non-empty string")
-        validated_as_of = _validate_effective_cutoff(as_of_utc)
+        validated_as_of = _validate_effective_cutoff(as_of_utc, now=self.now_ns())
         with self._lock:
             self._validate_refresh_id(refresh_id)
             current = self._plan
@@ -356,7 +322,7 @@ class BridgeStore:
 
         # Authoritative invalidation checks use the store's own rights and the
         # served plan's own committed storage at the current server time.
-        check_now = server_now_ns()
+        check_now = self.now_ns()
         if not self._can_display(current.sources, compute=True, historical=True):
             confirmed_reason = "purpose-unauthorized"
         else:
@@ -472,7 +438,7 @@ class BridgeStore:
                 ),
             )
         )
-        now = server_now_ns()
+        now = self.now_ns()
         if as_of_utc is not None:
             effective_as_of = _validate_effective_cutoff(as_of_utc, now=now)
             if max_available_time_utc > effective_as_of:
@@ -509,12 +475,19 @@ class BridgeStore:
             registry = self._registry
 
         sources = evidence.sources()
-        published = Published(evidence, sources, reader=effective_reader)
-        check_now = server_now_ns()
+        published = Published(
+            evidence,
+            sources,
+            reader=effective_reader,
+            evidence_cutoff_utc=effective_as_of,
+        )
+        check_now = self.now_ns()
         authorized = self._can_display(sources, compute=True, historical=True)
         failure_reason: str | None = None
         permission_failure = False
         validated_session: dt.date | None = None
+        built_expires_at_utc: int | None = None
+        built_plan: AdvisoryPlan | None = None
 
         if not authorized:
             failure_reason = "purpose-unauthorized"
@@ -523,7 +496,12 @@ class BridgeStore:
             failure_reason = "feed-unavailable"
         else:
             try:
-                verified = build_verified_plan_inputs(evidence, registry, check_now)
+                verified = build_verified_plan_inputs(
+                    evidence,
+                    registry,
+                    check_now,
+                    clock=lambda: check_now,
+                )
             except PlanEvidenceRefusal as error:
                 failure_reason = str(error)
             else:
@@ -537,16 +515,26 @@ class BridgeStore:
                 if storage_issue is not None:
                     failure_reason = storage_issue
                 else:
-                    built = build_spxw_intraday_plan(verified, registry=registry)
+                    built = build_spxw_intraday_plan(
+                        verified,
+                        registry=registry,
+                        clock=lambda: check_now,
+                    )
                     if not isinstance(built, AdvisoryPlan):
                         failure_reason = built.reason
-                    elif not _source_is_live(verified.source_time_utc):
+                    elif built.expires_at_utc <= check_now:
+                        failure_reason = "session-closed"
+                    elif not _source_is_live(
+                        verified.source_time_utc, clock=self.now_ns
+                    ):
                         failure_reason = "stale-feed"
                     elif not self._can_display(sources, compute=True, historical=True):
                         failure_reason = "purpose-unauthorized"
                         permission_failure = True
                     else:
                         validated_session = obs_session
+                        built_expires_at_utc = built.expires_at_utc
+                        built_plan = built
 
         if failure_reason is not None:
             if refresh_id is not None:
@@ -576,14 +564,36 @@ class BridgeStore:
                 self._plan_stream_sequences,
             ):
                 raise PlanEvidenceRefusal("evidence-superseded")
-            commit_now = server_now_ns()
-            final_issue = _verify_storage_freshness(
-                effective_reader,
-                evidence,
-                as_of_utc=commit_now,
-                verify_record_payloads=True,
-                stream_windows=stream_windows,
-            )
+            commit_now = self.now_ns()
+            if built_expires_at_utc is not None and built_expires_at_utc <= commit_now:
+                final_issue = "session-closed"
+            else:
+                final_issue = _verify_storage_freshness(
+                    effective_reader,
+                    evidence,
+                    as_of_utc=commit_now,
+                    verify_record_payloads=True,
+                    stream_windows=stream_windows,
+                )
+            if final_issue is None and built_plan is not None:
+                try:
+                    post_commit_now = _read_clock(self.now_ns)
+                except ValueError:
+                    final_issue = "clock-skew"
+                else:
+                    time_issue = _check_time_sensitive_gates(
+                        evidence,
+                        built=built_plan,
+                        sources=sources,
+                        entitlements=self._entitlements,
+                        purpose_policy=self._purpose_policy,
+                        evidence_cutoff_utc=effective_as_of,
+                        effective_cutoff=effective_as_of,
+                        now=post_commit_now,
+                    )
+                    if time_issue is not None:
+                        final_issue = time_issue
+                        permission_failure = time_issue == "purpose-unauthorized"
             if final_issue is None and validated_session is not None:
                 if (
                     self._plan_revision_session is None
@@ -624,6 +634,8 @@ class BridgeStore:
                     refresh_id=refresh_id,
                     as_of_utc=effective_as_of,
                 )
+            if permission_failure:
+                raise PermissionError(f"use refused: {final_issue}")
             raise PlanEvidenceRefusal(final_issue)
 
     def publish_frame(
@@ -652,7 +664,7 @@ class BridgeStore:
         if sentinel != "GREEN" or frame is None:
             return None
         if not self._can_display(frame.sources) or not _source_is_live(
-            frame.payload.source_time_utc
+            frame.payload.source_time_utc, clock=self.now_ns
         ):
             return None
         return frame.payload
@@ -664,7 +676,7 @@ class BridgeStore:
         if sentinel != "GREEN":
             return False
         return self._can_display(frame.sources) and _source_is_live(
-            frame.payload.source_time_utc
+            frame.payload.source_time_utc, clock=self.now_ns
         )
 
     def _require_display(
@@ -680,7 +692,7 @@ class BridgeStore:
             sources,
             self._entitlements,
             self._purpose_policy,
-            server_now_ns(),
+            self.now_ns(),
             compute=compute,
         )
 
@@ -800,57 +812,52 @@ class BridgeStore:
             return refuse("feed-unavailable")
         if isinstance(inputs, _SuppressedPlan):
             return refuse(inputs.reason)
-        if not self._can_display(
-            inputs.sources,
-            compute=True,
-            historical=isinstance(inputs.payload, PlanEvidence),
-        ):
-            return refuse("purpose-unauthorized")
         if not isinstance(inputs.payload, PlanEvidence) or inputs.reader is None:
-            return refuse("provenance-unverified")
-        pre_now = server_now_ns()
-        try:
-            verified = build_verified_plan_inputs(inputs.payload, registry, pre_now)
-        except PlanEvidenceRefusal as error:
-            return refuse(str(error))
-        pre_storage = _verify_storage_freshness(
-            inputs.reader,
-            inputs.payload,
-            as_of_utc=pre_now,
-            verify_record_payloads=False,
-        )
-        if pre_storage is not None:
-            return refuse(pre_storage)
-        built = build_spxw_intraday_plan(verified, registry=registry)
-        if isinstance(built, AdvisoryPlan):
-            decision_now = server_now_ns()
-            if not _source_is_live(verified.source_time_utc):
-                return refuse("stale-feed")
-            if not self._can_display(inputs.sources, compute=True, historical=True):
+            if not self._can_display(
+                inputs.sources,
+                compute=True,
+                historical=isinstance(inputs.payload, PlanEvidence),
+            ):
                 return refuse("purpose-unauthorized")
-            post_storage = _verify_storage_freshness(
-                inputs.reader,
-                inputs.payload,
-                as_of_utc=decision_now,
-                verify_record_payloads=False,
-            )
-            if post_storage is not None:
-                return refuse(post_storage)
-            with self._lock:
-                if self._sentinel != "GREEN":
-                    return refuse("sentinel-not-green", self._sentinel)
-                if self._plan is not inputs or self._registry is not registry:
-                    return refuse("evidence-superseded")
-            return SpxwPlanResponse(
-                status="ok",
-                sentinel=sentinel,
-                correlation_id=verified.correlation_id,
-                plan=built,
-            )
-        refusal: SpxwPlanRefusal = built
-        return SpxwPlanResponse(
-            status="refused",
-            reason=refusal.reason,
-            sentinel=refusal.sentinel,
-            correlation_id=refusal.correlation_id,
+            return refuse("provenance-unverified")
+        response = verify_spxw_plan_evidence(
+            inputs.payload,
+            reader=inputs.reader,
+            registry=registry,
+            entitlements=self._entitlements,
+            purpose_policy=self._purpose_policy,
+            sentinel=sentinel,
+            evidence_cutoff_utc=inputs.evidence_cutoff_utc,
+            clock=self.now_ns,
+            verify_record_payloads=False,
+            _plan_builder=build_spxw_intraday_plan,
         )
+        if response.status != "ok" or response.plan is None:
+            return response
+        with self._lock:
+            if self._sentinel != "GREEN":
+                return refuse("sentinel-not-green", self._sentinel)
+            if self._plan is not inputs or self._registry is not registry:
+                return refuse("evidence-superseded")
+            try:
+                final_now = _read_clock(self.now_ns)
+            except ValueError:
+                return refuse("clock-skew")
+            effective_cutoff = (
+                inputs.evidence_cutoff_utc
+                if inputs.evidence_cutoff_utc is not None
+                else final_now
+            )
+            time_issue = _check_time_sensitive_gates(
+                inputs.payload,
+                built=response.plan,
+                sources=inputs.sources,
+                entitlements=self._entitlements,
+                purpose_policy=self._purpose_policy,
+                evidence_cutoff_utc=inputs.evidence_cutoff_utc,
+                effective_cutoff=effective_cutoff,
+                now=final_now,
+            )
+            if time_issue is not None:
+                return refuse(time_issue)
+        return response

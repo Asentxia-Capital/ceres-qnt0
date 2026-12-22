@@ -6,6 +6,7 @@ Session clocks are read from registry data. This module does not embed them.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
 from .errors import RegistryError
@@ -118,13 +119,17 @@ def server_now_ns() -> int:
     return _aware_to_ns(dt.datetime.now(dt.UTC))
 
 
-def source_clock_status(source_time_utc: int) -> str:
+def source_clock_status(
+    source_time_utc: int,
+    *,
+    clock: Callable[[], int] | None = None,
+) -> str:
     """Compare one source timestamp with the live server clock.
 
     Returns ``ok``, ``stale-feed``, or ``clock-skew``. A stored timestamp is
     read again here; it is not treated as fresh because it was fresh earlier.
     """
-    now = server_now_ns()
+    now = server_now_ns() if clock is None else _require_ns(clock())
     if source_time_utc > now + _QUOTE_FUTURE_SKEW_NS:
         return "clock-skew"
     if source_time_utc + _QUOTE_MAX_AGE_NS < now:

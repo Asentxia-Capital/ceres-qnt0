@@ -1,5 +1,6 @@
 """Build live SPXW plan inputs exclusively from trusted replay admission."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
 from typing import Literal
@@ -88,7 +89,11 @@ def _require_record_binding(evidence: PlanEvidence) -> None:
 
 
 def build_verified_plan_inputs(
-    evidence: PlanEvidence, registry: Registry, now: int
+    evidence: PlanEvidence,
+    registry: Registry,
+    now: int,
+    *,
+    clock: Callable[[], int] | None = None,
 ) -> SpxwIntradayInputs:
     observations = evidence.observations()
     if any(item.available_time_utc > now for item in observations):
@@ -142,7 +147,7 @@ def build_verified_plan_inputs(
         raise PlanEvidenceRefusal("evidence-contract-mismatch")
     ticks = (evidence.call, evidence.put, evidence.spot)
     for item in ticks:
-        clock_status = source_clock_status(item.event_time_utc)
+        clock_status = source_clock_status(item.event_time_utc, clock=clock)
         if clock_status != "ok":
             raise PlanEvidenceRefusal(clock_status)
     tick_times = tuple(item.event_time_utc for item in ticks)
