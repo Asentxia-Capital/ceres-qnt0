@@ -3,7 +3,7 @@
 from .app import LoopbackSessionConfig, assert_loopback_host, create_app, serve
 from .governance import SourceInput
 from .plan_evidence import PlanEvidence
-from .protocol_v2 import ViewDeltaV2, ViewEnvelope, ViewSnapshotV2
+from .protocol_v2 import V2StreamReceiver, ViewDeltaV2, ViewEnvelope, ViewSnapshotV2
 from .publisher import (
     PlanStreamSpec,
     SpxwPlanStreams,
@@ -24,6 +24,7 @@ __all__ = [
     "SourceInput",
     "SpxwPlanStreams",
     "SpxwViewBundle",
+    "V2StreamReceiver",
     "ViewDeltaV2",
     "ViewEnvelope",
     "ViewSnapshotV2",

@@ -159,3 +159,20 @@ Additive read endpoints `GET /v2/session/launch`, `GET /v2/view`, and
   `X-Ceres-Session`, enforce exact `Host`, scheme (`http`/`https`, `ws`/`wss`),
   `Origin` (mandatory on WS), and `Sec-Fetch-Site` (`same-origin`/`none`), and
   reject query-string tokens.
+- **Client receiver rule (`V2StreamReceiver`):** accepts `snapshot` envelopes
+  strictly monotonically within an epoch (`rev > last_revision` and
+  `rev > invalidated_revision`) so stale or same-revision snapshots never
+  restore a cleared view. Accepts `invalidation` and `expired` envelopes
+  inclusively (`rev >= last_revision`) so a fallback invalidation followed by
+  an explicit invalidation at the same revision is never dropped: the receiver
+  clears the affected view (`invalidate_all` clears all market sections;
+  partial invalidation clears `changed_sections`), retains all unique reasons
+  for that revision in `invalidation_reasons`, and preserves explicit storage
+  failure reasons (`provenance-unverified`, `evidence-superseded`,
+  `evidence-not-admissible`) as the active `invalidation_reason` until a
+  strictly newer coherent snapshot (or new server epoch) arrives.
+  `resnapshot_required` clears the view, records its revision as
+  `resnapshot_min_revision` (rejecting replacement snapshots below that revision
+  while allowing a snapshot at `>= resnapshot_min_revision` when not blocked by
+  `invalidated_revision`), and leaves `last_revision` unchanged so pending
+  explicit invalidations are not discarded.

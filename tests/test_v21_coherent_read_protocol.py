@@ -31,6 +31,7 @@ from ceres_bridge import (
     LoopbackSessionConfig,
     PlanStreamSpec,
     SpxwPlanStreams,
+    V2StreamReceiver,
     ViewEnvelope,
     build_spxw_view_bundle,
     create_app,
@@ -49,6 +50,7 @@ from ceres_bridge.protocol_v2 import (
     ViewSnapshotV2,
 )
 from ceres_bridge.snapshot import compose_spx_state
+from ceres_bridge.store import V2Notice
 from ceres_contracts import (
     DuckDBHistoryReader,
     EntitlementRegistry,
@@ -2823,8 +2825,21 @@ def test_same_batch_state_and_ladder_withheld_on_storage_failure_http_and_ws(
                 assert initial.snapshot.spx_state.status == "ok"
                 assert initial.snapshot.spxw_ladder.status == "ok"
 
-                # Corrupt segment on disk, then spam watchdog updates faster than 250ms.
+                # Corrupt segment on disk, then emit watchdog updates faster than 250ms.
                 sorted(root_ws.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+                probe_detected = threading.Event()
+                orig_probe = store_ws.probe_active_plan_storage
+
+                def tracked_probe(*args, **kwargs):
+                    res = orig_probe(*args, **kwargs)
+                    if isinstance(store_ws._snapshot.plan, object) and (
+                        getattr(store_ws._snapshot.plan, "reason", None)
+                        == "provenance-unverified"
+                    ):
+                        probe_detected.set()
+                    return res
+
+                store_ws.probe_active_plan_storage = tracked_probe  # type: ignore[method-assign]
                 stop_spam = asyncio.Event()
 
                 async def spam_watchdog() -> None:
@@ -2849,10 +2864,13 @@ def test_same_batch_state_and_ladder_withheld_on_storage_failure_http_and_ws(
                 spammer = asyncio.create_task(spam_watchdog())
                 saw_invalidation = False
                 try:
-                    end = time.monotonic() + 3.0
-                    while time.monotonic() < end:
+                    # Wait deterministically for the probe to detect corruption first.
+                    assert await asyncio.to_thread(probe_detected.wait, 10.0)
+                    stop_spam.set()
+                    await spammer
+                    while True:
                         msg = ViewEnvelope.model_validate_json(
-                            await asyncio.wait_for(ws.recv(), timeout=2.0)
+                            await asyncio.wait_for(ws.recv(), timeout=5.0)
                         )
                         if msg.kind == "snapshot" and msg.snapshot is not None:
                             assert msg.snapshot.spx_state.status != "ok"
@@ -2866,10 +2884,113 @@ def test_same_batch_state_and_ladder_withheld_on_storage_failure_http_and_ws(
                             break
                 finally:
                     stop_spam.set()
-                    await spammer
+                    if not spammer.done():
+                        await spammer
                 assert saw_invalidation
 
         asyncio.run(run_ws_watchdog_storm())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+def test_ws_invalidation_not_dropped_by_concurrent_snapshot_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows CI regression: post-corruption snapshot must not swallow invalidation."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_inv_drop"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    app = create_app(
+        {},
+        store=store,
+        v2_session=_session(origin=origin),
+        v2_recheck_interval_s=0.05,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+
+        async def run_race() -> None:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v2/stream",
+                origin=origin,
+                additional_headers={"X-Ceres-Session": _SESSION_TOKEN},
+            ) as ws:
+                initial = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=3.0)
+                )
+                assert initial.kind == "snapshot"
+
+                # Force probe invalidation to commit mid-build of a snapshot.
+                entered = threading.Event()
+                release = threading.Event()
+                orig_view_bound = store.view_snapshot_v2_bound
+
+                def race_view_bound():
+                    if not entered.is_set():
+                        entered.set()
+                        assert release.wait(timeout=5.0)
+                    return orig_view_bound()
+
+                monkeypatch.setattr(store, "view_snapshot_v2_bound", race_view_bound)
+                store.set_watchdog(
+                    WatchdogObservation(
+                        as_of_ts=NOW,
+                        monitoring_available=True,
+                        code_version=_CODE_VERSION,
+                        alert_id="watchdog:trigger",
+                    ),
+                    WatchdogConfig(
+                        heartbeat_stale_after_ns=60 * _SECOND,
+                        heartbeat_dead_after_ns=120 * _SECOND,
+                        feed_stale_after_ns=60 * _SECOND,
+                    ),
+                )
+                assert await asyncio.to_thread(entered.wait, 5.0)
+                sorted(root.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+                assert (
+                    await asyncio.to_thread(
+                        store.probe_active_plan_storage, blocking=True
+                    )
+                    == "provenance-unverified"
+                )
+                # Release view_snapshot_v2_bound: post-corruption snapshot has
+                # has_ok_market=False at the inv revision while inv is queued.
+                release.set()
+                msg = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=5.0)
+                )
+                assert msg.kind == "invalidation"
+                assert msg.reason == "provenance-unverified"
+                monkeypatch.setattr(store, "view_snapshot_v2_bound", orig_view_bound)
+
+        asyncio.run(run_race())
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
@@ -3016,3 +3137,612 @@ def test_superseded_batch_withheld_when_refresh_reports_evidence_not_admissible(
     assert snap.spxw_ladder.status == "abstain"
     assert snap.spxw_ladder.reason == "generation-mismatch"
     assert snap.spxw_ladder.payload is None
+
+
+def test_ws_policy_fallback_cannot_discard_queued_storage_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Storage invalidation queued during policy fallback must still arrive."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_pol_fb_race"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    app = create_app(
+        {},
+        store=store,
+        v2_session=_session(origin=origin),
+        v2_recheck_interval_s=0.05,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+
+        async def run_race() -> None:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v2/stream",
+                origin=origin,
+                additional_headers={"X-Ceres-Session": _SESSION_TOKEN},
+            ) as ws:
+                initial = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=3.0)
+                )
+                assert initial.kind == "snapshot"
+                assert initial.snapshot is not None
+                assert initial.snapshot.spxw_plan.status == "ok"
+
+                hook_fired = threading.Event()
+                probe_results: list[str | None] = []
+                orig_fallback = store.v2_fallback_invalidation
+
+                def race_fallback(
+                    sub,
+                    *,
+                    base_revision: int,
+                    reason: str,
+                    expected_max_revision: int | None = None,
+                ):
+                    if not hook_fired.is_set() and reason == "purpose-unauthorized":
+                        try:
+                            # Drain any non-blocking probe started earlier in the
+                            # loop before corrupting so the blocking probe below
+                            # deterministically observes the corruption.
+                            store.probe_active_plan_storage(blocking=True)
+                            sorted(root.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+                            probe_results.append(
+                                store.probe_active_plan_storage(blocking=True)
+                            )
+                        finally:
+                            hook_fired.set()
+                    return orig_fallback(
+                        sub,
+                        base_revision=base_revision,
+                        reason=reason,
+                        expected_max_revision=expected_max_revision,
+                    )
+
+                monkeypatch.setattr(store, "v2_fallback_invalidation", race_fallback)
+                # Direct policy swap triggers the silent-feed policy fallback
+                # without enqueueing an explicit policy invalidation first.
+                store._purpose_policy = _purpose_policy(
+                    ents, revoked_policies=(_LIVE_POLICY,)
+                )
+
+                assert await asyncio.to_thread(hook_fired.wait, 5.0)
+                assert probe_results == ["provenance-unverified"]
+                msg = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=5.0)
+                )
+                assert msg.kind == "invalidation"
+                assert msg.reason == "provenance-unverified"
+                monkeypatch.setattr(store, "v2_fallback_invalidation", orig_fallback)
+
+        asyncio.run(run_race())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+def test_ws_policy_fallback_does_not_advance_last_sent_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fallback must not advance last_sent_revision past an invalidation."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_pol_fb_rev"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    app = create_app(
+        {},
+        store=store,
+        v2_session=_session(origin=origin),
+        v2_recheck_interval_s=0.05,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+
+        async def run_check() -> None:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v2/stream",
+                origin=origin,
+                additional_headers={"X-Ceres-Session": _SESSION_TOKEN},
+            ) as ws:
+                initial = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=3.0)
+                )
+                assert initial.kind == "snapshot"
+                initial_rev = int(initial.revision)
+
+                hook_fired = threading.Event()
+                fallback_revs: list[int] = []
+                orig_fallback = store.v2_fallback_invalidation
+
+                def bump_and_queue_same_rev(
+                    sub,
+                    *,
+                    base_revision: int,
+                    reason: str,
+                    expected_max_revision: int | None = None,
+                ):
+                    if not hook_fired.is_set() and reason == "purpose-unauthorized":
+                        try:
+                            # Bump snapshot revision strictly above initial_rev before
+                            # building the fallback envelope (no invalidation queued).
+                            store.set_watchdog(
+                                WatchdogObservation(
+                                    as_of_ts=NOW,
+                                    monitoring_available=True,
+                                    code_version=_CODE_VERSION,
+                                    alert_id="watchdog:fb-rev-bump",
+                                ),
+                                WatchdogConfig(
+                                    heartbeat_stale_after_ns=60 * _SECOND,
+                                    heartbeat_dead_after_ns=120 * _SECOND,
+                                    feed_stale_after_ns=60 * _SECOND,
+                                ),
+                            )
+                            result = orig_fallback(
+                                sub,
+                                base_revision=base_revision,
+                                reason=reason,
+                                expected_max_revision=expected_max_revision,
+                            )
+                            assert result is not None
+                            inv, _ = result
+                            inv_rev = int(inv.revision)
+                            assert inv_rev > initial_rev
+                            fallback_revs.append(inv_rev)
+                            # Queue an explicit invalidation at the same revision as
+                            # the fallback to prove last_sent_revision wasn't moved.
+                            with store._lock:
+                                sub.invalidation_rev = inv_rev
+                                sub.queue.put_nowait(
+                                    V2Notice(
+                                        revision=inv_rev,
+                                        kind="invalidation",
+                                        reason="provenance-unverified",
+                                    )
+                                )
+                            return result
+                        finally:
+                            hook_fired.set()
+                    return orig_fallback(
+                        sub,
+                        base_revision=base_revision,
+                        reason=reason,
+                        expected_max_revision=expected_max_revision,
+                    )
+
+                monkeypatch.setattr(
+                    store, "v2_fallback_invalidation", bump_and_queue_same_rev
+                )
+                store._purpose_policy = _purpose_policy(
+                    ents, revoked_policies=(_LIVE_POLICY,)
+                )
+
+                assert await asyncio.to_thread(hook_fired.wait, 5.0)
+                first = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=5.0)
+                )
+                assert first.kind == "invalidation"
+                assert first.reason == "purpose-unauthorized"
+                assert int(first.revision) == fallback_revs[0]
+
+                second = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=5.0)
+                )
+                assert second.kind == "invalidation"
+                assert second.reason == "provenance-unverified"
+                assert int(second.revision) == fallback_revs[0]
+
+                receiver = V2StreamReceiver()
+                assert receiver.apply(initial) is True
+                assert receiver.spx_state is not None
+                assert receiver.spx_state.status == "ok"
+                assert receiver.spxw_ladder is not None
+                assert receiver.spxw_ladder.status == "ok"
+                assert receiver.spxw_plan is not None
+                assert receiver.spxw_plan.status == "ok"
+
+                assert receiver.apply(first) is True
+                assert receiver.snapshot is None
+                assert receiver.spx_state is None
+                assert receiver.spxw_ladder is None
+                assert receiver.spxw_plan is None
+                assert receiver.invalidation_reason == "purpose-unauthorized"
+                assert receiver.invalidation_reasons == ("purpose-unauthorized",)
+
+                assert receiver.apply(second) is True
+                assert receiver.snapshot is None
+                assert receiver.spx_state is None
+                assert receiver.spxw_ladder is None
+                assert receiver.spxw_plan is None
+                assert receiver.invalidation_reason == "provenance-unverified"
+                assert receiver.invalidation_reasons == (
+                    "purpose-unauthorized",
+                    "provenance-unverified",
+                )
+                monkeypatch.setattr(store, "v2_fallback_invalidation", orig_fallback)
+
+        asyncio.run(run_check())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+def test_v2_reference_receiver_same_revision_invalidations_and_recovery(
+    tmp_path: Path,
+) -> None:
+    """Reference v2 receiver retains explicit storage failure reason at same rev."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_receiver"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    bundle = publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+    snap_r1 = store.view_snapshot_v2()
+    assert snap_r1.kind == "snapshot"
+    assert snap_r1.snapshot is not None
+    r1 = int(snap_r1.revision)
+    r2 = r1 + 1
+    epoch = snap_r1.epoch
+    health = snap_r1.snapshot.health
+
+    def _inv(
+        rev: int,
+        reason: str,
+        *,
+        invalidate_all: bool = True,
+        changed_sections: tuple[str, ...] = ("spx_state", "spxw_ladder", "spxw_plan"),
+        ep: str = epoch,
+    ) -> ViewEnvelope:
+        from ceres_bridge.protocol_v2 import ViewDeltaV2
+
+        return ViewEnvelope(
+            kind="invalidation",
+            epoch=ep,
+            revision=rev,
+            base_revision=r1,
+            as_of_utc=NOW,
+            reason=reason,
+            delta=ViewDeltaV2(
+                epoch=ep,
+                base_revision=r1,
+                revision=rev,
+                as_of_utc=NOW,
+                changed_sections=changed_sections,  # type: ignore[arg-type]
+                health=health,
+                invalidate_all=invalidate_all,
+                reason=reason,
+            ),
+        )
+
+    # 1. Fallback invalidation followed by explicit storage invalidation at same rev.
+    rx = V2StreamReceiver()
+    assert rx.apply(snap_r1) is True
+    assert rx.spx_state is not None and rx.spxw_ladder is not None
+    assert rx.spxw_plan is not None
+
+    fb_r2 = _inv(r2, "purpose-unauthorized")
+    exp_r2 = _inv(r2, "provenance-unverified")
+    assert rx.apply(fb_r2) is True
+    assert rx.snapshot is None
+    assert rx.spx_state is None
+    assert rx.spxw_ladder is None
+    assert rx.spxw_plan is None
+    assert rx.invalidation_reason == "purpose-unauthorized"
+
+    assert rx.apply(exp_r2) is True
+    assert rx.snapshot is None
+    assert rx.spx_state is None
+    assert rx.spxw_ladder is None
+    assert rx.spxw_plan is None
+    assert rx.invalidation_reason == "provenance-unverified"
+    assert rx.invalidation_reasons == (
+        "purpose-unauthorized",
+        "provenance-unverified",
+    )
+
+    # 2. Reverse order at the same revision still retains explicit storage reason.
+    rx_rev = V2StreamReceiver()
+    assert rx_rev.apply(snap_r1) is True
+    assert rx_rev.apply(exp_r2) is True
+    assert rx_rev.apply(fb_r2) is True
+    assert rx_rev.invalidation_reason == "provenance-unverified"
+    assert rx_rev.invalidation_reasons == (
+        "provenance-unverified",
+        "purpose-unauthorized",
+    )
+
+    # 3. Same-rev/older snapshots and older invalidations are rejected.
+    snap_r2 = ViewEnvelope(
+        kind="snapshot",
+        epoch=epoch,
+        revision=r2,
+        as_of_utc=snap_r1.as_of_utc,
+        expires_at_utc=snap_r1.expires_at_utc,
+        snapshot=snap_r1.snapshot.model_copy(update={"revision": str(r2)}),
+    )
+    assert rx.apply(snap_r2) is False
+    assert rx.apply(snap_r1) is False
+    assert rx.apply(_inv(r1, "sentinel-not-green")) is False
+    assert rx.snapshot is None
+    assert rx.spxw_plan is None
+    assert rx.invalidation_reason == "provenance-unverified"
+
+    # 4. Partial invalidation clears only changed_sections and snapshot.
+    rx_partial = V2StreamReceiver()
+    assert rx_partial.apply(snap_r1) is True
+    partial_r2 = _inv(
+        r2,
+        "provenance-unverified",
+        invalidate_all=False,
+        changed_sections=("spxw_plan",),
+    )
+    assert rx_partial.apply(partial_r2) is True
+    assert rx_partial.snapshot is None
+    assert rx_partial.spxw_plan is None
+    assert rx_partial.spx_state is not None
+    assert rx_partial.spxw_ladder is not None
+
+    # 5. resnapshot_required clears view; cannot lift invalidated_revision fence.
+    resnap_same = ViewEnvelope(
+        kind="resnapshot_required",
+        epoch=epoch,
+        revision=r2,
+        as_of_utc=NOW,
+        reason="slow-subscriber-overflow",
+    )
+    assert rx.apply(resnap_same) is True
+    assert rx.needs_resnapshot is True
+    assert rx.apply(snap_r2) is False
+    assert rx.snapshot is None
+    assert rx.invalidation_reason == "provenance-unverified"
+
+    # Without prior invalidation, overflow resnapshot allows immediate same-rev snap.
+    rx_ovf = V2StreamReceiver()
+    assert rx_ovf.apply(snap_r1) is True
+    resnap_r1 = ViewEnvelope(
+        kind="resnapshot_required",
+        epoch=epoch,
+        revision=r1,
+        as_of_utc=NOW,
+        reason="slow-subscriber-overflow",
+    )
+    assert rx_ovf.apply(resnap_r1) is True
+    assert rx_ovf.snapshot is None
+    assert rx_ovf.apply(snap_r1) is True
+    assert rx_ovf.needs_resnapshot is False
+    assert rx_ovf.spxw_plan is not None
+
+    # Epoch change resets invalidated_revision and allows fresh snapshot.
+    rx_ep = V2StreamReceiver()
+    assert rx_ep.apply(snap_r1) is True
+    assert rx_ep.apply(exp_r2) is True
+    new_epoch = f"{epoch}-restart"
+    assert (
+        rx_ep.apply(
+            ViewEnvelope(
+                kind="resnapshot_required",
+                epoch=new_epoch,
+                revision=1,
+                as_of_utc=NOW,
+                reason="epoch-changed",
+            )
+        )
+        is True
+    )
+    snap_new_ep = ViewEnvelope(
+        kind="snapshot",
+        epoch=new_epoch,
+        revision=1,
+        as_of_utc=snap_r1.as_of_utc,
+        expires_at_utc=snap_r1.expires_at_utc,
+        snapshot=snap_r1.snapshot.model_copy(
+            update={"epoch": new_epoch, "revision": "1"}
+        ),
+    )
+    assert rx_ep.apply(snap_new_ep) is True
+    assert rx_ep.invalidation_reason is None
+    assert rx_ep.invalidation_reasons == ()
+    assert rx_ep.spxw_plan is not None
+
+    # 6. Strictly newer coherent snapshot (r3 > r2) restores the view.
+    newer_frame = bundle.frame.model_copy(update={"correlation_id": "corr:r3-recovery"})
+    store.publish_frame(newer_frame, sources=bundle.frame_sources)
+    snap_r3 = store.view_snapshot_v2()
+    assert snap_r3.kind == "snapshot"
+    assert int(snap_r3.revision) >= r2
+    if int(snap_r3.revision) == r2:
+        snap_r3 = ViewEnvelope(
+            kind="snapshot",
+            epoch=snap_r3.epoch,
+            revision=r2 + 1,
+            as_of_utc=snap_r3.as_of_utc,
+            expires_at_utc=snap_r3.expires_at_utc,
+            snapshot=snap_r3.snapshot.model_copy(  # type: ignore[union-attr]
+                update={"revision": str(r2 + 1)}
+            ),
+        )
+    assert rx.apply(snap_r3) is True
+    assert rx.snapshot is not None
+    assert rx.spx_state is not None
+    assert rx.invalidation_reason is None
+    assert rx.invalidation_reasons == ()
+    assert rx.needs_resnapshot is False
+
+
+def test_v2_receiver_resnapshot_minimum_revision_and_pending_invalidation(
+    tmp_path: Path,
+) -> None:
+    """resnapshot_required sets a recovery minimum without dropping invalidations."""
+    from ceres_bridge.protocol_v2 import ViewDeltaV2
+
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_resnap_min"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+    base = store.view_snapshot_v2()
+    assert base.kind == "snapshot"
+    assert base.snapshot is not None
+    epoch = base.epoch
+    health = base.snapshot.health
+
+    def _snap(rev: int) -> ViewEnvelope:
+        return ViewEnvelope(
+            kind="snapshot",
+            epoch=epoch,
+            revision=rev,
+            as_of_utc=base.as_of_utc,
+            expires_at_utc=base.expires_at_utc,
+            snapshot=base.snapshot.model_copy(  # type: ignore[union-attr]
+                update={"revision": str(rev)}
+            ),
+        )
+
+    def _inv(rev: int, reason: str, base_rev: int = 10) -> ViewEnvelope:
+        return ViewEnvelope(
+            kind="invalidation",
+            epoch=epoch,
+            revision=rev,
+            base_revision=base_rev,
+            as_of_utc=NOW,
+            reason=reason,
+            delta=ViewDeltaV2(
+                epoch=epoch,
+                base_revision=base_rev,
+                revision=rev,
+                as_of_utc=NOW,
+                changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
+                health=health,
+                invalidate_all=True,
+                reason=reason,
+            ),
+        )
+
+    def _resnap(rev: int) -> ViewEnvelope:
+        return ViewEnvelope(
+            kind="resnapshot_required",
+            epoch=epoch,
+            revision=rev,
+            as_of_utc=NOW,
+            reason="slow-subscriber-overflow",
+        )
+
+    # 1. snapshot(10) -> resnapshot_required(12) -> snapshot(11) stays cleared.
+    rx = V2StreamReceiver()
+    assert rx.apply(_snap(10)) is True
+    assert rx.apply(_resnap(12)) is True
+    assert rx.resnapshot_min_revision == 12
+    assert rx.apply(_snap(11)) is False
+    assert rx.snapshot is None
+    assert rx.spx_state is None
+    assert rx.spxw_ladder is None
+    assert rx.spxw_plan is None
+    assert rx.needs_resnapshot is True
+    assert rx.resnapshot_min_revision == 12
+
+    # 2. snapshot(12) recovers when no invalidation blocks it.
+    assert rx.apply(_snap(12)) is True
+    assert rx.snapshot is not None
+    assert rx.spxw_plan is not None
+    assert rx.needs_resnapshot is False
+    assert rx.resnapshot_min_revision is None
+    assert rx.last_revision == 12
+
+    # 3a. Pending explicit invalidation at 11 (< resnapshot_min_revision=12) survives.
+    rx_a = V2StreamReceiver()
+    assert rx_a.apply(_snap(10)) is True
+    assert rx_a.apply(_resnap(12)) is True
+    assert rx_a.apply(_inv(11, "provenance-unverified")) is True
+    assert rx_a.snapshot is None
+    assert rx_a.spxw_plan is None
+    assert rx_a.invalidation_reason == "provenance-unverified"
+    assert rx_a.resnapshot_min_revision == 12
+    assert rx_a.apply(_snap(11)) is False
+    assert rx_a.apply(_snap(12)) is True
+    assert rx_a.snapshot is not None
+    assert rx_a.invalidation_reason is None
+    assert rx_a.resnapshot_min_revision is None
+
+    # 3b. Pending invalidation at 12 blocks snapshot(12); snapshot(13) recovers.
+    rx_b = V2StreamReceiver()
+    assert rx_b.apply(_snap(10)) is True
+    assert rx_b.apply(_resnap(12)) is True
+    assert rx_b.apply(_inv(12, "provenance-unverified")) is True
+    assert rx_b.invalidation_reason == "provenance-unverified"
+    assert rx_b.apply(_snap(12)) is False
+    assert rx_b.snapshot is None
+    assert rx_b.apply(_snap(13)) is True
+    assert rx_b.snapshot is not None
+    assert rx_b.invalidation_reason is None
+    assert rx_b.resnapshot_min_revision is None

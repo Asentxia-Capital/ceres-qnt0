@@ -583,9 +583,13 @@ def _register(app: FastAPI) -> None:
             nonlocal last_sent_revision, last_expires_at_utc
             nonlocal last_delivered_ok, last_policy_identity
             for _attempt in range(3):
+                if store.has_pending_v2_invalidation(sub):
+                    return
                 env, ent_id, pol_id = await asyncio.to_thread(
                     store.view_snapshot_v2_bound
                 )
+                if store.has_pending_v2_invalidation(sub):
+                    return
                 if env.kind == "resnapshot_required":
                     if env.reason == "snapshot-inconsistent" and _attempt < 2:
                         continue
@@ -596,24 +600,27 @@ def _register(app: FastAPI) -> None:
                     last_sent_revision=last_sent_revision,
                     expected_entitlements=ent_id,
                     expected_policy=pol_id,
+                    subscription=sub,
                 )
-                if verdict == "skip":
+                if verdict in {"skip", "invalidation-pending"}:
                     return
                 if verdict == "retry":
                     continue
                 if verdict in {"sentinel-not-green", "purpose-unauthorized"}:
-                    if store.revision > int(env.revision):
-                        # Preempted invalidation (and any recovery) is already queued.
-                        return
-                    inv = store.current_v2_health_invalidation(
+                    fb = store.v2_fallback_invalidation(
+                        sub,
                         base_revision=max(0, last_sent_revision),
                         reason=verdict,
+                        expected_max_revision=int(env.revision),
                     )
+                    if fb is None:
+                        # Preempted invalidation (or newer state) is already queued.
+                        return
+                    inv, pol_identity = fb
                     await _send_env(inv)
-                    last_sent_revision = int(inv.revision)
                     last_expires_at_utc = None
                     last_delivered_ok = False
-                    last_policy_identity = store.current_policy_identity()
+                    last_policy_identity = pol_identity
                     return
                 if verdict == "view-expired":
                     exp = (
@@ -706,9 +713,7 @@ def _register(app: FastAPI) -> None:
                 notice = await asyncio.to_thread(store.wait_v2_notice, sub, recheck_s)
                 if watcher.done():
                     break
-                if notice is not None:
-                    if notice.revision <= last_sent_revision:
-                        continue
+                if notice is not None and notice.revision > last_sent_revision:
                     if notice.kind == "overflow":
                         sub.consecutive_overflows += 1
                         await _send_env(
@@ -758,18 +763,23 @@ def _register(app: FastAPI) -> None:
 
                 # Silent-feed in-memory expiry & policy-change fallback.
                 now = store.now_ns()
-                if last_delivered_ok and (
-                    store.current_policy_identity() != last_policy_identity
+                if (
+                    last_delivered_ok
+                    and not store.has_pending_v2_invalidation(sub)
+                    and (store.current_policy_identity() != last_policy_identity)
                 ):
-                    inv = store.current_v2_health_invalidation(
+                    fb = store.v2_fallback_invalidation(
+                        sub,
                         base_revision=max(0, last_sent_revision),
                         reason="purpose-unauthorized",
                     )
+                    if fb is None:
+                        continue
+                    inv, pol_identity = fb
                     await _send_env(inv)
-                    last_sent_revision = int(inv.revision)
                     last_delivered_ok = False
                     last_expires_at_utc = None
-                    last_policy_identity = store.current_policy_identity()
+                    last_policy_identity = pol_identity
                 elif (
                     last_delivered_ok
                     and last_expires_at_utc is not None

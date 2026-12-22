@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -829,3 +830,172 @@ class ViewEnvelope(CeresBaseModel):
                     f"{self.kind} envelope requires reason and no snapshot/delta"
                 )
         return self
+
+
+_STORAGE_FAILURE_REASONS: frozenset[str] = frozenset(
+    {
+        "provenance-unverified",
+        "evidence-superseded",
+        "evidence-not-admissible",
+    }
+)
+
+
+@dataclass
+class V2StreamReceiver:
+    """Reference read-only receiver implementing the v2 stream client rules."""
+
+    epoch: str | None = None
+    last_revision: int = -1
+    invalidated_revision: int | None = None
+    snapshot: ViewSnapshotV2 | None = None
+    health: HealthV2 | None = None
+    spx_state: SpxStateSectionV2 | None = None
+    spxw_ladder: SpxwLadderSectionV2 | None = None
+    spxw_plan: SpxwPlanSectionV2 | None = None
+    invalidation_reason: str | None = None
+    invalidation_reasons: tuple[str, ...] = ()
+    expired_reason: str | None = None
+    resnapshot_required_reason: str | None = None
+    resnapshot_min_revision: int | None = None
+    needs_resnapshot: bool = False
+
+    def _reset_epoch(self, epoch: str) -> None:
+        self.epoch = epoch
+        self.last_revision = -1
+        self.invalidated_revision = None
+        self._clear_market_view()
+        self.health = None
+        self.invalidation_reason = None
+        self.invalidation_reasons = ()
+        self.expired_reason = None
+        self.resnapshot_required_reason = None
+        self.resnapshot_min_revision = None
+        self.needs_resnapshot = False
+
+    def _clear_market_view(self) -> None:
+        self.snapshot = None
+        self.spx_state = None
+        self.spxw_ladder = None
+        self.spxw_plan = None
+
+    def apply(self, envelope: ViewEnvelope) -> bool:
+        """Apply one validated ``ViewEnvelope``; return ``True`` if accepted."""
+        rev = int(envelope.revision)
+        if envelope.kind == "snapshot":
+            assert envelope.snapshot is not None
+            if envelope.epoch != self.epoch:
+                self._reset_epoch(envelope.epoch)
+            else:
+                if (
+                    self.invalidated_revision is not None
+                    and rev <= self.invalidated_revision
+                ):
+                    return False
+                if (
+                    self.resnapshot_min_revision is not None
+                    and rev < self.resnapshot_min_revision
+                ):
+                    return False
+                if not self.needs_resnapshot and rev <= self.last_revision:
+                    return False
+                if self.needs_resnapshot and rev < self.last_revision:
+                    return False
+            snap = envelope.snapshot
+            self.snapshot = snap
+            self.health = snap.health
+            self.spx_state = snap.spx_state
+            self.spxw_ladder = snap.spxw_ladder
+            self.spxw_plan = snap.spxw_plan
+            self.last_revision = rev
+            self.invalidated_revision = None
+            self.invalidation_reason = None
+            self.invalidation_reasons = ()
+            self.expired_reason = None
+            self.resnapshot_required_reason = None
+            self.resnapshot_min_revision = None
+            self.needs_resnapshot = False
+            return True
+
+        if envelope.kind == "invalidation":
+            assert envelope.delta is not None and envelope.reason is not None
+            if self.epoch is not None and envelope.epoch != self.epoch:
+                self._reset_epoch(envelope.epoch)
+            elif self.epoch is None:
+                self._reset_epoch(envelope.epoch)
+            elif rev < self.last_revision:
+                return False
+            delta = envelope.delta
+            self.snapshot = None
+            if delta.invalidate_all:
+                self._clear_market_view()
+            else:
+                if "spx_state" in delta.changed_sections:
+                    self.spx_state = None
+                if "spxw_ladder" in delta.changed_sections:
+                    self.spxw_ladder = None
+                if "spxw_plan" in delta.changed_sections:
+                    self.spxw_plan = None
+            if delta.health is not None:
+                self.health = delta.health
+            reason = envelope.reason
+            if rev > self.last_revision or self.invalidation_reason is None:
+                self.invalidation_reason = reason
+                self.invalidation_reasons = (reason,)
+                self.expired_reason = None
+            else:
+                if reason not in self.invalidation_reasons:
+                    self.invalidation_reasons = (*self.invalidation_reasons, reason)
+                if not (
+                    self.invalidation_reason in _STORAGE_FAILURE_REASONS
+                    and reason not in _STORAGE_FAILURE_REASONS
+                ):
+                    self.invalidation_reason = reason
+            self.last_revision = rev
+            self.invalidated_revision = (
+                rev
+                if self.invalidated_revision is None
+                else max(self.invalidated_revision, rev)
+            )
+            return True
+
+        if envelope.kind == "expired":
+            if self.epoch is not None and envelope.epoch != self.epoch:
+                self._reset_epoch(envelope.epoch)
+            elif self.epoch is None:
+                self._reset_epoch(envelope.epoch)
+            elif rev < self.last_revision:
+                return False
+            self._clear_market_view()
+            self.last_revision = rev
+            self.invalidated_revision = (
+                rev
+                if self.invalidated_revision is None
+                else max(self.invalidated_revision, rev)
+            )
+            self.expired_reason = envelope.reason
+            return True
+
+        # resnapshot_required
+        if envelope.epoch != self.epoch:
+            self._reset_epoch(envelope.epoch)
+            self.needs_resnapshot = True
+            self.resnapshot_min_revision = rev
+            self.resnapshot_required_reason = envelope.reason
+            return True
+        if rev < self.last_revision:
+            return False
+        if (
+            self.resnapshot_min_revision is not None
+            and rev < self.resnapshot_min_revision
+        ):
+            return False
+        self._clear_market_view()
+        self.needs_resnapshot = True
+        self.resnapshot_min_revision = (
+            rev
+            if self.resnapshot_min_revision is None
+            else max(self.resnapshot_min_revision, rev)
+        )
+        self.resnapshot_required_reason = envelope.reason
+        return True

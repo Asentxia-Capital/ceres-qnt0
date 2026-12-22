@@ -1675,6 +1675,11 @@ class BridgeStore:
                 self._v2_subscribers.remove(sub)
             self._close_v2_subscription_locked(sub)
 
+    def has_pending_v2_invalidation(self, sub: V2Subscription) -> bool:
+        """Return True if an unconsumed invalidation notice is queued on ``sub``."""
+        with self._lock:
+            return sub.invalidation_rev is not None
+
     def check_v2_envelope(
         self,
         envelope: ViewEnvelope,
@@ -1682,16 +1687,21 @@ class BridgeStore:
         last_sent_revision: int,
         expected_entitlements: EntitlementRegistry | None,
         expected_policy: PurposePolicyExtension | None,
+        subscription: V2Subscription | None = None,
     ) -> str:
         """Classify a pre-built v2 envelope under one lock.
 
         Returns one of ``"admit"``, ``"skip"``, ``"retry"``,
-        ``"sentinel-not-green"``, ``"purpose-unauthorized"``, or
-        ``"view-expired"``.
+        ``"invalidation-pending"``, ``"sentinel-not-green"``,
+        ``"purpose-unauthorized"``, or ``"view-expired"``.
         """
         rev = int(envelope.revision)
         if rev <= last_sent_revision:
             return "skip"
+        if subscription is not None:
+            with self._lock:
+                if subscription.invalidation_rev is not None:
+                    return "invalidation-pending"
         if envelope.kind == "snapshot" and envelope.snapshot is not None:
             snap_v2 = envelope.snapshot
             has_ok_market = any(
@@ -1700,6 +1710,11 @@ class BridgeStore:
             )
             if has_ok_market:
                 with self._lock:
+                    if (
+                        subscription is not None
+                        and subscription.invalidation_rev is not None
+                    ):
+                        return "invalidation-pending"
                     if self._snapshot.sentinel != "GREEN":
                         return "sentinel-not-green"
                     if (
@@ -1726,6 +1741,7 @@ class BridgeStore:
         last_sent_revision: int,
         expected_entitlements: EntitlementRegistry | None,
         expected_policy: PurposePolicyExtension | None,
+        subscription: V2Subscription | None = None,
     ) -> bool:
         """Monotonic pre-send fence preventing stale restoration after RED/revoke."""
         return (
@@ -1734,6 +1750,7 @@ class BridgeStore:
                 last_sent_revision=last_sent_revision,
                 expected_entitlements=expected_entitlements,
                 expected_policy=expected_policy,
+                subscription=subscription,
             )
             == "admit"
         )
@@ -1822,6 +1839,58 @@ class BridgeStore:
                 reason=reason,
                 delta=delta,
             )
+
+    def v2_fallback_invalidation(
+        self,
+        sub: V2Subscription,
+        *,
+        base_revision: int,
+        reason: str,
+        expected_max_revision: int | None = None,
+    ) -> (
+        tuple[
+            ViewEnvelope,
+            tuple[EntitlementRegistry | None, PurposePolicyExtension | None],
+        ]
+        | None
+    ):
+        """Build a fallback invalidation if no explicit invalidation is queued."""
+        with self._lock:
+            if sub.invalidation_rev is not None:
+                return None
+            snap = self._snapshot
+            if (
+                expected_max_revision is not None
+                and snap.revision > expected_max_revision
+            ):
+                return None
+            now = _read_clock(self.now_ns)
+            health_v2 = HealthV2.from_v1(_health_from_snapshot(snap))
+            changed: tuple[SectionName, ...] = (
+                ("health",)
+                if reason == "sentinel-not-green"
+                else ("spx_state", "spxw_ladder", "spxw_plan")
+            )
+            delta = ViewDeltaV2(
+                epoch=self._epoch,
+                base_revision=base_revision,
+                revision=snap.revision,
+                as_of_utc=now,
+                changed_sections=changed,
+                health=health_v2,
+                invalidate_all=True,
+                reason=reason,
+            )
+            env = ViewEnvelope(
+                kind="invalidation",
+                epoch=self._epoch,
+                revision=snap.revision,
+                base_revision=base_revision,
+                as_of_utc=now,
+                reason=reason,
+                delta=delta,
+            )
+            return env, (self._entitlements, self._purpose_policy)
 
     def probe_active_plan_storage(self, *, blocking: bool = True) -> str | None:
         """Shared single-flight storage probe for the active plan.
