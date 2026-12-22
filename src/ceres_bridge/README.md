@@ -35,7 +35,8 @@ Ladder and plan builds also require local-compute rights for the inputs, as
 does composing a frame inside the store. Every contributor must be eligible
 for live use. This includes any reference inputs supplied to these live views.
 The bridge checks rights at the server's current time. Apply policy changes
-by creating the store with the new snapshot and restarting the serving process.
+at runtime via `BridgeStore.set_purpose_policy` / `set_entitlements` (which
+preemptively invalidate active v2 streams) or by recreating the store.
 
 ### Verified SPXW plan inputs
 
@@ -116,3 +117,45 @@ into `BridgeStore.set_plan_evidence`, reusing the exact original
   put-call parity arithmetic when `as_of_utc > server_now_ns()`;
   `publish_spxw_plan_evidence` always validates against `server_now_ns()` via
   `BridgeStore.set_plan_evidence`.
+
+## V2 exact and coherent read protocol
+
+Additive read endpoints `GET /v2/session/launch`, `GET /v2/view`, and
+`WS /v2/stream` coexist with unchanged `/v1/*` routes:
+
+- **Exact-string wire format (`protocol_v2.py`):** timestamps, revisions,
+  sequences, watermarks, and decimals serialize as exact strings in explicitly
+  typed v2 models (`ViewSnapshotV2`, `ViewDeltaV2`, `ViewEnvelope`).
+- **Atomic single-batch bundle (`publish_spxw_view_bundle`):** derives SPX
+  state, the verified call/put ladder pair, and SPXW plan evidence from one
+  4-stream committed Silver batch. `BridgeStore.publish_view_bundle` requires
+  complete 4-stream `stream_windows`, refuses swapped bars/quotes or unbound
+  extra strikes (`provenance-unverified`), and rechecks `market_generation`,
+  refresh progress, registry/policy identity, storage snapshot, and
+  time-sensitive gates under the commit lock.
+- **Coherent reads and `503` resnapshot:** `GET /v2/view` evaluates all four
+  sections against one frozen `_StoreSnapshot` (`epoch`, `revision`,
+  `market_generation`), withholding older-generation sections as
+  `generation-mismatch`. A concurrent write during the read returns HTTP `503`
+  with `Cache-Control: no-store` and `ViewEnvelope(kind="resnapshot_required",
+  reason="snapshot-inconsistent")`.
+- **Stream updates and silent-feed checks (`WS /v2/stream`):** uses
+  subscribe-first bounded queues (`maxsize=16`), fresh snapshots and explicit
+  invalidations, queue preemption + pre-send monotonic fence so `RED` or revoked
+  rights cannot be restored by older messages, reconnect hints
+  `?epoch=<epoch>&last_revision=<rev>`, and a non-blocking shared single-flight
+  `probe_active_plan_storage(blocking=False)` check (default `1.0 s` interval,
+  `5.0 s` overdue ceiling emitting `storage-probe-delayed`) with a per-plan
+  stale-probe replacement guard. Polling intervals (`250 ms`
+  `v2_recheck_interval_s`, `1.25 s` combined storage target) are nominal
+  targets, not hard real-time guarantees; server detection latency is separate
+  from client delivery latency (`+` scheduling, `T_hash`, and `T_send`).
+- **Browser auth and exact origin:** requires `LoopbackSessionConfig` with an
+  exact `<scheme>://<loopback-host>:<port>` origin. Without it, `/v2/*` fails
+  closed with `403`. `GET /v2/session/launch?code=...` burns a single-use code
+  and returns `303` with `Referrer-Policy: no-referrer`, setting cookie
+  `ceres_v2_session` with `HttpOnly; SameSite=Strict; Path=/v2` (`Secure` on
+  `https`). `GET /v2/view` and `WS /v2/stream` accept `ceres_v2_session` or
+  `X-Ceres-Session`, enforce exact `Host`, scheme (`http`/`https`, `ws`/`wss`),
+  `Origin` (mandatory on WS), and `Sec-Fetch-Site` (`same-origin`/`none`), and
+  reject query-string tokens.

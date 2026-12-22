@@ -1,5 +1,6 @@
 """Build live SPXW plan inputs exclusively from trusted replay admission."""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
@@ -24,8 +25,11 @@ from ceres_ranking.plans import SpxwIntradayInputs, resolve_spxw_zero_dte
 from ceres_registry import Registry
 from ceres_registry.errors import RegistryError
 from ceres_registry.timeutil import source_clock_status
+from ceres_replay.models import canonical_payload_bytes
 
 from .governance import SourceInput
+from .models import LadderQuote, LadderRequest, SentinelName, SpxStateFrame
+from .snapshot import compose_spx_state
 
 _SECOND = 1_000_000_000
 _BAR_NS = 300 * _SECOND
@@ -211,3 +215,93 @@ def build_verified_plan_inputs(
         session_high=max(bar.high.value for bar in bars),
         atr=atr[-1],
     )
+
+
+def evidence_records_sha256(evidence: PlanEvidence) -> str:
+    """Return canonical SHA-256 over the committed StorageRecord tuple."""
+    payload = [record.model_dump(mode="json") for record in evidence.records]
+    return hashlib.sha256(canonical_payload_bytes(payload)).hexdigest()
+
+
+def _live_sources(
+    observations: tuple[AdmittedObservation, ...],
+) -> tuple[SourceInput, ...]:
+    return tuple(
+        dict.fromkeys(
+            SourceInput(
+                item.stream.source,
+                item.stream.canonical_symbol,
+                item.entitlement_policy,
+                "live",
+            )
+            for item in observations
+        )
+    )
+
+
+def derive_spx_state_from_evidence(
+    evidence: PlanEvidence,
+    verified: SpxwIntradayInputs,
+    *,
+    as_of_utc: int,
+    sentinel: SentinelName = "GREEN",
+) -> tuple[SpxStateFrame, tuple[SourceInput, ...]]:
+    """Derive ``SpxStateFrame`` exclusively from committed spot and bars."""
+    bars = tuple(item.body for item in evidence.bars)
+    if not all(isinstance(bar, Bar) for bar in bars):
+        raise PlanEvidenceRefusal("evidence-type-mismatch")
+    typed_bars = tuple(bar for bar in bars if isinstance(bar, Bar))
+    frame = compose_spx_state(
+        bars=typed_bars,
+        as_of_utc=as_of_utc,
+        source_time_utc=verified.source_time_utc,
+        correlation_id=verified.correlation_id,
+        sentinel=sentinel,
+        spx_price=verified.spot,
+        price_origin="live-alerting-only",
+    )
+    frame_sources = _live_sources((evidence.spot, *evidence.bars))
+    return frame, frame_sources
+
+
+def derive_spxw_ladder_from_evidence(
+    evidence: PlanEvidence,
+    verified: SpxwIntradayInputs,
+    *,
+    as_of_utc: int,
+    sentinel: SentinelName = "GREEN",
+) -> tuple[LadderRequest, tuple[SourceInput, ...]]:
+    """Derive ``LadderRequest`` exclusively from the verified call/put pair."""
+    call_body = evidence.call.body
+    put_body = evidence.put.body
+    if not isinstance(call_body, OptionQuoteObservation) or not isinstance(
+        put_body, OptionQuoteObservation
+    ):
+        raise PlanEvidenceRefusal("evidence-type-mismatch")
+    quotes = (
+        LadderQuote(
+            right="call",
+            strike=call_body.strike,
+            bid=call_body.bid,
+            ask=call_body.ask,
+            source_time_utc=evidence.call.event_time_utc,
+        ),
+        LadderQuote(
+            right="put",
+            strike=put_body.strike,
+            bid=put_body.bid,
+            ask=put_body.ask,
+            source_time_utc=evidence.put.event_time_utc,
+        ),
+    )
+    request = LadderRequest(
+        sentinel=sentinel,
+        feed="fresh",
+        as_of_utc=as_of_utc,
+        source_time_utc=verified.source_time_utc,
+        correlation_id=verified.correlation_id,
+        forward=verified.forward,
+        rate=verified.rate,
+        quotes=quotes,
+    )
+    return request, evidence.sources()
