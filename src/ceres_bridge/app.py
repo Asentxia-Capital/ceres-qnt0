@@ -739,7 +739,6 @@ def _register(app: FastAPI) -> None:
                         continue
                     if notice.kind == "snapshot":
                         await _send_fresh_snapshot()
-                        continue
 
                 # Non-blocking shared single-flight storage probe.
                 probe_issue = store.probe_active_plan_storage(blocking=False)

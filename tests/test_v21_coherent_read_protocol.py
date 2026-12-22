@@ -2732,3 +2732,287 @@ def test_second_pass_review_regressions(
     assert plan_snap is not None
     assert plan_snap.spxw_plan.reason == "purpose-unauthorized"
     assert plan_snap.spxw_plan.authorization.reason == "delayed-as-live"
+
+
+def test_same_batch_state_and_ladder_withheld_on_storage_failure_http_and_ws(
+    tmp_path: Path,
+) -> None:
+    """Major #1: withhold same-gen state/ladder on storage fail (HTTP + WS)."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_f1_http"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+    app = create_app({}, store=store, v2_session=_session())
+
+    # Corrupt Parquet segment without calling probe_active_plan_storage first.
+    sorted(root.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+    resp = _get_v2(app, headers={"X-Ceres-Session": _SESSION_TOKEN})
+    assert resp.status_code == 200
+    env = ViewEnvelope.model_validate(resp.json())
+    assert env.snapshot is not None
+    snap = env.snapshot
+    assert snap.spxw_plan.status == "refused"
+    assert snap.spxw_plan.reason == "provenance-unverified"
+    assert snap.spx_state.status == "refused"
+    assert snap.spx_state.reason == "provenance-unverified"
+    assert snap.spx_state.provenance.status == "unverified"
+    assert snap.spx_state.payload is None
+    assert snap.spxw_ladder.status == "abstain"
+    assert snap.spxw_ladder.reason == "provenance-unverified"
+    assert snap.spxw_ladder.provenance.status == "unverified"
+    assert snap.spxw_ladder.payload is None
+
+    # Live WS under frequent watchdog updates must still run probe and withhold.
+    root_ws = tmp_path / "silver_f1_ws"
+    _write_synthetic_silver(root_ws, ents)
+    reader_ws = DuckDBHistoryReader(StorageLayout(root_ws))
+    store_ws = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+    publish_spxw_view_bundle(
+        store_ws,
+        reader=reader_ws,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    ws_app = create_app(
+        {},
+        store=store_ws,
+        v2_session=_session(origin=origin),
+        v2_recheck_interval_s=0.25,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(ws_app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+
+        async def run_ws_watchdog_storm() -> None:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/v2/stream",
+                origin=origin,
+                additional_headers={"X-Ceres-Session": _SESSION_TOKEN},
+            ) as ws:
+                initial = ViewEnvelope.model_validate_json(
+                    await asyncio.wait_for(ws.recv(), timeout=3.0)
+                )
+                assert initial.kind == "snapshot"
+                assert initial.snapshot is not None
+                assert initial.snapshot.spx_state.status == "ok"
+                assert initial.snapshot.spxw_ladder.status == "ok"
+
+                # Corrupt segment on disk, then spam watchdog updates faster than 250ms.
+                sorted(root_ws.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+                stop_spam = asyncio.Event()
+
+                async def spam_watchdog() -> None:
+                    i = 0
+                    while not stop_spam.is_set():
+                        i += 1
+                        store_ws.set_watchdog(
+                            WatchdogObservation(
+                                as_of_ts=NOW,
+                                monitoring_available=True,
+                                code_version=_CODE_VERSION,
+                                alert_id=f"watchdog:spam-{i}",
+                            ),
+                            WatchdogConfig(
+                                heartbeat_stale_after_ns=60 * _SECOND,
+                                heartbeat_dead_after_ns=120 * _SECOND,
+                                feed_stale_after_ns=60 * _SECOND,
+                            ),
+                        )
+                        await asyncio.sleep(0.03)
+
+                spammer = asyncio.create_task(spam_watchdog())
+                saw_invalidation = False
+                try:
+                    end = time.monotonic() + 3.0
+                    while time.monotonic() < end:
+                        msg = ViewEnvelope.model_validate_json(
+                            await asyncio.wait_for(ws.recv(), timeout=2.0)
+                        )
+                        if msg.kind == "snapshot" and msg.snapshot is not None:
+                            assert msg.snapshot.spx_state.status != "ok"
+                            assert msg.snapshot.spxw_ladder.status != "ok"
+                            assert msg.snapshot.spxw_plan.status != "ok"
+                        if (
+                            msg.kind == "invalidation"
+                            and msg.reason == "provenance-unverified"
+                        ):
+                            saw_invalidation = True
+                            break
+                finally:
+                    stop_spam.set()
+                    await spammer
+                assert saw_invalidation
+
+        asyncio.run(run_ws_watchdog_storm())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+def test_old_plan_storage_or_refresh_failure_preserves_newer_frame_and_ladder(
+    tmp_path: Path,
+) -> None:
+    """Major #2: failing older plan@gen1 must not hide newer frame@gen2/ladder@gen2."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+
+    def _setup(name: str):
+        root = tmp_path / name
+        _write_synthetic_silver(root, ents)
+        reader = DuckDBHistoryReader(StorageLayout(root))
+        store = _make_store(clock, ents, policy, storage_probe_interval_ns=0)
+        bundle = publish_spxw_view_bundle(
+            store,
+            reader=reader,
+            replay_engine=_make_engine(),
+            streams=_streams(),
+            sentinel_request_factory=_sentinel_factory,
+            as_of_utc=NOW,
+            right="call",
+        )
+        return root, store, bundle
+
+    # Path A1: newer unbundled frame@gen2 survives probe failure on plan@gen1.
+    root_a1, store_a1, b_a1 = _setup("silver_f2_a1")
+    newer_frame = b_a1.frame.model_copy(update={"correlation_id": "corr:newer-frame"})
+    store_a1.publish_frame(newer_frame, sources=b_a1.frame_sources)
+    sorted(root_a1.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+    assert store_a1.probe_active_plan_storage(blocking=True) == "provenance-unverified"
+    snap_a1 = store_a1.view_snapshot_v2().snapshot
+    assert snap_a1 is not None
+    assert snap_a1.spx_state.status == "ok"
+    assert snap_a1.spx_state.generation == "2"
+    assert snap_a1.spx_state.payload is not None
+    assert snap_a1.spx_state.payload.correlation_id == "corr:newer-frame"
+    assert snap_a1.spxw_plan.reason == "provenance-unverified"
+    assert snap_a1.spxw_ladder.reason == "generation-mismatch"
+
+    # Path A2: newer unbundled frame@gen2 survives invalidate_plan_on_failure.
+    root_a2, store_a2, b_a2 = _setup("silver_f2_a2")
+    store_a2.publish_frame(newer_frame, sources=b_a2.frame_sources)
+    rid_a2 = store_a2.begin_plan_refresh()
+    sorted(root_a2.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+    assert (
+        store_a2.invalidate_plan_on_failure(
+            "provenance-unverified", refresh_id=rid_a2, as_of_utc=NOW
+        )
+        is True
+    )
+    snap_a2 = store_a2.view_snapshot_v2().snapshot
+    assert snap_a2 is not None
+    assert snap_a2.spx_state.status == "ok"
+    assert snap_a2.spx_state.generation == "2"
+    assert snap_a2.spxw_plan.reason == "provenance-unverified"
+    assert snap_a2.spxw_ladder.reason == "generation-mismatch"
+
+    # Path B1: newer unbundled ladder@gen2 survives probe failure on plan@gen1.
+    root_b1, store_b1, b_b1 = _setup("silver_f2_b1")
+    newer_ladder = b_b1.ladder.model_copy(
+        update={"correlation_id": "corr:newer-ladder"}
+    )
+    store_b1.set_ladder(newer_ladder, sources=b_b1.frame_sources)
+    sorted(root_b1.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+    assert store_b1.probe_active_plan_storage(blocking=True) == "provenance-unverified"
+    snap_b1 = store_b1.view_snapshot_v2().snapshot
+    assert snap_b1 is not None
+    assert snap_b1.spxw_ladder.status == "ok"
+    assert snap_b1.spxw_ladder.generation == "2"
+    assert snap_b1.spxw_plan.reason == "provenance-unverified"
+    assert snap_b1.spx_state.reason == "generation-mismatch"
+
+    # Path B2: newer unbundled ladder@gen2 survives invalidate_plan_on_failure.
+    root_b2, store_b2, b_b2 = _setup("silver_f2_b2")
+    store_b2.set_ladder(newer_ladder, sources=b_b2.frame_sources)
+    rid_b2 = store_b2.begin_plan_refresh()
+    sorted(root_b2.rglob("*.parquet"))[0].write_bytes(b"corrupt")
+    assert (
+        store_b2.invalidate_plan_on_failure(
+            "provenance-unverified", refresh_id=rid_b2, as_of_utc=NOW
+        )
+        is True
+    )
+    snap_b2 = store_b2.view_snapshot_v2().snapshot
+    assert snap_b2 is not None
+    assert snap_b2.spxw_ladder.status == "ok"
+    assert snap_b2.spxw_ladder.generation == "2"
+    assert snap_b2.spxw_plan.reason == "provenance-unverified"
+    assert snap_b2.spx_state.reason == "generation-mismatch"
+
+
+def test_superseded_batch_withheld_when_refresh_reports_evidence_not_admissible(
+    tmp_path: Path,
+) -> None:
+    """Major #3: evidence-not-admissible with storage supersession hides batch."""
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "silver_f3"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy)
+    bundle = publish_spxw_view_bundle(
+        store,
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+    )
+
+    # Commit a superseding revision (revision=1) of the selected call quote.
+    orig_call = bundle.evidence.records[0]
+    corr_call = orig_call.model_copy(
+        update={
+            "revision": 1,
+            "available_time_utc": NOW - 1,
+            "sequence_number": orig_call.sequence_number + 100,
+        }
+    )
+    with ParquetSegmentStorage(root) as storage:
+        storage.write_segment((corr_call,), ents, NOW)
+
+    rid = store.begin_plan_refresh()
+    assert (
+        store.invalidate_plan_on_failure(
+            "evidence-not-admissible", refresh_id=rid, as_of_utc=NOW
+        )
+        is True
+    )
+    snap = store.view_snapshot_v2().snapshot
+    assert snap is not None
+    assert snap.spxw_plan.status == "refused"
+    assert snap.spxw_plan.reason == "evidence-not-admissible"
+    assert snap.spx_state.status == "refused"
+    assert snap.spx_state.reason == "generation-mismatch"
+    assert snap.spx_state.payload is None
+    assert snap.spxw_ladder.status == "abstain"
+    assert snap.spxw_ladder.reason == "generation-mismatch"
+    assert snap.spxw_ladder.payload is None

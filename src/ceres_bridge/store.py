@@ -755,6 +755,7 @@ class BridgeStore:
                 return False
 
         check_now = self.now_ns()
+        storage_issue: str | None = None
         if not self._can_display(current.sources, compute=True, historical=True):
             confirmed_reason = "purpose-unauthorized"
         else:
@@ -783,19 +784,20 @@ class BridgeStore:
         with self._lock:
             if self._snapshot.plan is not current:
                 return False
-            should_bump_gen = confirmed_reason in {
-                "provenance-unverified",
-                "evidence-superseded",
-            } and (
-                (
-                    self._snapshot.frame is not None
-                    and self._snapshot.frame.market_generation
-                    == current.market_generation
-                )
-                or (
-                    self._snapshot.ladder is not None
-                    and self._snapshot.ladder.market_generation
-                    == current.market_generation
+            should_bump_gen = (
+                storage_issue in {"provenance-unverified", "evidence-superseded"}
+                and current.market_generation == self._snapshot.market_generation
+                and (
+                    (
+                        self._snapshot.frame is not None
+                        and self._snapshot.frame.market_generation
+                        == current.market_generation
+                    )
+                    or (
+                        self._snapshot.ladder is not None
+                        and self._snapshot.ladder.market_generation
+                        == current.market_generation
+                    )
                 )
             )
             next_gen = (
@@ -1906,19 +1908,26 @@ class BridgeStore:
                                 self._last_storage_probe_at_ns = now
                                 self._last_storage_probe_issue = issue
                                 if issue is not None:
-                                    should_bump_gen = issue in {
-                                        "provenance-unverified",
-                                        "evidence-superseded",
-                                    } and (
-                                        (
-                                            self._snapshot.frame is not None
-                                            and self._snapshot.frame.market_generation
-                                            == probed_plan.market_generation
-                                        )
-                                        or (
-                                            self._snapshot.ladder is not None
-                                            and self._snapshot.ladder.market_generation
-                                            == probed_plan.market_generation
+                                    probed_gen = probed_plan.market_generation
+                                    snap_now = self._snapshot
+                                    should_bump_gen = (
+                                        issue
+                                        in {
+                                            "provenance-unverified",
+                                            "evidence-superseded",
+                                        }
+                                        and probed_gen == snap_now.market_generation
+                                        and (
+                                            (
+                                                snap_now.frame is not None
+                                                and snap_now.frame.market_generation
+                                                == probed_gen
+                                            )
+                                            or (
+                                                snap_now.ladder is not None
+                                                and snap_now.ladder.market_generation
+                                                == probed_gen
+                                            )
                                         )
                                     )
                                     next_gen = (
@@ -2197,6 +2206,38 @@ class BridgeStore:
                     provenance=plan_sec.provenance,
                 )
                 plan_deadline = None
+
+        if (
+            isinstance(snap.plan, Published)
+            and isinstance(snap.plan.payload, PlanEvidence)
+            and plan_sec.status == "refused"
+            and plan_sec.reason in {"provenance-unverified", "evidence-superseded"}
+            and plan_sec.generation is not None
+        ):
+            bad_prov = ViewProvenanceState(status="unverified", reason=plan_sec.reason)
+            if state_sec.status == "ok" and state_sec.generation == plan_sec.generation:
+                state_sec = SpxStateSectionV2(
+                    status="refused",
+                    reason=plan_sec.reason,
+                    generation=state_sec.generation,
+                    as_of_utc=final_now,
+                    authorization=state_sec.authorization,
+                    provenance=bad_prov,
+                )
+                state_deadline = None
+            if (
+                ladder_sec.status == "ok"
+                and ladder_sec.generation == plan_sec.generation
+            ):
+                ladder_sec = SpxwLadderSectionV2(
+                    status="abstain",
+                    reason=plan_sec.reason,
+                    generation=ladder_sec.generation,
+                    as_of_utc=final_now,
+                    authorization=ladder_sec.authorization,
+                    provenance=bad_prov,
+                )
+                ladder_deadline = None
 
         active_deadlines = [
             dl
