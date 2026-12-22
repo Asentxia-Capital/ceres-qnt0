@@ -1,10 +1,10 @@
 # CERES QNT0 Handoff
 
-## V2.1 Task 2 — Purpose-Based Data Authorization and Source Audit
+## V2.1 Task 2 — Purpose-Based Data Authorization and Source Audit (merged to `main` as PR #41, `7f16a02`)
 
-- **Branch:** `feat/v21-p1-purpose-governance` (draft PR #41)
+- **Branch:** `main` (local offline SPXW publication gate on top of PR #41 merge `7f16a022d199991f329ca049619dc358506d2df0`)
 - **Base SHA:** `a40c7bc9737108b20a3079143513351047b40fd6` (`main` after PR #40, V2.1 Task 1)
-- **Status:** Draft PR #41 open with Task 2 purpose governance, cockpit bridge authorization, committed-observation replay/plan verification, and the offline SPXW advisory publisher; awaiting independent review and owner approval.
+- **Status:** PR #41 merged to `main` (`7f16a02`); offline SPXW publication gate (`ceres_bridge.verifier.verify_spxw_plan_evidence`) implemented locally and awaiting review before committing/pushing. Live providers and V2.1 Task 3 remain paused.
 - **Changed files:**
   - `src/ceres_contracts/provider_governance.py`: additive purpose-governance extension (version `2.1.0`): `PURPOSES` (`local_compute`, `display`, `store_retain`, `research`, `derived_use`, `model_export_training`, `redistribution`), `ARTIFACT_CLASSES`, `PurposeGrant`, `PurposePolicyExtension` (with `revoked_entitlement_policies`), `UseDecision`, `authorize_use(...)`, `authorize_join(...)`, and `require_authorized_use(...)`. No v1 type, function, or model in `PROVIDER_GOVERNANCE_MODELS` changed, so the generated schema is unchanged.
   - `src/ceres_contracts/__init__.py`: exports the new names.
@@ -48,9 +48,38 @@ pre-replay purpose authorization, deterministic quote selection without silent
 fallback, active-session bounded revision tracking, and refresh-tied publish/
 suppression guards. Synthetic route and publisher tests cover success,
 cross-stream drift, concurrent refresh ordering, modified, future, superseded,
-and unauthorized evidence. Live provider wiring and approvals remain
-outstanding. The Final Verifier, research-worker and assistant publication
-paths remain open.
+and unauthorized evidence.
+
+### Offline SPXW publication gate (`ceres_bridge.verifier`)
+
+`verify_spxw_plan_evidence` (`src/ceres_bridge/verifier.py`, exported from
+`ceres_bridge` and called by `BridgeStore.plan()` behind `GET /v1/spxw/plan`)
+implements the deterministic Stage 2 offline SPXW publication gate by reusing
+the existing checks without duplicating them:
+
+- Keeps `evidence_cutoff_utc` separate from the injected verification `clock`
+  and refuses any selected observation or `StorageRecord` that became available
+  after `evidence_cutoff_utc` (`evidence-not-yet-available`).
+- Reuses `require_display_inputs`, `build_verified_plan_inputs`,
+  `DuckDBHistoryReader.verify_committed_records`, and `build_spxw_intraday_plan`
+  in fail-closed order (`AMBER`/`RED`/`UNKNOWN` sentinel blocked as
+  `sentinel-not-green`; invalid or unverified provenance blocked as
+  `provenance-unverified`).
+- Rechecks live freshness (`stale-feed` / `clock-skew`), rate age, plan expiry
+  (`session-closed`, never reviving expired plans), advisory-only and
+  `ceres-quant` invariants, rights (`purpose-unauthorized`), and committed
+  storage revisions/segments (`evidence-superseded` / `provenance-unverified`)
+  at a fresh verification clock tick immediately before release in both offline
+  and HTTP paths, and rechecks the time-sensitive gates (cutoff monotonicity,
+  expiry, live freshness, rate age, and rights) again after the final storage
+  check.
+- `BridgeStore.plan()` preserves the final lock check verifying `_sentinel` is
+  still `GREEN` and `_plan` / `_registry` have not changed during computation,
+  then rechecks the time-sensitive gates once more after acquiring the final
+  store lock.
+- Stage 1 owner-policy sizing (`PolicyDecision` with positive
+  `bounded_maximum_loss`), research-worker and assistant publication paths, live
+  provider wiring, and approvals remain open/paused.
 
 **Known limitations (offline SPXW publisher):**
 

@@ -10,6 +10,7 @@ from .publisher import (
     publish_spxw_plan_evidence,
 )
 from .store import BridgeStore
+from .verifier import verify_spxw_plan_evidence
 
 __all__ = [
     "BridgeStore",
@@ -22,4 +23,5 @@ __all__ = [
     "create_app",
     "publish_spxw_plan_evidence",
     "serve",
+    "verify_spxw_plan_evidence",
 ]

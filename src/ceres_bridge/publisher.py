@@ -613,6 +613,7 @@ def _build_spxw_plan_evidence_with_windows(
     strike: Decimal | None = None,
     replay_id_prefix: str = "replay:spxw-plan",
     feature_config: FeatureEngineConfig | None = None,
+    clock: Callable[[], int] | None = None,
     _pre_replay_authorizer: Callable[[tuple[SourceInput, ...]], None] | None = None,
 ) -> tuple[PlanEvidence, tuple[PlanStreamWindow, ...]]:
     if right not in {"call", "put"}:
@@ -778,8 +779,11 @@ def _build_spxw_plan_evidence_with_windows(
     if _pre_replay_authorizer is not None:
         _pre_replay_authorizer(evidence_sources)
 
-    if as_of_utc <= server_now_ns():
-        build_verified_plan_inputs(evidence, replay_engine.registry, as_of_utc)
+    now = server_now_ns() if clock is None else clock()
+    if as_of_utc <= now:
+        build_verified_plan_inputs(
+            evidence, replay_engine.registry, as_of_utc, clock=clock
+        )
     else:
         _validate_evidence_at_as_of(
             evidence,
@@ -814,6 +818,7 @@ def build_spxw_plan_evidence(
     strike: Decimal | None = None,
     replay_id_prefix: str = "replay:spxw-plan",
     feature_config: FeatureEngineConfig | None = None,
+    clock: Callable[[], int] | None = None,
     _pre_replay_authorizer: Callable[[tuple[SourceInput, ...]], None] | None = None,
 ) -> PlanEvidence:
     """Read, replay, admit, and bind committed Silver records into ``PlanEvidence``.
@@ -837,6 +842,7 @@ def build_spxw_plan_evidence(
         strike=strike,
         replay_id_prefix=replay_id_prefix,
         feature_config=feature_config,
+        clock=clock,
         _pre_replay_authorizer=_pre_replay_authorizer,
     )
     return evidence
@@ -865,7 +871,7 @@ def publish_spxw_plan_evidence(
     store's authoritative permissions at current server time fail or the served
     plan's own committed records/segments are corrected or corrupted.
     """
-    effective_as_of = _validate_effective_cutoff(as_of_utc)
+    effective_as_of = _validate_effective_cutoff(as_of_utc, now=store.now_ns())
     refresh_id = store.begin_plan_refresh()
     effective_entitlements = (
         entitlements if entitlements is not None else store.entitlements
@@ -893,6 +899,7 @@ def publish_spxw_plan_evidence(
             strike=strike,
             replay_id_prefix=replay_id_prefix,
             feature_config=feature_config,
+            clock=store.now_ns if store.clock is not None else None,
             _pre_replay_authorizer=lambda sources: store.require_plan_authorization(
                 sources
             ),
