@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import queue
+import re
+import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
-from threading import Lock
+from dataclasses import dataclass, replace
+from threading import Event, Lock, Thread
 
+from ceres_contracts.contracts import MAX_INT64, Bar
 from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     PurposePolicyExtension,
@@ -20,11 +24,21 @@ from ceres_ranking.models import AdvisoryPlan
 from ceres_ranking.plans import (
     SpxwIntradayInputs,
     build_spxw_intraday_plan,
+    resolve_spxw_zero_dte,
 )
 from ceres_registry import Registry
-from ceres_registry.timeutil import server_now_ns, source_clock_status
+from ceres_registry.errors import RegistryError
+from ceres_registry.timeutil import (
+    _QUOTE_MAX_AGE_NS,
+    server_now_ns,
+    source_clock_status,
+)
 
-from .governance import SourceInput, require_display_inputs
+from .governance import (
+    SourceInput,
+    authorization_expires_at_utc,
+    require_display_inputs,
+)
 from .ladder import build_spxw_ladder
 from .models import (
     HealthResponse,
@@ -34,7 +48,32 @@ from .models import (
     SpxwLadderResponse,
     SpxwPlanResponse,
 )
-from .plan_evidence import PlanEvidence, PlanEvidenceRefusal, build_verified_plan_inputs
+from .plan_evidence import (
+    _BAR_NS,
+    _MAX_RATE_AGE_NS,
+    PlanEvidence,
+    PlanEvidenceRefusal,
+    build_verified_plan_inputs,
+    derive_spx_state_from_evidence,
+    derive_spxw_ladder_from_evidence,
+    evidence_records_sha256,
+)
+from .protocol_v2 import (
+    AdvisoryPlanV2,
+    EvidenceSummaryV2,
+    HealthV2,
+    SectionName,
+    SpxStateSectionV2,
+    SpxStateV2,
+    SpxwLadderPayloadV2,
+    SpxwLadderSectionV2,
+    SpxwPlanSectionV2,
+    ViewAuthState,
+    ViewDeltaV2,
+    ViewEnvelope,
+    ViewProvenanceState,
+    ViewSnapshotV2,
+)
 from .snapshot import compose_spx_state
 from .verifier import (
     PlanStreamWindow,
@@ -45,6 +84,15 @@ from .verifier import (
     verify_spxw_plan_evidence,
 )
 
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_EMPTY_MANIFEST_SHA256 = hashlib.sha256(b"[]").hexdigest()
+_REQUIRED_BUNDLE_STREAM_TYPES = frozenset(
+    {"option-quote", "index-level", "rate", "bar"}
+)
+_DEFAULT_V2_MAX_QUEUE = 16
+_DEFAULT_STORAGE_PROBE_INTERVAL_NS = 1_000_000_000
+_DEFAULT_MAX_STORAGE_PROBE_AGE_NS = 5_000_000_000
+
 
 @dataclass(frozen=True)
 class Published[PayloadT]:
@@ -52,6 +100,8 @@ class Published[PayloadT]:
     sources: tuple[SourceInput, ...]
     reader: DuckDBHistoryReader | None = None
     evidence_cutoff_utc: int | None = None
+    market_generation: int = 0
+    allow_historical_sources: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +109,43 @@ class _SuppressedPlan:
     reason: str
     as_of_utc: int | None = None
     manual: bool = False
+    suppressed_after_refresh_id: int = 0
+
+
+@dataclass(frozen=True)
+class _StoreSnapshot:
+    revision: int = 0
+    market_generation: int = 0
+    sentinel: SentinelName = "UNKNOWN"
+    watchdog_observation: WatchdogObservation | None = None
+    watchdog_config: WatchdogConfig | None = None
+    frame: Published[SpxStateFrame] | None = None
+    ladder: Published[LadderRequest] | None = None
+    plan: Published[SpxwIntradayInputs | PlanEvidence] | _SuppressedPlan | None = None
+    registry: Registry | None = None
+
+
+@dataclass(frozen=True)
+class V2Notice:
+    """Lightweight notification enqueued on a bounded v2 subscriber."""
+
+    revision: int
+    kind: str  # "snapshot", "invalidation", "overflow", "close"
+    changed_sections: tuple[SectionName, ...] = ()
+    reason: str | None = None
+    health: HealthV2 | None = None
+
+
+class V2Subscription:
+    """Bounded per-client notification queue with overflow tracking."""
+
+    def __init__(self, maxsize: int) -> None:
+        self.queue: queue.Queue[V2Notice | None] = queue.Queue(maxsize=maxsize)
+        self.overflow_rev: int | None = None
+        self.invalidation_rev: int | None = None
+        self.pending_snapshot_rev: int | None = None
+        self.consecutive_overflows: int = 0
+        self.closed: bool = False
 
 
 def _evidence_session_date(evidence: PlanEvidence) -> dt.date | None:
@@ -147,6 +234,59 @@ def _is_older_evidence(
     )
 
 
+def _validate_four_stream_windows(
+    stream_windows: tuple[PlanStreamWindow, ...] | None,
+    evidence: PlanEvidence,
+    *,
+    effective_as_of: int,
+) -> None:
+    """Require complete, well-formed 4-stream storage verification evidence."""
+    if stream_windows is None or len(stream_windows) != 4:
+        raise PlanEvidenceRefusal("provenance-unverified")
+    expected_pairs: dict[str, set[str]] = {}
+    min_avail_by_type: dict[str, int] = {}
+    for obs in evidence.observations():
+        rtype = obs.stream.record_type
+        expected_pairs.setdefault(rtype, set()).add(obs.stream.source)
+        prev = min_avail_by_type.get(rtype)
+        if prev is None or obs.available_time_utc < prev:
+            min_avail_by_type[rtype] = obs.available_time_utc
+    for rec in evidence.records:
+        rtype = rec.record_type
+        prev = min_avail_by_type.get(rtype)
+        if prev is None or rec.available_time_utc < prev:
+            min_avail_by_type[rtype] = rec.available_time_utc
+    if set(expected_pairs) != _REQUIRED_BUNDLE_STREAM_TYPES:
+        raise PlanEvidenceRefusal("provenance-unverified")
+    seen_types: set[str] = set()
+    for window in stream_windows:
+        if not isinstance(window, PlanStreamWindow):
+            raise PlanEvidenceRefusal("provenance-unverified")
+        if window.record_type in seen_types:
+            raise PlanEvidenceRefusal("provenance-unverified")
+        if window.record_type not in _REQUIRED_BUNDLE_STREAM_TYPES:
+            raise PlanEvidenceRefusal("provenance-unverified")
+        if expected_pairs.get(window.record_type) != {window.source}:
+            raise PlanEvidenceRefusal("provenance-unverified")
+        min_avail = min_avail_by_type.get(window.record_type)
+        if (
+            type(window.available_from_utc) is not int
+            or type(window.available_to_utc) is not int
+            or window.available_from_utc < 0
+            or window.available_from_utc > window.available_to_utc
+            or window.available_to_utc != effective_as_of
+            or min_avail is None
+            or window.available_from_utc > min_avail
+            or not isinstance(window.manifest_sha256, str)
+            or _HEX64_RE.fullmatch(window.manifest_sha256) is None
+            or window.manifest_sha256 == _EMPTY_MANIFEST_SHA256
+        ):
+            raise PlanEvidenceRefusal("provenance-unverified")
+        seen_types.add(window.record_type)
+    if seen_types != _REQUIRED_BUNDLE_STREAM_TYPES:
+        raise PlanEvidenceRefusal("provenance-unverified")
+
+
 def _enqueue(
     updates: queue.Queue[Published[SpxStateFrame] | None],
     frame: Published[SpxStateFrame] | None,
@@ -173,8 +313,130 @@ def _dequeue(
         return None
 
 
+def _drain_queue(target: queue.Queue[V2Notice | None]) -> None:
+    while True:
+        try:
+            target.get_nowait()
+        except queue.Empty:
+            return
+
+
+def _health_from_snapshot(snap: _StoreSnapshot) -> HealthResponse:
+    observation = snap.watchdog_observation
+    config = snap.watchdog_config
+    if observation is None or config is None:
+        observation = WatchdogObservation(
+            as_of_ts=0,
+            monitoring_available=False,
+            code_version="0" * 40,
+            alert_id="watchdog:bridge-unconfigured",
+        )
+        config = WatchdogConfig(
+            heartbeat_stale_after_ns=1,
+            heartbeat_dead_after_ns=2,
+            feed_stale_after_ns=1,
+        )
+    return HealthResponse(
+        sentinel=snap.sentinel,
+        watchdog=evaluate_watchdog(observation, config),
+    )
+
+
+def _optional_min(values: list[int]) -> int | None:
+    return min(values) if values else None
+
+
+def _clamp_ns(value: int) -> int:
+    return MAX_INT64 if value > MAX_INT64 else value
+
+
+@dataclass(frozen=True)
+class _SectionDeadlines:
+    overall: int | None
+    auth: int | None = None
+    session: int | None = None
+
+
+def _frame_deadline_ns(
+    published: Published[SpxStateFrame],
+    registry: Registry | None,
+    entitlements: EntitlementRegistry | None,
+    policy: PurposePolicyExtension | None,
+    now: int,
+) -> _SectionDeadlines:
+    deadlines = [_clamp_ns(published.payload.source_time_utc + _QUOTE_MAX_AGE_NS + 1)]
+    if published.payload.market_state is not None:
+        deadlines.append(_clamp_ns(published.payload.market_state.valid_until_utc + 1))
+    session_dl: int | None = None
+    if registry is not None:
+        found = resolve_spxw_zero_dte(registry, now)
+        if isinstance(found, tuple):
+            day, _ = found
+            try:
+                bounds = registry.rth_bounds_utc("SPX", day, now)
+            except RegistryError:
+                bounds = None
+            if bounds is not None:
+                session_dl = bounds[1]
+                deadlines.append(session_dl)
+    auth_dl = authorization_expires_at_utc(
+        published.sources, entitlements, policy, now, compute=False
+    )
+    if auth_dl is not None:
+        deadlines.append(auth_dl)
+    return _SectionDeadlines(_optional_min(deadlines), auth=auth_dl, session=session_dl)
+
+
+def _ladder_deadline_ns(
+    published: Published[LadderRequest],
+    expiry_clock: int,
+    entitlements: EntitlementRegistry | None,
+    policy: PurposePolicyExtension | None,
+    now: int,
+) -> _SectionDeadlines:
+    req = published.payload
+    stamps = (req.source_time_utc, *(quote.source_time_utc for quote in req.quotes))
+    deadlines = [_clamp_ns(stamp + _QUOTE_MAX_AGE_NS + 1) for stamp in stamps]
+    deadlines.append(expiry_clock)
+    auth_dl = authorization_expires_at_utc(
+        published.sources, entitlements, policy, now, compute=True
+    )
+    if auth_dl is not None:
+        deadlines.append(auth_dl)
+    return _SectionDeadlines(
+        _optional_min(deadlines), auth=auth_dl, session=expiry_clock
+    )
+
+
+def _plan_deadline_ns(
+    published: Published[PlanEvidence],
+    built: AdvisoryPlan,
+    entitlements: EntitlementRegistry | None,
+    policy: PurposePolicyExtension | None,
+    now: int,
+) -> _SectionDeadlines:
+    ev = published.payload
+    deadlines = [
+        _clamp_ns(ev.call.event_time_utc + _QUOTE_MAX_AGE_NS + 1),
+        _clamp_ns(ev.put.event_time_utc + _QUOTE_MAX_AGE_NS + 1),
+        _clamp_ns(ev.spot.event_time_utc + _QUOTE_MAX_AGE_NS + 1),
+        _clamp_ns(ev.rate.event_time_utc + _MAX_RATE_AGE_NS + 1),
+        built.expires_at_utc,
+    ]
+    if ev.bars and isinstance(ev.bars[-1].body, Bar):
+        deadlines.append(_clamp_ns(ev.bars[-1].body.end_time_utc + _BAR_NS))
+    auth_dl = authorization_expires_at_utc(
+        published.sources, entitlements, policy, now, compute=True
+    )
+    if auth_dl is not None:
+        deadlines.append(auth_dl)
+    return _SectionDeadlines(
+        _optional_min(deadlines), auth=auth_dl, session=built.expires_at_utc
+    )
+
+
 class BridgeStore:
-    """Process-local snapshots. Publishing notifies stream subscribers."""
+    """Process-local coherent snapshots. Publishing notifies subscribers."""
 
     def __init__(
         self,
@@ -183,21 +445,27 @@ class BridgeStore:
         purpose_policy: PurposePolicyExtension | None = None,
         storage_reader: DuckDBHistoryReader | None = None,
         clock: Callable[[], int] | None = None,
+        epoch: str | None = None,
+        v2_max_queue: int = _DEFAULT_V2_MAX_QUEUE,
+        storage_probe_interval_ns: int = _DEFAULT_STORAGE_PROBE_INTERVAL_NS,
+        max_storage_probe_age_ns: int = _DEFAULT_MAX_STORAGE_PROBE_AGE_NS,
     ) -> None:
+        if type(v2_max_queue) is not int or v2_max_queue < 1:
+            raise ValueError("v2_max_queue must be a positive integer")
+        if type(storage_probe_interval_ns) is not int or storage_probe_interval_ns < 0:
+            raise ValueError("storage_probe_interval_ns must be non-negative")
+        if type(max_storage_probe_age_ns) is not int or max_storage_probe_age_ns < 1:
+            raise ValueError("max_storage_probe_age_ns must be positive")
         self._entitlements = entitlements
         self._purpose_policy = purpose_policy
         self._storage_reader = storage_reader
         self._clock = clock
+        self._epoch = epoch if epoch is not None else f"epoch:{uuid.uuid4().hex}"
+        self._v2_max_queue = v2_max_queue
+        self._storage_probe_interval_ns = storage_probe_interval_ns
+        self._max_storage_probe_age_ns = max_storage_probe_age_ns
         self._lock = Lock()
-        self._sentinel: SentinelName = "UNKNOWN"
-        self._watchdog_observation: WatchdogObservation | None = None
-        self._watchdog_config: WatchdogConfig | None = None
-        self._frame: Published[SpxStateFrame] | None = None
-        self._ladder: Published[LadderRequest] | None = None
-        self._plan: (
-            Published[SpxwIntradayInputs | PlanEvidence] | _SuppressedPlan | None
-        ) = None
-        self._registry: Registry | None = None
+        self._snapshot = _StoreSnapshot()
         self._next_plan_refresh_id: int = 0
         self._latest_published_plan_refresh_id: int = 0
         self._latest_published_plan_as_of_utc: int | None = None
@@ -205,6 +473,52 @@ class BridgeStore:
         self._plan_revisions: dict[tuple[str, str, str], int] = {}
         self._plan_stream_sequences: dict[tuple[str, ...], int] = {}
         self._subscribers: list[queue.Queue[Published[SpxStateFrame] | None]] = []
+        self._v2_subscribers: list[V2Subscription] = []
+        # Shared single-flight storage probe state (guarded by self._lock).
+        self._storage_probe_in_flight: bool = False
+        self._storage_probe_started_ns: int | None = None
+        self._storage_probe_plan: Published[PlanEvidence] | None = None
+        self._storage_probe_token: int = 0
+        self._storage_probe_done: Event | None = None
+        self._last_storage_probe_plan: Published[PlanEvidence] | None = None
+        self._last_storage_probe_at_ns: int | None = None
+        self._last_storage_probe_issue: str | None = None
+
+    @property
+    def _sentinel(self) -> SentinelName:
+        return self._snapshot.sentinel
+
+    @property
+    def _plan(
+        self,
+    ) -> Published[SpxwIntradayInputs | PlanEvidence] | _SuppressedPlan | None:
+        return self._snapshot.plan
+
+    @property
+    def _registry(self) -> Registry | None:
+        return self._snapshot.registry
+
+    @property
+    def _frame(self) -> Published[SpxStateFrame] | None:
+        return self._snapshot.frame
+
+    @property
+    def _ladder(self) -> Published[LadderRequest] | None:
+        return self._snapshot.ladder
+
+    @property
+    def epoch(self) -> str:
+        return self._epoch
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._snapshot.revision
+
+    @property
+    def market_generation(self) -> int:
+        with self._lock:
+            return self._snapshot.market_generation
 
     @property
     def entitlements(self) -> EntitlementRegistry | None:
@@ -221,11 +535,90 @@ class BridgeStore:
     def now_ns(self) -> int:
         return server_now_ns() if self._clock is None else self._clock()
 
+    def _notify_v2_locked(
+        self,
+        notice: V2Notice,
+        *,
+        preempt: bool = False,
+    ) -> None:
+        """Notify all v2 subscribers while holding ``self._lock``."""
+        for sub in self._v2_subscribers:
+            if sub.closed:
+                continue
+            if preempt:
+                _drain_queue(sub.queue)
+                sub.overflow_rev = None
+                sub.pending_snapshot_rev = None
+                sub.invalidation_rev = (
+                    notice.revision if notice.kind == "invalidation" else None
+                )
+                sub.queue.put_nowait(notice)
+                continue
+            if sub.overflow_rev is not None:
+                _drain_queue(sub.queue)
+                sub.overflow_rev = notice.revision
+                sub.queue.put_nowait(
+                    V2Notice(
+                        revision=notice.revision,
+                        kind="overflow",
+                        reason="slow-subscriber-overflow",
+                    )
+                )
+                continue
+            try:
+                sub.queue.put_nowait(notice)
+            except queue.Full:
+                if sub.invalidation_rev is not None:
+                    # Keep unconsumed invalidation and deliver recovery snapshot after.
+                    sub.pending_snapshot_rev = notice.revision
+                    continue
+                _drain_queue(sub.queue)
+                sub.overflow_rev = notice.revision
+                sub.queue.put_nowait(
+                    V2Notice(
+                        revision=notice.revision,
+                        kind="overflow",
+                        reason="slow-subscriber-overflow",
+                    )
+                )
+
+    def _swap_snapshot_locked(
+        self,
+        new_snapshot: _StoreSnapshot,
+        *,
+        changed_sections: tuple[SectionName, ...],
+        kind: str = "snapshot",
+        reason: str | None = None,
+        preempt: bool = False,
+    ) -> None:
+        self._snapshot = new_snapshot
+        health_v2 = (
+            HealthV2.from_v1(_health_from_snapshot(new_snapshot))
+            if kind == "invalidation"
+            else None
+        )
+        self._notify_v2_locked(
+            V2Notice(
+                revision=new_snapshot.revision,
+                kind=kind,
+                changed_sections=changed_sections,
+                reason=reason,
+                health=health_v2,
+            ),
+            preempt=preempt,
+        )
+
     def begin_plan_refresh(self) -> int:
         """Allocate a monotonically increasing refresh ID for plan publication."""
         with self._lock:
             self._next_plan_refresh_id += 1
             return self._next_plan_refresh_id
+
+    def begin_bundle_refresh(self) -> tuple[int, int]:
+        """Atomically allocate a refresh ID and capture ``market_generation``."""
+        with self._lock:
+            self._next_plan_refresh_id += 1
+            return self._next_plan_refresh_id, self._snapshot.market_generation
 
     def _validate_refresh_id(self, refresh_id: int) -> None:
         if type(refresh_id) is not int or not (
@@ -249,19 +642,39 @@ class BridgeStore:
             compute=True,
         )
 
+    def set_purpose_policy(self, policy: PurposePolicyExtension | None) -> None:
+        """Atomically rotate purpose policy and invalidate connected v2 streams."""
+        with self._lock:
+            self._purpose_policy = policy
+            next_rev = self._snapshot.revision + 1
+            self._swap_snapshot_locked(
+                replace(self._snapshot, revision=next_rev),
+                changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
+                kind="invalidation",
+                reason="purpose-unauthorized",
+                preempt=True,
+            )
+
+    def set_entitlements(self, entitlements: EntitlementRegistry | None) -> None:
+        """Atomically rotate entitlements and invalidate connected v2 streams."""
+        with self._lock:
+            self._entitlements = entitlements
+            next_rev = self._snapshot.revision + 1
+            self._swap_snapshot_locked(
+                replace(self._snapshot, revision=next_rev),
+                changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
+                kind="invalidation",
+                reason="purpose-unauthorized",
+                preempt=True,
+            )
+
     def suppress_plan(
         self,
         reason: str,
         *,
         as_of_utc: int | None = None,
     ) -> bool:
-        """Manually suppress the current plan without advancing publish order.
-
-        Separate from refresh-failure invalidation: does not accept a refresh ID
-        and never mutates ``_latest_published_plan_refresh_id`` or
-        ``_latest_published_plan_as_of_utc``. A later valid publish clears
-        manual suppression.
-        """
+        """Manually suppress the current plan without advancing publish validity."""
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("suppression reason must be a non-empty string")
         validated_as_of = (
@@ -276,10 +689,22 @@ class BridgeStore:
                 and validated_as_of < self._latest_published_plan_as_of_utc
             ):
                 return False
-            self._plan = _SuppressedPlan(
+            suppressed = _SuppressedPlan(
                 reason=reason,
                 as_of_utc=validated_as_of,
                 manual=True,
+                suppressed_after_refresh_id=self._next_plan_refresh_id,
+            )
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    plan=suppressed,
+                ),
+                changed_sections=("spxw_plan",),
+                kind="invalidation",
+                reason=reason,
+                preempt=True,
             )
             return True
 
@@ -290,25 +715,34 @@ class BridgeStore:
         refresh_id: int,
         as_of_utc: int,
     ) -> bool:
-        """Suppress the served plan only if this failure invalidates it.
-
-        Never advances successful publication ordering (``_latest_published_plan_*``)
-        and never uses a failed candidate's permissions to hide a plan that the
-        store itself still authorizes at the current server time.
-        """
+        """Suppress the served plan only if this failure invalidates it."""
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("suppression reason must be a non-empty string")
-        validated_as_of = _validate_effective_cutoff(as_of_utc, now=self.now_ns())
+        try:
+            now = _read_clock(self.now_ns)
+        except ValueError:
+            return False
+        validated_as_of = _validate_effective_cutoff(as_of_utc, now=now)
         with self._lock:
             self._validate_refresh_id(refresh_id)
-            current = self._plan
+            current = self._snapshot.plan
             pub_as_of = self._latest_published_plan_as_of_utc
             pub_rid = self._latest_published_plan_refresh_id
             if current is None:
-                self._plan = _SuppressedPlan(
+                self._swap_snapshot_locked(
+                    replace(
+                        self._snapshot,
+                        revision=self._snapshot.revision + 1,
+                        plan=_SuppressedPlan(
+                            reason=reason,
+                            as_of_utc=validated_as_of,
+                            manual=False,
+                        ),
+                    ),
+                    changed_sections=("spxw_plan",),
+                    kind="invalidation",
                     reason=reason,
-                    as_of_utc=validated_as_of,
-                    manual=False,
+                    preempt=True,
                 )
                 return True
             if not (
@@ -320,9 +754,8 @@ class BridgeStore:
             if _is_older_plan_op(validated_as_of, refresh_id, pub_as_of, pub_rid):
                 return False
 
-        # Authoritative invalidation checks use the store's own rights and the
-        # served plan's own committed storage at the current server time.
         check_now = self.now_ns()
+        storage_issue: str | None = None
         if not self._can_display(current.sources, compute=True, historical=True):
             confirmed_reason = "purpose-unauthorized"
         else:
@@ -349,54 +782,172 @@ class BridgeStore:
                 return False
 
         with self._lock:
-            if self._plan is not current:
+            if self._snapshot.plan is not current:
                 return False
-            self._plan = _SuppressedPlan(
+            should_bump_gen = (
+                storage_issue in {"provenance-unverified", "evidence-superseded"}
+                and current.market_generation == self._snapshot.market_generation
+                and (
+                    (
+                        self._snapshot.frame is not None
+                        and self._snapshot.frame.market_generation
+                        == current.market_generation
+                    )
+                    or (
+                        self._snapshot.ladder is not None
+                        and self._snapshot.ladder.market_generation
+                        == current.market_generation
+                    )
+                )
+            )
+            next_gen = (
+                self._snapshot.market_generation + 1
+                if should_bump_gen
+                else self._snapshot.market_generation
+            )
+            changed: tuple[SectionName, ...] = (
+                ("spx_state", "spxw_ladder", "spxw_plan")
+                if should_bump_gen
+                else ("spxw_plan",)
+            )
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    market_generation=next_gen,
+                    plan=_SuppressedPlan(
+                        reason=confirmed_reason,
+                        as_of_utc=validated_as_of,
+                        manual=False,
+                    ),
+                ),
+                changed_sections=changed,
+                kind="invalidation",
                 reason=confirmed_reason,
-                as_of_utc=validated_as_of,
-                manual=False,
+                preempt=True,
             )
             return True
 
     def set_sentinel(self, status: SentinelName) -> None:
         with self._lock:
-            self._sentinel = status
+            is_non_green = status != "GREEN"
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    sentinel=status,
+                ),
+                changed_sections=("health",),
+                kind="invalidation" if is_non_green else "snapshot",
+                reason="sentinel-not-green" if is_non_green else None,
+                preempt=is_non_green,
+            )
 
     def set_watchdog(
         self, observation: WatchdogObservation, config: WatchdogConfig
     ) -> None:
         with self._lock:
-            self._watchdog_observation = observation
-            self._watchdog_config = config
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    watchdog_observation=observation,
+                    watchdog_config=config,
+                ),
+                changed_sections=("health",),
+            )
 
     def set_registry(self, registry: Registry) -> None:
         if not isinstance(registry, Registry):
             raise TypeError("registry must be a loaded Registry")
         with self._lock:
-            self._registry = registry
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    registry=registry,
+                ),
+                changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
+            )
 
     def set_ladder(
         self, request: LadderRequest, *, sources: tuple[SourceInput, ...] = ()
     ) -> None:
         """Store a ladder. A non-GREEN sentinel is not replaced by the payload."""
         with self._lock:
-            self._ladder = Published(request, tuple(sources))
+            next_gen = self._snapshot.market_generation + 1
+            published = Published(request, tuple(sources), market_generation=next_gen)
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    market_generation=next_gen,
+                    ladder=published,
+                ),
+                changed_sections=("spxw_ladder",),
+            )
 
     def set_plan(
         self, inputs: SpxwIntradayInputs, *, sources: tuple[SourceInput, ...] = ()
     ) -> None:
-        """Accept legacy scalar submissions on unverified stores so reads refuse.
-
-        Cannot replace or hide an already-published storage-verified plan.
-        """
+        """Accept legacy scalar submissions on unverified stores so reads refuse."""
         with self._lock:
+            current = self._snapshot.plan
             if (
-                isinstance(self._plan, Published)
-                and isinstance(self._plan.payload, PlanEvidence)
-                and self._plan.reader is not None
+                isinstance(current, Published)
+                and isinstance(current.payload, PlanEvidence)
+                and current.reader is not None
             ):
                 raise PlanEvidenceRefusal("provenance-unverified")
-            self._plan = Published(inputs, tuple(sources))
+            next_gen = self._snapshot.market_generation + 1
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    market_generation=next_gen,
+                    plan=Published(inputs, tuple(sources), market_generation=next_gen),
+                ),
+                changed_sections=("spxw_plan",),
+            )
+
+    def _record_plan_progress_locked(
+        self,
+        evidence: PlanEvidence,
+        validated_session: dt.date,
+        effective_as_of: int,
+        refresh_id: int | None,
+    ) -> None:
+        if (
+            self._plan_revision_session is None
+            or validated_session > self._plan_revision_session
+        ):
+            self._plan_revisions.clear()
+            self._plan_stream_sequences.clear()
+            self._plan_revision_session = validated_session
+        for obs in evidence.observations():
+            key = (obs.stream.source, obs.stream.record_type, obs.record_id)
+            existing = self._plan_revisions.get(key, -1)
+            if obs.revision > existing:
+                self._plan_revisions[key] = obs.revision
+            progress_key = _progress_key(obs)
+            existing_seq = self._plan_stream_sequences.get(progress_key, -1)
+            if obs.sequence_number > existing_seq:
+                self._plan_stream_sequences[progress_key] = obs.sequence_number
+        if refresh_id is not None:
+            commit_refresh_id = refresh_id
+        else:
+            self._next_plan_refresh_id += 1
+            commit_refresh_id = self._next_plan_refresh_id
+        if (
+            self._latest_published_plan_as_of_utc is None
+            or effective_as_of > self._latest_published_plan_as_of_utc
+            or (
+                effective_as_of == self._latest_published_plan_as_of_utc
+                and commit_refresh_id > self._latest_published_plan_refresh_id
+            )
+        ):
+            self._latest_published_plan_as_of_utc = effective_as_of
+            self._latest_published_plan_refresh_id = commit_refresh_id
 
     def set_plan_evidence(
         self,
@@ -407,25 +958,7 @@ class BridgeStore:
         reader: DuckDBHistoryReader | None = None,
         stream_windows: tuple[PlanStreamWindow, ...] | None = None,
     ) -> None:
-        """Verify and store an observation snapshot bound to committed storage.
-
-        Requires a trusted ``DuckDBHistoryReader`` (argument or store default).
-        Validates one effective cutoff (rejecting invalid or future cutoffs
-        before acquiring state locks), verifies exact records against their
-        committed segments, and never lets unverified or failed submissions
-        replace or hide an unaffected valid plan. Successful publication
-        ordering is tracked separately from failed attempts.
-
-        The final ``verify_committed_records(..., verify_record_payloads=True,
-        stream_windows=stream_windows)`` check under ``self._lock`` is the
-        authoritative publication decision point: it pins one read-only SQLite
-        WAL snapshot across the selected records and all four build-cutoff
-        stream windows. Writes committed before that snapshot starts cause
-        publication to fail (``evidence-superseded`` or
-        ``provenance-unverified``); concurrent writes committed after that
-        snapshot is pinned cannot split the four-stream check and are observed
-        by subsequent reads or refreshes.
-        """
+        """Verify and store an observation snapshot bound to committed storage."""
         observations = evidence.observations()
         if not observations:
             raise PlanEvidenceRefusal("provenance-unverified")
@@ -472,15 +1005,16 @@ class BridgeStore:
                 self._plan_stream_sequences,
             ):
                 raise PlanEvidenceRefusal("evidence-superseded")
-            registry = self._registry
+            if (
+                isinstance(self._snapshot.plan, _SuppressedPlan)
+                and refresh_id is not None
+                and refresh_id <= self._snapshot.plan.suppressed_after_refresh_id
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            registry = self._snapshot.registry
+            expected_plan = self._snapshot.plan
 
         sources = evidence.sources()
-        published = Published(
-            evidence,
-            sources,
-            reader=effective_reader,
-            evidence_cutoff_utc=effective_as_of,
-        )
         check_now = self.now_ns()
         authorized = self._can_display(sources, compute=True, historical=True)
         failure_reason: str | None = None
@@ -564,6 +1098,26 @@ class BridgeStore:
                 self._plan_stream_sequences,
             ):
                 raise PlanEvidenceRefusal("evidence-superseded")
+            if self._snapshot.registry is not registry:
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                self._snapshot.plan is not expected_plan
+                and isinstance(self._snapshot.plan, _SuppressedPlan)
+            ) or (
+                isinstance(self._snapshot.plan, _SuppressedPlan)
+                and (
+                    (
+                        self._snapshot.plan.as_of_utc is not None
+                        and effective_as_of < self._snapshot.plan.as_of_utc
+                    )
+                    or (
+                        refresh_id is not None
+                        and refresh_id
+                        <= self._snapshot.plan.suppressed_after_refresh_id
+                    )
+                )
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
             commit_now = self.now_ns()
             if built_expires_at_utc is not None and built_expires_at_utc <= commit_now:
                 final_issue = "session-closed"
@@ -595,38 +1149,26 @@ class BridgeStore:
                         final_issue = time_issue
                         permission_failure = time_issue == "purpose-unauthorized"
             if final_issue is None and validated_session is not None:
-                if (
-                    self._plan_revision_session is None
-                    or validated_session > self._plan_revision_session
-                ):
-                    self._plan_revisions.clear()
-                    self._plan_stream_sequences.clear()
-                    self._plan_revision_session = validated_session
-                for obs in evidence.observations():
-                    key = (obs.stream.source, obs.stream.record_type, obs.record_id)
-                    existing = self._plan_revisions.get(key, -1)
-                    if obs.revision > existing:
-                        self._plan_revisions[key] = obs.revision
-                    progress_key = _progress_key(obs)
-                    existing_seq = self._plan_stream_sequences.get(progress_key, -1)
-                    if obs.sequence_number > existing_seq:
-                        self._plan_stream_sequences[progress_key] = obs.sequence_number
-                if refresh_id is not None:
-                    commit_refresh_id = refresh_id
-                else:
-                    self._next_plan_refresh_id += 1
-                    commit_refresh_id = self._next_plan_refresh_id
-                if (
-                    self._latest_published_plan_as_of_utc is None
-                    or effective_as_of > self._latest_published_plan_as_of_utc
-                    or (
-                        effective_as_of == self._latest_published_plan_as_of_utc
-                        and commit_refresh_id > self._latest_published_plan_refresh_id
-                    )
-                ):
-                    self._latest_published_plan_as_of_utc = effective_as_of
-                    self._latest_published_plan_refresh_id = commit_refresh_id
-                self._plan = published
+                self._record_plan_progress_locked(
+                    evidence, validated_session, effective_as_of, refresh_id
+                )
+                next_gen = self._snapshot.market_generation + 1
+                published = Published(
+                    evidence,
+                    sources,
+                    reader=effective_reader,
+                    evidence_cutoff_utc=effective_as_of,
+                    market_generation=next_gen,
+                )
+                self._swap_snapshot_locked(
+                    replace(
+                        self._snapshot,
+                        revision=self._snapshot.revision + 1,
+                        market_generation=next_gen,
+                        plan=published,
+                    ),
+                    changed_sections=("spxw_plan",),
+                )
         if final_issue is not None:
             if refresh_id is not None:
                 self.invalidate_plan_on_failure(
@@ -638,12 +1180,357 @@ class BridgeStore:
                 raise PermissionError(f"use refused: {final_issue}")
             raise PlanEvidenceRefusal(final_issue)
 
+    def publish_view_bundle(
+        self,
+        evidence: PlanEvidence,
+        *,
+        reader: DuckDBHistoryReader | None = None,
+        as_of_utc: int,
+        refresh_id: int | None = None,
+        expected_market_generation: int | None = None,
+        stream_windows: tuple[PlanStreamWindow, ...] | None = None,
+        frame: SpxStateFrame | None = None,
+        frame_sources: tuple[SourceInput, ...] | None = None,
+        ladder: LadderRequest | None = None,
+        ladder_sources: tuple[SourceInput, ...] | None = None,
+    ) -> int:
+        """Atomically validate and publish SPX frame, call/put ladder, and plan.
+
+        Requires a trusted storage reader and complete 4-stream
+        ``stream_windows`` verification evidence. Re-derives frame and ladder
+        from the verified ``PlanEvidence`` and refuses swapped bars, swapped
+        quotes, or unbound extra strikes. Rechecks ``market_generation``,
+        refresh progress, policy/registry identity, 4-stream storage snapshot,
+        and time-sensitive gates under ``self._lock`` before committing.
+        """
+        observations = evidence.observations()
+        if not observations:
+            raise PlanEvidenceRefusal("provenance-unverified")
+        max_available_time_utc = _validate_as_of_utc(
+            max(
+                max(obs.available_time_utc for obs in observations),
+                max((rec.available_time_utc for rec in evidence.records), default=0),
+            )
+        )
+        now = self.now_ns()
+        effective_as_of = _validate_effective_cutoff(as_of_utc, now=now)
+        if max_available_time_utc > effective_as_of:
+            raise PlanEvidenceRefusal("evidence-not-yet-available")
+
+        effective_reader = reader if reader is not None else self._storage_reader
+        if effective_reader is None:
+            raise PlanEvidenceRefusal("provenance-unverified")
+        _validate_four_stream_windows(
+            stream_windows, evidence, effective_as_of=effective_as_of
+        )
+        assert stream_windows is not None
+
+        def _fail(
+            reason: str,
+            *,
+            permission: bool = False,
+            invalidate: bool = True,
+        ) -> None:
+            if invalidate and refresh_id is not None:
+                self.invalidate_plan_on_failure(
+                    reason,
+                    refresh_id=refresh_id,
+                    as_of_utc=effective_as_of,
+                )
+            if permission:
+                raise PermissionError(f"use refused: {reason}")
+            raise PlanEvidenceRefusal(reason)
+
+        obs_session = _evidence_session_date(evidence)
+        with self._lock:
+            if refresh_id is not None:
+                self._validate_refresh_id(refresh_id)
+            if _is_older_plan_op(
+                effective_as_of,
+                refresh_id,
+                self._latest_published_plan_as_of_utc,
+                self._latest_published_plan_refresh_id,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if _is_older_evidence(
+                evidence,
+                obs_session,
+                self._plan_revision_session,
+                self._plan_revisions,
+                self._plan_stream_sequences,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                expected_market_generation is not None
+                and self._snapshot.market_generation != expected_market_generation
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if isinstance(self._snapshot.plan, _SuppressedPlan) and (
+                (
+                    self._snapshot.plan.as_of_utc is not None
+                    and effective_as_of < self._snapshot.plan.as_of_utc
+                )
+                or (
+                    refresh_id is not None
+                    and refresh_id <= self._snapshot.plan.suppressed_after_refresh_id
+                )
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            expected_market_gen = self._snapshot.market_generation
+            expected_plan = self._snapshot.plan
+            expected_registry = self._snapshot.registry
+            expected_entitlements = self._entitlements
+            expected_policy = self._purpose_policy
+
+        if expected_registry is None:
+            _fail("feed-unavailable")
+
+        check_now = self.now_ns()
+        plan_sources = evidence.sources()
+        try:
+            require_display_inputs(
+                plan_sources,
+                expected_entitlements,
+                expected_policy,
+                check_now,
+                compute=True,
+            )
+        except PermissionError as error:
+            if refresh_id is not None:
+                self.invalidate_plan_on_failure(
+                    "purpose-unauthorized",
+                    refresh_id=refresh_id,
+                    as_of_utc=effective_as_of,
+                )
+            raise PermissionError("use refused: purpose-unauthorized") from error
+
+        try:
+            verified_at_cutoff = build_verified_plan_inputs(
+                evidence,
+                expected_registry,
+                effective_as_of,
+                clock=lambda: check_now,
+            )
+            verified_now = build_verified_plan_inputs(
+                evidence,
+                expected_registry,
+                check_now,
+                clock=lambda: check_now,
+            )
+        except PlanEvidenceRefusal as error:
+            _fail(str(error))
+
+        expected_frame, expected_frame_sources = derive_spx_state_from_evidence(
+            evidence,
+            verified_at_cutoff,
+            as_of_utc=effective_as_of,
+            sentinel="GREEN",
+        )
+        expected_ladder, expected_ladder_sources = derive_spxw_ladder_from_evidence(
+            evidence,
+            verified_at_cutoff,
+            as_of_utc=effective_as_of,
+            sentinel="GREEN",
+        )
+        if frame is not None and frame != expected_frame:
+            _fail("provenance-unverified")
+        if frame_sources is not None and tuple(frame_sources) != expected_frame_sources:
+            _fail("provenance-unverified")
+        if ladder is not None and ladder != expected_ladder:
+            _fail("provenance-unverified")
+        if (
+            ladder_sources is not None
+            and tuple(ladder_sources) != expected_ladder_sources
+        ):
+            _fail("provenance-unverified")
+
+        try:
+            require_display_inputs(
+                expected_frame_sources,
+                expected_entitlements,
+                expected_policy,
+                check_now,
+                compute=False,
+            )
+            require_display_inputs(
+                expected_ladder_sources,
+                expected_entitlements,
+                expected_policy,
+                check_now,
+                compute=True,
+            )
+        except PermissionError as error:
+            if refresh_id is not None:
+                self.invalidate_plan_on_failure(
+                    "purpose-unauthorized",
+                    refresh_id=refresh_id,
+                    as_of_utc=effective_as_of,
+                )
+            raise PermissionError("use refused: purpose-unauthorized") from error
+
+        pre_storage = _verify_storage_freshness(
+            effective_reader,
+            evidence,
+            as_of_utc=check_now,
+            verify_record_payloads=True,
+            stream_windows=stream_windows,
+        )
+        if pre_storage is not None:
+            _fail(pre_storage)
+
+        built_plan = build_spxw_intraday_plan(
+            verified_now,
+            registry=expected_registry,
+            clock=lambda: check_now,
+        )
+        if not isinstance(built_plan, AdvisoryPlan):
+            _fail(built_plan.reason)
+        built_ladder = build_spxw_ladder(
+            expected_ladder,
+            registry=expected_registry,
+            clock=lambda: check_now,
+        )
+        if built_ladder.status != "ok":
+            _fail(built_ladder.reason or "quant-rejected")
+        if obs_session is None:
+            _fail("evidence-contract-mismatch")
+
+        commit_failure: str | None = None
+        commit_permission = False
+        with self._lock:
+            if self._snapshot.market_generation != expected_market_gen:
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if _is_older_plan_op(
+                effective_as_of,
+                refresh_id,
+                self._latest_published_plan_as_of_utc,
+                self._latest_published_plan_refresh_id,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if _is_older_evidence(
+                evidence,
+                obs_session,
+                self._plan_revision_session,
+                self._plan_revisions,
+                self._plan_stream_sequences,
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                self._snapshot.plan is not expected_plan
+                and isinstance(self._snapshot.plan, _SuppressedPlan)
+            ) or (
+                isinstance(self._snapshot.plan, _SuppressedPlan)
+                and (
+                    (
+                        self._snapshot.plan.as_of_utc is not None
+                        and effective_as_of < self._snapshot.plan.as_of_utc
+                    )
+                    or (
+                        refresh_id is not None
+                        and refresh_id
+                        <= self._snapshot.plan.suppressed_after_refresh_id
+                    )
+                )
+            ):
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if self._snapshot.registry is not expected_registry:
+                raise PlanEvidenceRefusal("evidence-superseded")
+            if (
+                self._entitlements is not expected_entitlements
+                or self._purpose_policy is not expected_policy
+            ):
+                commit_failure = "purpose-unauthorized"
+                commit_permission = True
+            else:
+                commit_now = self.now_ns()
+                final_issue = _verify_storage_freshness(
+                    effective_reader,
+                    evidence,
+                    as_of_utc=commit_now,
+                    verify_record_payloads=True,
+                    stream_windows=stream_windows,
+                )
+                if final_issue is not None:
+                    commit_failure = final_issue
+                else:
+                    try:
+                        post_commit_now = _read_clock(self.now_ns)
+                    except ValueError:
+                        commit_failure = "clock-skew"
+                    else:
+                        time_issue = _check_time_sensitive_gates(
+                            evidence,
+                            built=built_plan,
+                            sources=plan_sources,
+                            entitlements=self._entitlements,
+                            purpose_policy=self._purpose_policy,
+                            evidence_cutoff_utc=effective_as_of,
+                            effective_cutoff=effective_as_of,
+                            now=post_commit_now,
+                        )
+                        if time_issue == "purpose-unauthorized":
+                            commit_failure = "purpose-unauthorized"
+                            commit_permission = True
+                        elif time_issue is not None:
+                            commit_failure = time_issue
+
+            if commit_failure is None:
+                self._record_plan_progress_locked(
+                    evidence, obs_session, effective_as_of, refresh_id
+                )
+                next_gen = self._snapshot.market_generation + 1
+                pub_frame = Published(
+                    expected_frame,
+                    expected_frame_sources,
+                    market_generation=next_gen,
+                )
+                pub_ladder = Published(
+                    expected_ladder,
+                    expected_ladder_sources,
+                    market_generation=next_gen,
+                    allow_historical_sources=True,
+                )
+                pub_plan = Published(
+                    evidence,
+                    plan_sources,
+                    reader=effective_reader,
+                    evidence_cutoff_utc=effective_as_of,
+                    market_generation=next_gen,
+                )
+                # Preserve concurrent sentinel and watchdog state verbatim.
+                self._swap_snapshot_locked(
+                    replace(
+                        self._snapshot,
+                        revision=self._snapshot.revision + 1,
+                        market_generation=next_gen,
+                        frame=pub_frame,
+                        ladder=pub_ladder,
+                        plan=pub_plan,
+                    ),
+                    changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
+                )
+                targets = list(self._subscribers)
+        if commit_failure is not None:
+            _fail(commit_failure, permission=commit_permission)
+        for subscriber in targets:
+            _enqueue(subscriber, pub_frame)
+        return next_gen
+
     def publish_frame(
         self, frame: SpxStateFrame, *, sources: tuple[SourceInput, ...] = ()
     ) -> None:
-        published = Published(frame, tuple(sources))
         with self._lock:
-            self._frame = published
+            next_gen = self._snapshot.market_generation + 1
+            published = Published(frame, tuple(sources), market_generation=next_gen)
+            self._swap_snapshot_locked(
+                replace(
+                    self._snapshot,
+                    revision=self._snapshot.revision + 1,
+                    market_generation=next_gen,
+                    frame=published,
+                ),
+                changed_sections=("spx_state",),
+            )
             targets = list(self._subscribers)
         for subscriber in targets:
             _enqueue(subscriber, published)
@@ -659,20 +1546,19 @@ class BridgeStore:
     def frame(self) -> SpxStateFrame | None:
         """Return the snapshot only while Sentinel is GREEN and the source is live."""
         with self._lock:
-            sentinel = self._sentinel
-            frame = self._frame
-        if sentinel != "GREEN" or frame is None:
+            snap = self._snapshot
+        if snap.sentinel != "GREEN" or snap.frame is None:
             return None
-        if not self._can_display(frame.sources) or not _source_is_live(
-            frame.payload.source_time_utc, clock=self.now_ns
+        if not self._can_display(snap.frame.sources) or not _source_is_live(
+            snap.frame.payload.source_time_utc, clock=self.now_ns
         ):
             return None
-        return frame.payload
+        return snap.frame.payload
 
     def admit_stream_frame(self, frame: Published[SpxStateFrame]) -> bool:
         """True when this frame may be pushed on the read socket."""
         with self._lock:
-            sentinel = self._sentinel
+            sentinel = self._snapshot.sentinel
         if sentinel != "GREEN":
             return False
         return self._can_display(frame.sources) and _source_is_live(
@@ -686,7 +1572,8 @@ class BridgeStore:
         compute: bool,
         historical: bool = False,
     ) -> None:
-        if not historical and any(source.freshness != "live" for source in sources):
+        allowed = {"live", "historical"} if historical else {"live"}
+        if any(source.freshness not in allowed for source in sources):
             raise PermissionError("use refused: delayed-as-live")
         require_display_inputs(
             sources,
@@ -713,8 +1600,8 @@ class BridgeStore:
         updates: queue.Queue[Published[SpxStateFrame] | None] = queue.Queue()
         with self._lock:
             self._subscribers.append(updates)
-            if self._frame is not None:
-                _enqueue(updates, self._frame)
+            if self._snapshot.frame is not None:
+                _enqueue(updates, self._snapshot.frame)
         return updates
 
     def close_subscription(
@@ -738,65 +1625,469 @@ class BridgeStore:
                 self._subscribers.remove(updates)
         self.close_subscription(updates)
 
+    def subscribe_v2(self) -> V2Subscription:
+        sub = V2Subscription(maxsize=self._v2_max_queue)
+        with self._lock:
+            self._v2_subscribers.append(sub)
+        return sub
+
+    def close_v2_subscription(self, sub: V2Subscription) -> None:
+        with self._lock:
+            self._close_v2_subscription_locked(sub)
+
+    def _close_v2_subscription_locked(self, sub: V2Subscription) -> None:
+        if sub.closed:
+            return
+        sub.closed = True
+        _drain_queue(sub.queue)
+        sub.queue.put_nowait(None)
+
+    def wait_v2_notice(
+        self, sub: V2Subscription, timeout: float = 0.25
+    ) -> V2Notice | None:
+        try:
+            notice = sub.queue.get(True, timeout)
+        except queue.Empty:
+            return None
+        if notice is not None:
+            with self._lock:
+                if notice.kind == "overflow" and sub.overflow_rev == notice.revision:
+                    sub.overflow_rev = None
+                elif (
+                    notice.kind == "invalidation"
+                    and sub.invalidation_rev == notice.revision
+                ):
+                    sub.invalidation_rev = None
+                    if not sub.closed and sub.pending_snapshot_rev is not None:
+                        pending_rev = sub.pending_snapshot_rev
+                        sub.pending_snapshot_rev = None
+                        try:
+                            sub.queue.put_nowait(
+                                V2Notice(revision=pending_rev, kind="snapshot")
+                            )
+                        except queue.Full:
+                            pass
+        return notice
+
+    def unsubscribe_v2(self, sub: V2Subscription) -> None:
+        with self._lock:
+            if sub in self._v2_subscribers:
+                self._v2_subscribers.remove(sub)
+            self._close_v2_subscription_locked(sub)
+
+    def has_pending_v2_invalidation(self, sub: V2Subscription) -> bool:
+        """Return True if an unconsumed invalidation notice is queued on ``sub``."""
+        with self._lock:
+            return sub.invalidation_rev is not None
+
+    def check_v2_envelope(
+        self,
+        envelope: ViewEnvelope,
+        *,
+        last_sent_revision: int,
+        expected_entitlements: EntitlementRegistry | None,
+        expected_policy: PurposePolicyExtension | None,
+        subscription: V2Subscription | None = None,
+    ) -> str:
+        """Classify a pre-built v2 envelope under one lock.
+
+        Returns one of ``"admit"``, ``"skip"``, ``"retry"``,
+        ``"invalidation-pending"``, ``"sentinel-not-green"``,
+        ``"purpose-unauthorized"``, or ``"view-expired"``.
+        """
+        rev = int(envelope.revision)
+        if rev <= last_sent_revision:
+            return "skip"
+        if subscription is not None:
+            with self._lock:
+                if subscription.invalidation_rev is not None:
+                    return "invalidation-pending"
+        if envelope.kind == "snapshot" and envelope.snapshot is not None:
+            snap_v2 = envelope.snapshot
+            has_ok_market = any(
+                sec.status == "ok"
+                for sec in (snap_v2.spx_state, snap_v2.spxw_ladder, snap_v2.spxw_plan)
+            )
+            if has_ok_market:
+                with self._lock:
+                    if (
+                        subscription is not None
+                        and subscription.invalidation_rev is not None
+                    ):
+                        return "invalidation-pending"
+                    if self._snapshot.sentinel != "GREEN":
+                        return "sentinel-not-green"
+                    if (
+                        self._entitlements is not expected_entitlements
+                        or self._purpose_policy is not expected_policy
+                    ):
+                        return "purpose-unauthorized"
+                    if self._snapshot.revision != rev:
+                        return "retry"
+                    try:
+                        now = _read_clock(self.now_ns)
+                    except ValueError:
+                        return "retry"
+                    if snap_v2.expires_at_utc is not None and now >= int(
+                        snap_v2.expires_at_utc
+                    ):
+                        return "view-expired"
+        return "admit"
+
+    def admit_v2_envelope(
+        self,
+        envelope: ViewEnvelope,
+        *,
+        last_sent_revision: int,
+        expected_entitlements: EntitlementRegistry | None,
+        expected_policy: PurposePolicyExtension | None,
+        subscription: V2Subscription | None = None,
+    ) -> bool:
+        """Monotonic pre-send fence preventing stale restoration after RED/revoke."""
+        return (
+            self.check_v2_envelope(
+                envelope,
+                last_sent_revision=last_sent_revision,
+                expected_entitlements=expected_entitlements,
+                expected_policy=expected_policy,
+                subscription=subscription,
+            )
+            == "admit"
+        )
+
+    def current_policy_identity(
+        self,
+    ) -> tuple[EntitlementRegistry | None, PurposePolicyExtension | None]:
+        with self._lock:
+            return self._entitlements, self._purpose_policy
+
+    def v2_invalidation_for_notice(
+        self,
+        notice: V2Notice,
+        *,
+        base_revision: int,
+    ) -> ViewEnvelope:
+        """Build an invalidation stamped at the notice's original revision/health."""
+        with self._lock:
+            now = _read_clock(self.now_ns)
+            health_v2 = (
+                notice.health
+                if notice.health is not None
+                else HealthV2.from_v1(_health_from_snapshot(self._snapshot))
+            )
+        reason = notice.reason or "sentinel-not-green"
+        changed: tuple[SectionName, ...] = (
+            notice.changed_sections
+            if notice.changed_sections
+            else (
+                ("health",)
+                if reason == "sentinel-not-green"
+                else ("spx_state", "spxw_ladder", "spxw_plan")
+            )
+        )
+        delta = ViewDeltaV2(
+            epoch=self._epoch,
+            base_revision=base_revision,
+            revision=notice.revision,
+            as_of_utc=now,
+            changed_sections=changed,
+            health=health_v2,
+            invalidate_all=True,
+            reason=reason,
+        )
+        return ViewEnvelope(
+            kind="invalidation",
+            epoch=self._epoch,
+            revision=notice.revision,
+            base_revision=base_revision,
+            as_of_utc=now,
+            reason=reason,
+            delta=delta,
+        )
+
+    def current_v2_health_invalidation(
+        self,
+        *,
+        base_revision: int,
+        reason: str,
+    ) -> ViewEnvelope:
+        with self._lock:
+            snap = self._snapshot
+            now = _read_clock(self.now_ns)
+            health_v2 = HealthV2.from_v1(_health_from_snapshot(snap))
+            changed: tuple[SectionName, ...] = (
+                ("health",)
+                if reason == "sentinel-not-green"
+                else ("spx_state", "spxw_ladder", "spxw_plan")
+            )
+            delta = ViewDeltaV2(
+                epoch=self._epoch,
+                base_revision=base_revision,
+                revision=snap.revision,
+                as_of_utc=now,
+                changed_sections=changed,
+                health=health_v2,
+                invalidate_all=True,
+                reason=reason,
+            )
+            return ViewEnvelope(
+                kind="invalidation",
+                epoch=self._epoch,
+                revision=snap.revision,
+                base_revision=base_revision,
+                as_of_utc=now,
+                reason=reason,
+                delta=delta,
+            )
+
+    def v2_fallback_invalidation(
+        self,
+        sub: V2Subscription,
+        *,
+        base_revision: int,
+        reason: str,
+        expected_max_revision: int | None = None,
+    ) -> (
+        tuple[
+            ViewEnvelope,
+            tuple[EntitlementRegistry | None, PurposePolicyExtension | None],
+        ]
+        | None
+    ):
+        """Build a fallback invalidation if no explicit invalidation is queued."""
+        with self._lock:
+            if sub.invalidation_rev is not None:
+                return None
+            snap = self._snapshot
+            if (
+                expected_max_revision is not None
+                and snap.revision > expected_max_revision
+            ):
+                return None
+            now = _read_clock(self.now_ns)
+            health_v2 = HealthV2.from_v1(_health_from_snapshot(snap))
+            changed: tuple[SectionName, ...] = (
+                ("health",)
+                if reason == "sentinel-not-green"
+                else ("spx_state", "spxw_ladder", "spxw_plan")
+            )
+            delta = ViewDeltaV2(
+                epoch=self._epoch,
+                base_revision=base_revision,
+                revision=snap.revision,
+                as_of_utc=now,
+                changed_sections=changed,
+                health=health_v2,
+                invalidate_all=True,
+                reason=reason,
+            )
+            env = ViewEnvelope(
+                kind="invalidation",
+                epoch=self._epoch,
+                revision=snap.revision,
+                base_revision=base_revision,
+                as_of_utc=now,
+                reason=reason,
+                delta=delta,
+            )
+            return env, (self._entitlements, self._purpose_policy)
+
+    def probe_active_plan_storage(self, *, blocking: bool = True) -> str | None:
+        """Shared single-flight storage probe for the active plan.
+
+        Runs I/O in a background daemon thread so non-blocking callers (e.g.
+        ``WS /v2/stream``) never stall safety invalidations behind slow storage.
+        Rate-limited by ``storage_probe_interval_ns``. Discards the result if
+        the active plan was swapped while I/O was in flight. Returns
+        ``"storage-probe-delayed"`` when an in-flight probe for the active plan
+        exceeds ``max_storage_probe_age_ns``.
+        """
+        wait_event: Event | None = None
+        probed_plan: Published[PlanEvidence] | None = None
+        my_token = 0
+        with self._lock:
+            candidate = self._snapshot.plan
+            if not (
+                isinstance(candidate, Published)
+                and isinstance(candidate.payload, PlanEvidence)
+                and candidate.reader is not None
+            ):
+                return None
+            probed_plan = candidate
+            try:
+                now = _read_clock(self.now_ns)
+            except ValueError:
+                return "clock-skew"
+            same_plan_in_flight = self._storage_probe_in_flight and (
+                self._storage_probe_plan is None
+                or self._storage_probe_plan is probed_plan
+            )
+            if same_plan_in_flight:
+                if (
+                    self._storage_probe_started_ns is not None
+                    and now - self._storage_probe_started_ns
+                    > self._max_storage_probe_age_ns
+                ):
+                    return "storage-probe-delayed"
+                if not blocking or self._storage_probe_done is None:
+                    return None
+                wait_event = self._storage_probe_done
+            elif (
+                self._last_storage_probe_plan is probed_plan
+                and self._last_storage_probe_at_ns is not None
+                and 0
+                <= now - self._last_storage_probe_at_ns
+                < self._storage_probe_interval_ns
+            ):
+                return self._last_storage_probe_issue
+            else:
+                self._storage_probe_token += 1
+                my_token = self._storage_probe_token
+                done_event = Event()
+                self._storage_probe_in_flight = True
+                self._storage_probe_started_ns = now
+                self._storage_probe_plan = probed_plan
+                self._storage_probe_done = done_event
+                wait_event = done_event if blocking else None
+
+                assert probed_plan.reader is not None
+                reader = probed_plan.reader
+                evidence = probed_plan.payload
+
+                def _run_probe() -> None:
+                    issue: str | None = None
+                    try:
+                        issue = _verify_storage_freshness(
+                            reader,
+                            evidence,
+                            as_of_utc=now,
+                            verify_record_payloads=False,
+                        )
+                    except Exception:
+                        issue = "provenance-unverified"
+                    finally:
+                        with self._lock:
+                            if self._storage_probe_token == my_token:
+                                self._storage_probe_in_flight = False
+                                self._storage_probe_started_ns = None
+                                self._storage_probe_plan = None
+                                self._storage_probe_done = None
+                            if self._snapshot.plan is probed_plan:
+                                self._last_storage_probe_plan = probed_plan
+                                self._last_storage_probe_at_ns = now
+                                self._last_storage_probe_issue = issue
+                                if issue is not None:
+                                    probed_gen = probed_plan.market_generation
+                                    snap_now = self._snapshot
+                                    should_bump_gen = (
+                                        issue
+                                        in {
+                                            "provenance-unverified",
+                                            "evidence-superseded",
+                                        }
+                                        and probed_gen == snap_now.market_generation
+                                        and (
+                                            (
+                                                snap_now.frame is not None
+                                                and snap_now.frame.market_generation
+                                                == probed_gen
+                                            )
+                                            or (
+                                                snap_now.ladder is not None
+                                                and snap_now.ladder.market_generation
+                                                == probed_gen
+                                            )
+                                        )
+                                    )
+                                    next_gen = (
+                                        self._snapshot.market_generation + 1
+                                        if should_bump_gen
+                                        else self._snapshot.market_generation
+                                    )
+                                    changed: tuple[SectionName, ...] = (
+                                        ("spx_state", "spxw_ladder", "spxw_plan")
+                                        if should_bump_gen
+                                        else ("spxw_plan",)
+                                    )
+                                    self._swap_snapshot_locked(
+                                        replace(
+                                            self._snapshot,
+                                            revision=self._snapshot.revision + 1,
+                                            market_generation=next_gen,
+                                            plan=_SuppressedPlan(
+                                                reason=issue, manual=False
+                                            ),
+                                        ),
+                                        changed_sections=changed,
+                                        kind="invalidation",
+                                        reason=issue,
+                                        preempt=True,
+                                    )
+                            done_event.set()
+
+                try:
+                    Thread(
+                        target=_run_probe,
+                        name=f"ceres-storage-probe-{my_token}",
+                        daemon=True,
+                    ).start()
+                except RuntimeError:
+                    self._storage_probe_in_flight = False
+                    self._storage_probe_started_ns = None
+                    self._storage_probe_plan = None
+                    self._storage_probe_done = None
+                    done_event.set()
+                    return "provenance-unverified"
+
+        if wait_event is None:
+            return None
+        wait_event.wait()
+        with self._lock:
+            if self._last_storage_probe_plan is probed_plan:
+                return self._last_storage_probe_issue
+            return None
+
     def health(self) -> HealthResponse:
         with self._lock:
-            sentinel = self._sentinel
-            observation = self._watchdog_observation
-            config = self._watchdog_config
-        if observation is None or config is None:
-            observation = WatchdogObservation(
-                as_of_ts=0,
-                monitoring_available=False,
-                code_version="0" * 40,
-                alert_id="watchdog:bridge-unconfigured",
-            )
-            config = WatchdogConfig(
-                heartbeat_stale_after_ns=1,
-                heartbeat_dead_after_ns=2,
-                feed_stale_after_ns=1,
-            )
-        return HealthResponse(
-            sentinel=sentinel,
-            watchdog=evaluate_watchdog(observation, config),
-        )
+            snap = self._snapshot
+        return _health_from_snapshot(snap)
 
     def ladder(self) -> SpxwLadderResponse:
         with self._lock:
-            request = self._ladder
-            registry = self._registry
-            sentinel = self._sentinel
-        if sentinel != "GREEN":
+            snap = self._snapshot
+        if snap.sentinel != "GREEN":
             return SpxwLadderResponse(
                 status="abstain",
                 reason="sentinel-not-green",
-                sentinel=sentinel,
+                sentinel=snap.sentinel,
             )
-        if request is None or registry is None:
+        if snap.ladder is None or snap.registry is None:
             return SpxwLadderResponse(
                 status="abstain",
                 reason="feed-unavailable",
-                sentinel=sentinel,
+                sentinel=snap.sentinel,
             )
-        if not self._can_display(request.sources, compute=True):
+        if not self._can_display(
+            snap.ladder.sources,
+            compute=True,
+            historical=snap.ladder.allow_historical_sources,
+        ):
             return SpxwLadderResponse(
-                status="abstain", reason="purpose-unauthorized", sentinel=sentinel
+                status="abstain",
+                reason="purpose-unauthorized",
+                sentinel=snap.sentinel,
             )
-        return build_spxw_ladder(request.payload, registry=registry)
+        return build_spxw_ladder(
+            snap.ladder.payload, registry=snap.registry, clock=self.now_ns
+        )
 
     def plan(self) -> SpxwPlanResponse:
-        """Serve the current verified plan or refuse on any failed gate.
-
-        Runs an early fail-fast check at ``pre_now = server_now_ns()``, builds
-        the advisory plan, then makes the authoritative freshness, rights,
-        committed-storage snapshot (verifying selected Parquet files without
-        replaying storage or rescanning all four streams), and sentinel/identity
-        decision at ``decision_now = server_now_ns()`` immediately before
-        returning ``status="ok"``.
-        """
+        """Serve the current verified plan or refuse on any failed gate."""
         with self._lock:
-            inputs = self._plan
-            registry = self._registry
-            sentinel = self._sentinel
+            snap = self._snapshot
+            inputs = snap.plan
+            registry = snap.registry
+            sentinel = snap.sentinel
 
         def refuse(reason: str, status: SentinelName = sentinel) -> SpxwPlanResponse:
             return SpxwPlanResponse(
@@ -835,9 +2126,12 @@ class BridgeStore:
         if response.status != "ok" or response.plan is None:
             return response
         with self._lock:
-            if self._sentinel != "GREEN":
-                return refuse("sentinel-not-green", self._sentinel)
-            if self._plan is not inputs or self._registry is not registry:
+            if self._snapshot.sentinel != "GREEN":
+                return refuse("sentinel-not-green", self._snapshot.sentinel)
+            if (
+                self._snapshot.plan is not inputs
+                or self._snapshot.registry is not registry
+            ):
                 return refuse("evidence-superseded")
             try:
                 final_now = _read_clock(self.now_ns)
@@ -861,3 +2155,680 @@ class BridgeStore:
             if time_issue is not None:
                 return refuse(time_issue)
         return response
+
+    def view_snapshot_v2(self) -> ViewEnvelope:
+        """Build one coherent exact-string v2 snapshot, or fail closed."""
+        envelope, _, _ = self.view_snapshot_v2_bound()
+        return envelope
+
+    def view_snapshot_v2_bound(
+        self,
+    ) -> tuple[ViewEnvelope, EntitlementRegistry | None, PurposePolicyExtension | None]:
+        """Build one coherent v2 snapshot and return the bound policy identity."""
+        with self._lock:
+            snap = self._snapshot
+            entitlements = self._entitlements
+            policy = self._purpose_policy
+            pre_now = _read_clock(self.now_ns)
+
+        health_v2 = HealthV2.from_v1(_health_from_snapshot(snap))
+        state_sec, state_dls = self._build_state_section_v2(
+            snap, entitlements, policy, pre_now
+        )
+        ladder_sec, ladder_dls = self._build_ladder_section_v2(
+            snap, entitlements, policy, pre_now
+        )
+        plan_sec, plan_dls, evidence_summary = self._build_plan_section_v2(
+            snap, entitlements, policy, pre_now
+        )
+
+        # Final lock check: fail closed if any store state or policy changed.
+        with self._lock:
+            final_now = _read_clock(self.now_ns)
+            if (
+                self._snapshot is not snap
+                or self._entitlements is not entitlements
+                or self._purpose_policy is not policy
+            ):
+                return (
+                    ViewEnvelope(
+                        kind="resnapshot_required",
+                        epoch=self._epoch,
+                        revision=self._snapshot.revision,
+                        as_of_utc=final_now,
+                        reason="snapshot-inconsistent",
+                    ),
+                    self._entitlements,
+                    self._purpose_policy,
+                )
+            if final_now < pre_now:
+                return (
+                    ViewEnvelope(
+                        kind="resnapshot_required",
+                        epoch=self._epoch,
+                        revision=self._snapshot.revision,
+                        as_of_utc=final_now,
+                        reason="clock-skew",
+                    ),
+                    entitlements,
+                    policy,
+                )
+
+        # Post-lock expiry check with exact auth vs session vs freshness cause.
+        def _expiry_cause(dls: _SectionDeadlines) -> tuple[str, ViewAuthState]:
+            if dls.auth is not None and final_now >= dls.auth:
+                return (
+                    "purpose-unauthorized",
+                    ViewAuthState(status="unauthorized", reason="entitlement-expired"),
+                )
+            if dls.session is not None and final_now >= dls.session:
+                return ("session-closed", ViewAuthState(status="authorized"))
+            return ("stale-feed", ViewAuthState(status="authorized"))
+
+        state_deadline = state_dls.overall
+        ladder_deadline = ladder_dls.overall
+        plan_deadline = plan_dls.overall
+        if (
+            state_sec.status == "ok"
+            and state_deadline is not None
+            and final_now >= state_deadline
+        ):
+            reason, auth_state = _expiry_cause(state_dls)
+            state_sec = SpxStateSectionV2(
+                status="refused",
+                reason=reason,
+                generation=state_sec.generation,
+                as_of_utc=final_now,
+                authorization=auth_state,
+                provenance=state_sec.provenance,
+            )
+            state_deadline = None
+        if (
+            ladder_sec.status == "ok"
+            and ladder_deadline is not None
+            and final_now >= ladder_deadline
+        ):
+            reason, auth_state = _expiry_cause(ladder_dls)
+            ladder_sec = SpxwLadderSectionV2(
+                status="abstain",
+                reason=reason,
+                generation=ladder_sec.generation,
+                as_of_utc=final_now,
+                authorization=auth_state,
+                provenance=ladder_sec.provenance,
+            )
+            ladder_deadline = None
+        if (
+            plan_sec.status == "ok"
+            and plan_sec.payload is not None
+            and isinstance(snap.plan, Published)
+            and isinstance(snap.plan.payload, PlanEvidence)
+        ):
+            if plan_deadline is not None and final_now >= plan_deadline:
+                reason, auth_state = _expiry_cause(plan_dls)
+                plan_sec = SpxwPlanSectionV2(
+                    status="refused",
+                    reason=reason,
+                    generation=plan_sec.generation,
+                    as_of_utc=final_now,
+                    authorization=auth_state,
+                    provenance=plan_sec.provenance,
+                )
+                plan_deadline = None
+
+        if (
+            isinstance(snap.plan, Published)
+            and isinstance(snap.plan.payload, PlanEvidence)
+            and plan_sec.status == "refused"
+            and plan_sec.reason in {"provenance-unverified", "evidence-superseded"}
+            and plan_sec.generation is not None
+        ):
+            bad_prov = ViewProvenanceState(status="unverified", reason=plan_sec.reason)
+            if state_sec.status == "ok" and state_sec.generation == plan_sec.generation:
+                state_sec = SpxStateSectionV2(
+                    status="refused",
+                    reason=plan_sec.reason,
+                    generation=state_sec.generation,
+                    as_of_utc=final_now,
+                    authorization=state_sec.authorization,
+                    provenance=bad_prov,
+                )
+                state_deadline = None
+            if (
+                ladder_sec.status == "ok"
+                and ladder_sec.generation == plan_sec.generation
+            ):
+                ladder_sec = SpxwLadderSectionV2(
+                    status="abstain",
+                    reason=plan_sec.reason,
+                    generation=ladder_sec.generation,
+                    as_of_utc=final_now,
+                    authorization=ladder_sec.authorization,
+                    provenance=bad_prov,
+                )
+                ladder_deadline = None
+
+        active_deadlines = [
+            dl
+            for dl in (state_deadline, ladder_deadline, plan_deadline)
+            if dl is not None
+        ]
+        top_expiry = _optional_min(active_deadlines)
+        snapshot_v2 = ViewSnapshotV2(
+            epoch=self._epoch,
+            revision=snap.revision,
+            market_generation=snap.market_generation,
+            as_of_utc=final_now,
+            expires_at_utc=top_expiry,
+            health=health_v2,
+            spx_state=state_sec,
+            spxw_ladder=ladder_sec,
+            spxw_plan=plan_sec,
+            evidence=evidence_summary,
+        )
+        return (
+            ViewEnvelope(
+                kind="snapshot",
+                epoch=self._epoch,
+                revision=snap.revision,
+                as_of_utc=final_now,
+                expires_at_utc=top_expiry,
+                snapshot=snapshot_v2,
+            ),
+            entitlements,
+            policy,
+        )
+
+    def _build_state_section_v2(
+        self,
+        snap: _StoreSnapshot,
+        entitlements: EntitlementRegistry | None,
+        policy: PurposePolicyExtension | None,
+        now: int,
+    ) -> tuple[SpxStateSectionV2, _SectionDeadlines]:
+        empty_dls = _SectionDeadlines(None)
+        pub = snap.frame
+        if pub is None:
+            return (
+                SpxStateSectionV2(
+                    status="unavailable",
+                    reason="feed-unavailable",
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(status="not-applicable"),
+                ),
+                empty_dls,
+            )
+        gen = pub.market_generation
+        prov = ViewProvenanceState(status="not-applicable")
+        if snap.sentinel != "GREEN":
+            return (
+                SpxStateSectionV2(
+                    status="refused",
+                    reason="sentinel-not-green",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        if gen < snap.market_generation:
+            return (
+                SpxStateSectionV2(
+                    status="refused",
+                    reason="generation-mismatch",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        if any(source.freshness != "live" for source in pub.sources):
+            return (
+                SpxStateSectionV2(
+                    status="refused",
+                    reason="purpose-unauthorized",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(
+                        status="unauthorized", reason="delayed-as-live"
+                    ),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        try:
+            require_display_inputs(
+                pub.sources, entitlements, policy, now, compute=False
+            )
+        except PermissionError as error:
+            return (
+                SpxStateSectionV2(
+                    status="refused",
+                    reason="purpose-unauthorized",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(
+                        status="unauthorized", reason=str(error)
+                    ),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        clock_status = source_clock_status(
+            pub.payload.source_time_utc, clock=lambda: now
+        )
+        if clock_status != "ok":
+            return (
+                SpxStateSectionV2(
+                    status="refused",
+                    reason=clock_status,
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="authorized"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        dls = _frame_deadline_ns(pub, snap.registry, entitlements, policy, now)
+        return (
+            SpxStateSectionV2(
+                status="ok",
+                generation=gen,
+                as_of_utc=now,
+                expires_at_utc=dls.overall,
+                authorization=ViewAuthState(status="authorized"),
+                provenance=prov,
+                payload=SpxStateV2.from_v1(pub.payload),
+            ),
+            dls,
+        )
+
+    def _build_ladder_section_v2(
+        self,
+        snap: _StoreSnapshot,
+        entitlements: EntitlementRegistry | None,
+        policy: PurposePolicyExtension | None,
+        now: int,
+    ) -> tuple[SpxwLadderSectionV2, _SectionDeadlines]:
+        empty_dls = _SectionDeadlines(None)
+        pub = snap.ladder
+        if pub is None:
+            return (
+                SpxwLadderSectionV2(
+                    status="unavailable",
+                    reason="feed-unavailable",
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(status="not-applicable"),
+                ),
+                empty_dls,
+            )
+        gen = pub.market_generation
+        prov = ViewProvenanceState(status="not-applicable")
+        if snap.sentinel != "GREEN":
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason="sentinel-not-green",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        if snap.registry is None:
+            return (
+                SpxwLadderSectionV2(
+                    status="unavailable",
+                    reason="feed-unavailable",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        if gen < snap.market_generation:
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason="generation-mismatch",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        allowed = {"live", "historical"} if pub.allow_historical_sources else {"live"}
+        if any(source.freshness not in allowed for source in pub.sources):
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason="purpose-unauthorized",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(
+                        status="unauthorized", reason="delayed-as-live"
+                    ),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        try:
+            require_display_inputs(pub.sources, entitlements, policy, now, compute=True)
+        except PermissionError as error:
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason="purpose-unauthorized",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(
+                        status="unauthorized", reason=str(error)
+                    ),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        built = build_spxw_ladder(
+            pub.payload, registry=snap.registry, clock=lambda: now
+        )
+        if built.status != "ok":
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason=built.reason or "quant-rejected",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="authorized"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        found = resolve_spxw_zero_dte(snap.registry, now)
+        if not isinstance(found, tuple):
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason=found,
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="authorized"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        _, expiry_clock = found
+        if now >= expiry_clock:
+            return (
+                SpxwLadderSectionV2(
+                    status="abstain",
+                    reason="session-closed",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="authorized"),
+                    provenance=prov,
+                ),
+                empty_dls,
+            )
+        dls = _ladder_deadline_ns(pub, expiry_clock, entitlements, policy, now)
+        return (
+            SpxwLadderSectionV2(
+                status="ok",
+                generation=gen,
+                as_of_utc=now,
+                expires_at_utc=dls.overall,
+                authorization=ViewAuthState(status="authorized"),
+                provenance=prov,
+                payload=SpxwLadderPayloadV2.from_v1(built),
+            ),
+            dls,
+        )
+
+    def _build_plan_section_v2(
+        self,
+        snap: _StoreSnapshot,
+        entitlements: EntitlementRegistry | None,
+        policy: PurposePolicyExtension | None,
+        now: int,
+    ) -> tuple[SpxwPlanSectionV2, _SectionDeadlines, EvidenceSummaryV2]:
+        empty_dls = _SectionDeadlines(None)
+        inputs = snap.plan
+        empty_summary = EvidenceSummaryV2()
+        if inputs is None:
+            return (
+                SpxwPlanSectionV2(
+                    status="unavailable",
+                    reason="feed-unavailable",
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(status="not-applicable"),
+                ),
+                empty_dls,
+                empty_summary,
+            )
+        if snap.sentinel != "GREEN":
+            gen = inputs.market_generation if isinstance(inputs, Published) else None
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason="sentinel-not-green",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(status="not-applicable"),
+                ),
+                empty_dls,
+                empty_summary,
+            )
+        if isinstance(inputs, _SuppressedPlan):
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason=inputs.reason,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(
+                        status="unauthorized"
+                        if inputs.reason == "purpose-unauthorized"
+                        else "not-applicable",
+                        reason=inputs.reason
+                        if inputs.reason == "purpose-unauthorized"
+                        else None,
+                    ),
+                    provenance=ViewProvenanceState(
+                        status="unverified"
+                        if inputs.reason
+                        in {"provenance-unverified", "evidence-superseded"}
+                        else "not-applicable",
+                        reason=inputs.reason
+                        if inputs.reason
+                        in {"provenance-unverified", "evidence-superseded"}
+                        else None,
+                    ),
+                ),
+                empty_dls,
+                EvidenceSummaryV2(evidence_cutoff_utc=inputs.as_of_utc),
+            )
+
+        gen = inputs.market_generation
+        if not isinstance(inputs.payload, PlanEvidence) or inputs.reader is None:
+            if any(source.freshness != "live" for source in inputs.sources):
+                return (
+                    SpxwPlanSectionV2(
+                        status="refused",
+                        reason="purpose-unauthorized",
+                        generation=gen,
+                        as_of_utc=now,
+                        authorization=ViewAuthState(
+                            status="unauthorized", reason="delayed-as-live"
+                        ),
+                        provenance=ViewProvenanceState(
+                            status="unverified", reason="provenance-unverified"
+                        ),
+                    ),
+                    empty_dls,
+                    empty_summary,
+                )
+            try:
+                require_display_inputs(
+                    inputs.sources,
+                    entitlements,
+                    policy,
+                    now,
+                    compute=True,
+                )
+            except PermissionError as error:
+                return (
+                    SpxwPlanSectionV2(
+                        status="refused",
+                        reason="purpose-unauthorized",
+                        generation=gen,
+                        as_of_utc=now,
+                        authorization=ViewAuthState(
+                            status="unauthorized", reason=str(error)
+                        ),
+                        provenance=ViewProvenanceState(
+                            status="unverified", reason="provenance-unverified"
+                        ),
+                    ),
+                    empty_dls,
+                    empty_summary,
+                )
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason="provenance-unverified",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="authorized"),
+                    provenance=ViewProvenanceState(
+                        status="unverified", reason="provenance-unverified"
+                    ),
+                ),
+                empty_dls,
+                empty_summary,
+            )
+
+        records_sha = evidence_records_sha256(inputs.payload)
+        record_count = len(inputs.payload.records)
+        summary = EvidenceSummaryV2(
+            evidence_cutoff_utc=inputs.evidence_cutoff_utc,
+            record_count=record_count,
+            records_sha256=records_sha,
+            sources=tuple(sorted({s.source for s in inputs.sources})),
+        )
+        if snap.sentinel != "GREEN":
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason="sentinel-not-green",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(
+                        status="committed-storage",
+                        record_count=record_count,
+                        records_sha256=records_sha,
+                    ),
+                ),
+                empty_dls,
+                summary,
+            )
+        if gen < snap.market_generation:
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason="generation-mismatch",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(
+                        status="committed-storage",
+                        record_count=record_count,
+                        records_sha256=records_sha,
+                    ),
+                ),
+                empty_dls,
+                summary,
+            )
+        if snap.registry is None:
+            return (
+                SpxwPlanSectionV2(
+                    status="unavailable",
+                    reason="feed-unavailable",
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=ViewAuthState(status="not-applicable"),
+                    provenance=ViewProvenanceState(status="not-applicable"),
+                ),
+                empty_dls,
+                summary,
+            )
+        verified_resp = verify_spxw_plan_evidence(
+            inputs.payload,
+            reader=inputs.reader,
+            registry=snap.registry,
+            entitlements=entitlements,
+            purpose_policy=policy,
+            sentinel=snap.sentinel,
+            evidence_cutoff_utc=inputs.evidence_cutoff_utc,
+            clock=lambda: now,
+            verify_record_payloads=False,
+            _plan_builder=build_spxw_intraday_plan,
+        )
+        if verified_resp.status != "ok" or verified_resp.plan is None:
+            reason = verified_resp.reason or "provenance-unverified"
+            auth = (
+                ViewAuthState(status="unauthorized", reason=reason)
+                if reason == "purpose-unauthorized"
+                else ViewAuthState(status="authorized")
+            )
+            prov = (
+                ViewProvenanceState(
+                    status="unverified",
+                    reason=reason,
+                    record_count=record_count,
+                    records_sha256=records_sha,
+                )
+                if reason in {"provenance-unverified", "evidence-superseded"}
+                else ViewProvenanceState(
+                    status="committed-storage",
+                    record_count=record_count,
+                    records_sha256=records_sha,
+                )
+            )
+            return (
+                SpxwPlanSectionV2(
+                    status="refused",
+                    reason=reason,
+                    generation=gen,
+                    as_of_utc=now,
+                    authorization=auth,
+                    provenance=prov,
+                ),
+                empty_dls,
+                summary,
+            )
+        dls = _plan_deadline_ns(inputs, verified_resp.plan, entitlements, policy, now)
+        return (
+            SpxwPlanSectionV2(
+                status="ok",
+                generation=gen,
+                as_of_utc=now,
+                expires_at_utc=dls.overall,
+                authorization=ViewAuthState(status="authorized"),
+                provenance=ViewProvenanceState(
+                    status="committed-storage",
+                    record_count=record_count,
+                    records_sha256=records_sha,
+                ),
+                payload=AdvisoryPlanV2.from_v1(verified_resp.plan),
+            ),
+            dls,
+            summary,
+        )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from decimal import Decimal
 
 from pydantic import ValidationError
@@ -178,7 +179,10 @@ def _rung(
 
 
 def build_spxw_ladder(
-    request: LadderRequest, *, registry: Registry
+    request: LadderRequest,
+    *,
+    registry: Registry,
+    clock: Callable[[], int] | None = None,
 ) -> SpxwLadderResponse:
     """Price a fresh GREEN 0DTE ladder, or abstain without inventing values."""
     if request.sentinel != "GREEN":
@@ -192,9 +196,9 @@ def build_spxw_ladder(
         *(quote.source_time_utc for quote in request.quotes),
     )
     for stamp in stamps:
-        clock = source_clock_status(stamp)
-        if clock == "stale-feed" or clock == "clock-skew":
-            return _abstain(request.sentinel, clock)
+        clock_status = source_clock_status(stamp, clock=clock)
+        if clock_status == "stale-feed" or clock_status == "clock-skew":
+            return _abstain(request.sentinel, clock_status)
     found = resolve_spxw_zero_dte(registry, request.as_of_utc)
     if isinstance(found, str):
         reason: AbstainReason = (

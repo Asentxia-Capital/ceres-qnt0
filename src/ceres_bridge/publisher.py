@@ -47,6 +47,7 @@ from ceres_replay.engine import (
 from ceres_replay.models import ReplayResult
 
 from .governance import SourceInput, require_display_inputs
+from .models import LadderRequest, SpxStateFrame
 from .plan_evidence import (
     _ATR_PERIOD,
     _BAR_NS,
@@ -56,6 +57,8 @@ from .plan_evidence import (
     PlanEvidence,
     PlanEvidenceRefusal,
     build_verified_plan_inputs,
+    derive_spx_state_from_evidence,
+    derive_spxw_ladder_from_evidence,
 )
 from .store import BridgeStore, PlanStreamWindow, _validate_effective_cutoff
 
@@ -947,3 +950,176 @@ def publish_spxw_plan_evidence(
         stream_windows=stream_windows,
     )
     return evidence
+
+
+@dataclass(frozen=True)
+class SpxwViewBundle:
+    """Coherent SPX frame, SPXW call/put ladder, and plan evidence from one batch."""
+
+    frame: SpxStateFrame
+    frame_sources: tuple[SourceInput, ...]
+    ladder: LadderRequest
+    ladder_sources: tuple[SourceInput, ...]
+    evidence: PlanEvidence
+    stream_windows: tuple[PlanStreamWindow, ...]
+    as_of_utc: int
+
+
+def build_spxw_view_bundle(
+    *,
+    reader: DuckDBHistoryReader,
+    replay_engine: ReplayEngine,
+    streams: SpxwPlanStreams,
+    entitlements: EntitlementRegistry,
+    sentinel_request_factory: SentinelRequestFactory,
+    as_of_utc: int,
+    right: Literal["call", "put"],
+    purpose_policy: PurposePolicyExtension | None = None,
+    strike: Decimal | None = None,
+    replay_id_prefix: str = "replay:spxw-bundle",
+    feature_config: FeatureEngineConfig | None = None,
+    clock: Callable[[], int] | None = None,
+    _pre_replay_authorizer: Callable[[tuple[SourceInput, ...]], None] | None = None,
+) -> SpxwViewBundle:
+    """Derive SPX frame, verified call/put ladder, and plan from one batch."""
+    evidence, stream_windows = _build_spxw_plan_evidence_with_windows(
+        reader=reader,
+        replay_engine=replay_engine,
+        streams=streams,
+        entitlements=entitlements,
+        sentinel_request_factory=sentinel_request_factory,
+        as_of_utc=as_of_utc,
+        right=right,
+        purpose_policy=purpose_policy,
+        strike=strike,
+        replay_id_prefix=replay_id_prefix,
+        feature_config=feature_config,
+        clock=clock,
+        _pre_replay_authorizer=_pre_replay_authorizer,
+    )
+    verified = build_verified_plan_inputs(
+        evidence,
+        replay_engine.registry,
+        as_of_utc,
+        clock=clock,
+    )
+    frame, frame_sources = derive_spx_state_from_evidence(
+        evidence,
+        verified,
+        as_of_utc=as_of_utc,
+        sentinel="GREEN",
+    )
+    ladder, ladder_sources = derive_spxw_ladder_from_evidence(
+        evidence,
+        verified,
+        as_of_utc=as_of_utc,
+        sentinel="GREEN",
+    )
+    return SpxwViewBundle(
+        frame=frame,
+        frame_sources=frame_sources,
+        ladder=ladder,
+        ladder_sources=ladder_sources,
+        evidence=evidence,
+        stream_windows=stream_windows,
+        as_of_utc=as_of_utc,
+    )
+
+
+def publish_spxw_view_bundle(
+    store: BridgeStore,
+    *,
+    reader: DuckDBHistoryReader,
+    replay_engine: ReplayEngine,
+    streams: SpxwPlanStreams,
+    sentinel_request_factory: SentinelRequestFactory,
+    as_of_utc: int,
+    right: Literal["call", "put"],
+    entitlements: EntitlementRegistry | None = None,
+    purpose_policy: PurposePolicyExtension | None = None,
+    strike: Decimal | None = None,
+    replay_id_prefix: str = "replay:spxw-bundle",
+    feature_config: FeatureEngineConfig | None = None,
+) -> SpxwViewBundle:
+    """Build and atomically publish a single-batch view bundle into ``store``."""
+    effective_as_of = _validate_effective_cutoff(as_of_utc, now=store.now_ns())
+    refresh_id, expected_market_generation = store.begin_bundle_refresh()
+    effective_entitlements = (
+        entitlements if entitlements is not None else store.entitlements
+    )
+    if effective_entitlements is None:
+        store.invalidate_plan_on_failure(
+            "purpose-unauthorized",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
+        raise PermissionError("use refused: entitlement-missing")
+    effective_policy = (
+        purpose_policy if purpose_policy is not None else store.purpose_policy
+    )
+    try:
+        bundle = build_spxw_view_bundle(
+            reader=reader,
+            replay_engine=replay_engine,
+            streams=streams,
+            entitlements=effective_entitlements,
+            purpose_policy=effective_policy,
+            sentinel_request_factory=sentinel_request_factory,
+            as_of_utc=effective_as_of,
+            right=right,
+            strike=strike,
+            replay_id_prefix=replay_id_prefix,
+            feature_config=feature_config,
+            clock=store.now_ns if store.clock is not None else None,
+            _pre_replay_authorizer=lambda sources: store.require_plan_authorization(
+                sources
+            ),
+        )
+    except (PermissionError, StorageEntitlementError):
+        store.invalidate_plan_on_failure(
+            "purpose-unauthorized",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
+        raise
+    except (StorageReadError, FeatureIntegrityError):
+        store.invalidate_plan_on_failure(
+            "provenance-unverified",
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
+        raise
+    except ReplayCheckpointError as error:
+        message = str(error)
+        if "manifest changed" in message:
+            reason = "evidence-superseded"
+        elif "no records available" in message:
+            reason = "evidence-not-yet-available"
+        else:
+            reason = "provenance-unverified"
+        store.invalidate_plan_on_failure(
+            reason,
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
+        raise
+    except PlanEvidenceRefusal as error:
+        store.invalidate_plan_on_failure(
+            str(error),
+            refresh_id=refresh_id,
+            as_of_utc=effective_as_of,
+        )
+        raise
+    store.publish_view_bundle(
+        bundle.evidence,
+        refresh_id=refresh_id,
+        expected_market_generation=expected_market_generation,
+        as_of_utc=effective_as_of,
+        reader=reader,
+        stream_windows=bundle.stream_windows,
+        frame=bundle.frame,
+        frame_sources=bundle.frame_sources,
+        ladder=bundle.ladder,
+        ladder_sources=bundle.ladder_sources,
+    )
+    return bundle
