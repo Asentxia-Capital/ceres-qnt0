@@ -286,7 +286,7 @@ def test_headless_demo_storage_invalidation_mode() -> None:
     assert int(result.recovery_generation) > int(result.update_generation)
 
 
-def test_browser_receiver_matches_python_reference_receiver() -> None:
+def test_browser_receiver_matches_python_reference_receiver(tmp_path: Path) -> None:
     """Browser JS receiver matches Python V2StreamReceiver on all key sequences."""
     demo_mod = _load_demo_module()
     js_src = demo_mod.extract_browser_receiver_js()
@@ -357,7 +357,8 @@ def test_browser_receiver_matches_python_reference_receiver() -> None:
     if node_bin is not None:
         harness = (
             js_src
-            + "\nconst payload = JSON.parse(process.argv[1]);\n"
+            + "\nconst payload = JSON.parse(\n"
+            + "require('node:fs').readFileSync(0, 'utf8'));\n"
             + "const results = payload.map((trace) => {\n"
             + "  const rx = createV2Receiver();\n"
             + "  return trace.envelopes.map((env) => {\n"
@@ -389,8 +390,11 @@ def test_browser_receiver_matches_python_reference_receiver() -> None:
             + "});\n"
             + "process.stdout.write(JSON.stringify(results));\n"
         )
+        runner = tmp_path / "receiver-parity.cjs"
+        runner.write_text(harness, encoding="utf-8")
         proc = subprocess.run(
-            [node_bin, "-e", harness, json.dumps(expected_traces)],
+            [node_bin, str(runner)],
+            input=json.dumps(expected_traces),
             check=True,
             capture_output=True,
             text=True,
