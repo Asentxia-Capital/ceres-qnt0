@@ -439,7 +439,13 @@ def test_sdk_quote_calls_and_lifecycle_are_bounded(monkeypatch, setup_feed):
             calls.append("closed")
 
     monkeypatch.setitem(
-        sys.modules, "moomoo", SimpleNamespace(OpenQuoteContext=Context, RET_OK=0)
+        sys.modules,
+        "moomoo",
+        SimpleNamespace(
+            OpenQuoteContext=Context,
+            RET_OK=0,
+            SysConfig=SimpleNamespace(get_token=lambda: None),
+        ),
     )
     gateway = _SdkGateway(setup_feed.config)
     assert calls == []
@@ -601,8 +607,13 @@ def test_sdk_gateway_touches_only_allowlisted_context_methods():
         and isinstance(node.value, ast.Attribute)
         and node.value.attr == "_context"
     }
-    assert used == {"get_market_snapshot", "set_sync_query_connect_timeout", "close"}
-    # SysConfig is module-level SDK configuration; only set_token is allowed.
+    assert used == {
+        "get_market_snapshot",
+        "request_history_kline",
+        "set_sync_query_connect_timeout",
+        "close",
+    }
+    # SysConfig getter is passive local state; setter is limited to App Key lifecycle.
     sysconfig_used = {
         node.attr
         for node in ast.walk(tree)
@@ -610,7 +621,7 @@ def test_sdk_gateway_touches_only_allowlisted_context_methods():
         and isinstance(node.value, ast.Name)
         and node.value.id == "SysConfig"
     }
-    assert sysconfig_used <= {"set_token"}
+    assert sysconfig_used <= {"get_token", "set_token"}
     imported = {
         alias.name
         for node in ast.walk(tree)

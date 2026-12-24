@@ -130,3 +130,9 @@ Squash-merged into `main` as `b2028298a3e3658ef0e8479ce81db40a87a7e51a` from `e9
 - Browser: synthetic pan/scale/crosshair, resizing/reload/focus, 16 concurrent reads, delayed/failed loads, RED recovery and four widths passed with no page errors.
 - Independent review: no blocking findings; real cash-index session mapping and unresolved early closes remain live-admission gates. No rights or provider activation changes.
 - Publication scope includes the existing historical-bars/demo checkpoint dependency; frontend repository destination and owner approval remain required before any push.
+
+- Market-data candidate: shared SDK credential lease, unmanaged-token refusal, async connect and cleanup quarantine; real Moomoo writing/publishing remain hard-gated.
+- Scope: ceres_feed_moomoo SDK/history/permissions/readiness, sanitized desktop diagnostic, paused runner, focused regressions and MOOMOO-ADMISSION-MILESTONE.md; original checkout and active rights untouched.
+- Verification: 2,939 full backend tests passed with four deprecation warnings; Ruff lint/format, SQLite guard, schema drift, whitespace and Markdown checks passed.
+- Independent review: PASS_WITH_WARNINGS, no blocker, 163 focused tests passed; native ports share OpenAPIHost, HTTP refuses without key, authenticated native diagnostic pending.
+- Next gate: owner approval before a scoped PR push; real account rights, legal usage, cash session, canonical clocks, purpose/Sentinel and recovery evidence still block live activation.
