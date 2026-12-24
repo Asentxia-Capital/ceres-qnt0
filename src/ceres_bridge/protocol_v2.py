@@ -19,6 +19,7 @@ from pydantic import (
 
 from ceres_contracts.contracts import (
     MAX_INT64,
+    Bar,
     CeresBaseModel,
     CodeVersion,
     ExactDecimal,
@@ -155,6 +156,37 @@ class SwingPivotV2(CeresBaseModel):
     confirmed_index: int = Field(strict=True, ge=0)
     available_time_utc: ExactNanosecondStr
     value: ExactDecimal
+
+
+class OhlcvBarV2(CeresBaseModel):
+    """Exact-string v2 committed historical OHLCV bar."""
+
+    schema_version: Literal["2.0.0"] = "2.0.0"
+    bar_id: VersionedIdentifier
+    start_time_utc: ExactNanosecondStr
+    end_time_utc: ExactNanosecondStr
+    available_time_utc: ExactNanosecondStr
+    open: ExactDecimal
+    high: ExactDecimal
+    low: ExactDecimal
+    close: ExactDecimal
+    volume: ExactDecimal
+    source: str = Field(min_length=1)
+
+    @classmethod
+    def from_bar(cls, bar: Bar) -> OhlcvBarV2:
+        return cls(
+            bar_id=bar.bar_id,
+            start_time_utc=bar.start_time_utc,
+            end_time_utc=bar.end_time_utc,
+            available_time_utc=bar.available_time_utc,
+            open=bar.open.value,
+            high=bar.high.value,
+            low=bar.low.value,
+            close=bar.close.value,
+            volume=bar.volume,
+            source=bar.source,
+        )
 
 
 class SpxLevelsV2(CeresBaseModel):
@@ -720,6 +752,55 @@ class SpxwPlanSectionV2(_SectionBase):
                 raise ValueError("ok spxw_plan section requires payload and no reason")
         elif self.payload is not None or not self.reason or not self.reason.strip():
             raise ValueError("non-ok spxw_plan section requires reason and no payload")
+        return self
+
+
+class SpxBarsResponseV2(CeresBaseModel):
+    """Exact-string v2 committed historical SPX OHLCV bars response."""
+
+    schema_version: Literal["2.0.0"] = "2.0.0"
+    epoch: str = Field(min_length=1)
+    revision: ExactRevisionStr
+    market_generation: ExactRevisionStr
+    as_of_utc: ExactNanosecondStr
+    status: SectionStatus
+    reason: str | None = None
+    bar_duration_ns: ExactNanosecondStr | None = None
+    authorization: ViewAuthState
+    provenance: ViewProvenanceState
+    sources: tuple[str, ...] = ()
+    bars: tuple[OhlcvBarV2, ...] = ()
+
+    @field_validator("epoch")
+    @classmethod
+    def _check_epoch(cls, value: str) -> str:
+        return _require_non_blank(value, "epoch")
+
+    @field_validator("sources")
+    @classmethod
+    def _check_sources(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for item in value:
+            _require_non_blank(item, "bar source")
+        return value
+
+    @model_validator(mode="after")
+    def validate_response(self) -> SpxBarsResponseV2:
+        if self.status == "ok":
+            if self.reason is not None:
+                raise ValueError("ok spx bars response must not include reason")
+            if not self.bars:
+                raise ValueError("ok spx bars response requires non-empty bars")
+            if self.authorization.status != "authorized":
+                raise ValueError("ok spx bars response requires authorized status")
+            if self.provenance.status != "committed-storage":
+                raise ValueError(
+                    "ok spx bars response requires committed-storage provenance"
+                )
+        else:
+            if self.bars:
+                raise ValueError("non-ok spx bars response must not include bars")
+            if not self.reason or not self.reason.strip():
+                raise ValueError("non-ok spx bars response requires reason")
         return self
 
 

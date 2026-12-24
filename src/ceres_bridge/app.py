@@ -502,6 +502,29 @@ def _register(app: FastAPI) -> None:
             headers=headers,
         )
 
+    @app.get("/v2/spx/bars")
+    def v2_spx_bars(request: Request) -> Response:
+        v2_session: LoopbackSessionConfig | None = app.state.v2_session
+        headers = {"Cache-Control": "no-store"}
+        if not _v2_http_authorized(request, v2_session):
+            detail = (
+                "v2 session credential not configured"
+                if v2_session is None
+                else "v2 authentication required"
+            )
+            return JSONResponse(
+                {"detail": detail},
+                status_code=403,
+                headers=headers,
+            )
+        payload = app.state.store.spx_bars_v2()
+        status_code = 503 if payload.reason == "snapshot-inconsistent" else 200
+        return JSONResponse(
+            payload.model_dump(mode="json"),
+            status_code=status_code,
+            headers=headers,
+        )
+
     @app.websocket("/v1/stream")
     async def stream(websocket: WebSocket) -> None:
         updates = app.state.store.subscribe()
