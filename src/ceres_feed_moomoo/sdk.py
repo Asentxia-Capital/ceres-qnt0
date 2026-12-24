@@ -8,8 +8,12 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Lock, RLock
 
+from ceres_registry.timeutil import server_now_ns
+
 from .app_key import APP_KEY_VARIABLE, load_app_key
 from .models import FeedConfig, FeedError
+from .pacing import PROCESS_LIMITER
+from .samples import SpxCurrentSample
 
 # SysConfig tokens are process-global. CERES quote sessions must not overwrite
 # another session's key or clear it while that session is still connected.
@@ -23,8 +27,11 @@ class _SdkGateway:
         config: FeedConfig,
         app_key_file: Path | None = None,
         key_loader: Callable[[Path], str] = load_app_key,
+        *,
+        app_key_provider: Callable[[], str] | None = None,
     ) -> None:
         self._config = config
+        self._app_key_provider = app_key_provider
         self._app_key_file = app_key_file
         self._key_loader = key_loader
         self._context = None
@@ -43,7 +50,17 @@ class _SdkGateway:
         self._owns_session = True
 
     def _apply_app_key(self, sys_config: object) -> None:
-        key = os.environ.get(APP_KEY_VARIABLE)
+        if self._app_key_provider is not None:
+            if self._app_key_file is not None or APP_KEY_VARIABLE in os.environ:
+                raise FeedError("gateway-credential-source-conflict")
+            try:
+                key = self._app_key_provider()
+            except Exception:
+                raise FeedError("gateway-credential-unavailable") from None
+            if not isinstance(key, str) or not key or any(c.isspace() for c in key):
+                raise FeedError("gateway-credential-invalid")
+        else:
+            key = os.environ.get(APP_KEY_VARIABLE)
         if key is not None and key.strip():
             key = key.strip()
         elif self._app_key_file is not None:
@@ -84,7 +101,11 @@ class _SdkGateway:
                 if SysConfig.get_token():
                     raise FeedError("gateway-unmanaged-token")
 
-                if self._app_key_file is not None or os.environ.get(APP_KEY_VARIABLE):
+                if (
+                    self._app_key_provider is not None
+                    or self._app_key_file is not None
+                    or os.environ.get(APP_KEY_VARIABLE)
+                ):
                     from moomoo import SysConfig
 
                     self._apply_app_key(SysConfig)
@@ -174,3 +195,97 @@ class MoomooHistoryGateway(_SdkGateway):
                 raise
             except Exception:
                 raise FeedError("gateway-history-failed") from None
+
+
+class MoomooSpxStreamGateway(MoomooHistoryGateway):
+    """Subscribe only to SPX quote/K_5M caches and poll them; no trading APIs."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._subscribed = False
+        self._connection_id = None
+        self._connection_failed = False
+        self._stream_ended = False
+
+    def _check_connection(self, *, allow_unbound=False):
+        if self._connection_failed or self._stream_ended:
+            raise FeedError("gateway-stream-restart-required")
+        try:
+            identity = self._context.get_sync_conn_id()
+            if type(identity) is not int or identity <= 0:
+                if allow_unbound and identity == 0 and self._connection_id is None:
+                    return
+                raise FeedError("gateway-session-identity-unavailable")
+            if self._connection_id is None:
+                self._connection_id = identity
+            elif identity != self._connection_id:
+                raise FeedError("gateway-session-changed")
+        except FeedError:
+            self._connection_failed = True
+            raise
+        except Exception:
+            self._connection_failed = True
+            raise FeedError("gateway-session-identity-unavailable") from None
+
+    def history_kline(self, *args, **kwargs):
+        with self._operation_lock:
+            if self._connection_failed or self._stream_ended:
+                raise FeedError("gateway-stream-restart-required")
+            self._ensure_context()
+            self._check_connection(allow_unbound=True)
+            result = super().history_kline(*args, **kwargs)
+            self._check_connection()
+            return result
+
+    def current(self):
+        with self._operation_lock:
+            if self._connection_failed or self._stream_ended:
+                raise FeedError("gateway-stream-restart-required")
+            try:
+                from moomoo import RET_OK
+
+                self._ensure_context()
+                self._check_connection(allow_unbound=True)
+                if not self._subscribed:
+                    PROCESS_LIMITER.reserve()
+                    ret, _ = self._context.subscribe(
+                        ["US..SPX"],
+                        ["QUOTE", "K_5M"],
+                        subscribe_push=False,
+                        session="RTH",
+                    )
+                    if ret != RET_OK:
+                        raise FeedError("gateway-subscription-refused")
+                    self._check_connection()
+                    self._subscribed = True
+                PROCESS_LIMITER.reserve()
+                ret, bars = self._context.get_cur_kline(
+                    "US..SPX", num=1000, ktype="K_5M", autype="None"
+                )
+                bar_received = server_now_ns()
+                if ret != RET_OK:
+                    raise FeedError("gateway-current-bars-refused")
+                self._check_connection()
+                PROCESS_LIMITER.reserve()
+                ret, quotes = self._context.get_market_snapshot(["US..SPX"])
+                quote_received = server_now_ns()
+                if ret != RET_OK:
+                    raise FeedError("gateway-current-quote-refused")
+                self._check_connection()
+                return SpxCurrentSample(
+                    tuple(bars.to_dict(orient="records")),
+                    tuple(quotes.to_dict(orient="records")),
+                    bar_received,
+                    quote_received,
+                )
+            except FeedError:
+                raise
+            except Exception:
+                raise FeedError("gateway-stream-failed") from None
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            self._subscribed = False
+            self._stream_ended = True

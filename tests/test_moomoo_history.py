@@ -341,7 +341,7 @@ def test_invalid_ohlc_and_symbol_rejected() -> None:
         )
 
 
-def test_redaction_and_clean_gateway_close() -> None:
+def test_redaction_and_clean_gateway_close(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"
     redacted = redact_reason(f"auth failed for key={secret}\nextra line", secret=secret)
     assert secret not in redacted
@@ -356,6 +356,12 @@ def test_redaction_and_clean_gateway_close() -> None:
         def close(self) -> None:
             self.closed = True
 
+    cleared = []
+    monkeypatch.setitem(
+        sys.modules,
+        "moomoo",
+        SimpleNamespace(SysConfig=SimpleNamespace(set_token=cleared.append)),
+    )
     gw = MoomooHistoryGateway(load_config())
     fake_ctx = _FakeCtx()
     gw._context = fake_ctx
@@ -364,6 +370,7 @@ def test_redaction_and_clean_gateway_close() -> None:
     assert fake_ctx.closed is True
     assert gw._context is None
     assert gw._token_set is False
+    assert cleared == [None]
 
 
 def test_history_sdk_request_uses_only_fixed_read_only_parameters(

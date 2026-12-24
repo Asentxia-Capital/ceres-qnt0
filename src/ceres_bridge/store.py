@@ -114,6 +114,7 @@ class Published[PayloadT]:
     evidence_cutoff_utc: int | None = None
     market_generation: int = 0
     allow_historical_sources: bool = False
+    live_spx_evidence: object | None = None
 
 
 @dataclass(frozen=True)
@@ -599,6 +600,13 @@ class BridgeStore:
         self._max_storage_probe_age_ns = max_storage_probe_age_ns
         self._lock = Lock()
         self._snapshot = _StoreSnapshot()
+        self._spx_initial_admission_open = True
+        self._sentinel_generation = 0
+        self._live_spx_probe_lock = Lock()
+        self._live_spx_probe_inflight = False
+        self._live_spx_cached_proof = None
+        self._live_spx_verified_at = None
+        self._live_spx_cached_issue = None
         self._next_plan_refresh_id: int = 0
         self._latest_published_plan_refresh_id: int = 0
         self._latest_published_plan_as_of_utc: int | None = None
@@ -961,8 +969,15 @@ class BridgeStore:
             )
             return True
 
+    @property
+    def sentinel_generation(self) -> int:
+        with self._lock:
+            return self._sentinel_generation
+
     def set_sentinel(self, status: SentinelName) -> None:
         with self._lock:
+            self._sentinel_generation += 1
+            self._spx_initial_admission_open = False
             is_non_green = status != "GREEN"
             self._swap_snapshot_locked(
                 replace(
@@ -1750,12 +1765,192 @@ class BridgeStore:
         )
         return frame
 
+    def publish_verified_spx_stream(
+        self,
+        *,
+        spot: AdmittedObservation,
+        spot_record: StorageRecord,
+        committed_bars: tuple[AdmittedObservation, ...],
+        bar_records: tuple[StorageRecord, ...],
+        reader: DuckDBHistoryReader,
+        evidence_cutoff_utc: int,
+        expected_sentinel_generation: int | None = None,
+    ) -> SpxStateFrame:
+        """Atomically bind current spot and completed bars to committed evidence.
+
+        No caller-supplied price, source clock or GREEN override is accepted.
+        Storage work precedes the snapshot fence; invalidation preempts it.
+        """
+        from ceres_features.models import IndexLevelObservation
+
+        from .spx_stream import committed_spot_evidence
+
+        with self._lock:
+            if (
+                expected_sentinel_generation is not None
+                and expected_sentinel_generation != self._sentinel_generation
+            ):
+                raise FeatureIntegrityError("sentinel generation changed")
+            before = self._snapshot
+            entitlements, policy = self._entitlements, self._purpose_policy
+        now = _read_clock(self.now_ns)
+        bootstrap = (
+            self._spx_initial_admission_open
+            and before.sentinel == "UNKNOWN"
+            and before.frame is None
+        )
+        if before.sentinel != "GREEN" and not bootstrap:
+            raise FeatureIntegrityError("sentinel-not-green")
+        sources = (
+            SourceInput(spot.stream.source, "SPX", spot.entitlement_policy, "live"),
+        )
+        require_display_inputs(sources, entitlements, policy, now, compute=True)
+        proof = committed_spot_evidence(
+            spot, spot_record, bar_records, reader, evidence_cutoff_utc, now
+        )
+        if not _source_is_live(spot.event_time_utc, clock=self.now_ns):
+            raise FeatureIntegrityError("stale-feed")
+        bars = _published_bars_from_observations(
+            committed_bars,
+            bar_records,
+            sources=sources,
+            reader=reader,
+            evidence_cutoff_utc=evidence_cutoff_utc,
+            registry=before.registry,
+            market_generation=before.market_generation + 1,
+        )
+        if any(obs.stream.source != spot.stream.source for obs in committed_bars):
+            raise FeatureIntegrityError("spot/bar source mismatch")
+        if not isinstance(spot.body, IndexLevelObservation):
+            raise FeatureIntegrityError("spot body mismatch")
+        frame = compose_spx_state(
+            bars=bars.bars,
+            as_of_utc=evidence_cutoff_utc,
+            source_time_utc=spot.event_time_utc,
+            correlation_id=spot.correlation_id,
+            sentinel="GREEN",
+            spx_price=spot.body.level,
+            price_origin="live-alerting-only",
+        )
+        if proof.issue(_read_clock(self.now_ns)) is not None:
+            raise FeatureIntegrityError("provenance-unverified")
+        with self._lock:
+            if (
+                self._snapshot is not before
+                or self._entitlements is not entitlements
+                or self._purpose_policy is not policy
+            ):
+                raise FeatureIntegrityError("live publication superseded")
+            require_display_inputs(
+                sources, entitlements, policy, _read_clock(self.now_ns), compute=True
+            )
+            if not _source_is_live(spot.event_time_utc, clock=self.now_ns):
+                raise FeatureIntegrityError("stale-feed")
+            published = Published(
+                frame,
+                sources,
+                reader,
+                evidence_cutoff_utc,
+                before.market_generation + 1,
+                False,
+                proof,
+            )
+            with self._live_spx_probe_lock:
+                self._live_spx_cached_proof = proof
+                self._live_spx_verified_at = _read_clock(self.now_ns)
+                self._live_spx_cached_issue = None
+            self._spx_initial_admission_open = False
+            self._swap_snapshot_locked(
+                replace(
+                    before,
+                    sentinel="GREEN",
+                    revision=before.revision + 1,
+                    market_generation=before.market_generation + 1,
+                    frame=published,
+                    bars=bars,
+                ),
+                changed_sections=("spx_state",),
+            )
+            targets = list(self._subscribers)
+        for subscriber in targets:
+            _enqueue(subscriber, published)
+        return frame
+
+    def _live_spx_issue(
+        self, published: Published[SpxStateFrame], now: int
+    ) -> str | None:
+        """Bounded single-flight proof refresh; never block the socket event loop."""
+        if published.live_spx_evidence is None:
+            return None
+        from .spx_stream import SpxStreamEvidence
+
+        proof = published.live_spx_evidence
+        if not isinstance(proof, SpxStreamEvidence):
+            return "provenance-unverified"
+        with self._live_spx_probe_lock:
+            if (
+                self._live_spx_cached_proof is not proof
+                or self._live_spx_verified_at is None
+            ):
+                return "provenance-unverified"
+            age = now - self._live_spx_verified_at
+            if age < 0:
+                return "clock-skew"
+            if (
+                age >= self._storage_probe_interval_ns
+                and not self._live_spx_probe_inflight
+            ):
+                self._live_spx_probe_inflight = True
+
+                def probe():
+                    issue = proof.issue(now)
+                    with self._live_spx_probe_lock:
+                        self._live_spx_probe_inflight = False
+                        if self._live_spx_cached_proof is proof:
+                            self._live_spx_cached_issue = issue
+                            self._live_spx_verified_at = now
+                    if issue is not None:
+                        # Notify existing views as well as refusing later reads.
+                        # Do not hold the probe lock while acquiring the store lock.
+                        with self._lock:
+                            current = self._snapshot
+                            if (
+                                current.frame is not None
+                                and current.frame.live_spx_evidence is proof
+                            ):
+                                reason = (
+                                    "evidence-superseded"
+                                    if issue == "evidence-superseded"
+                                    else "provenance-unverified"
+                                )
+                                self._swap_snapshot_locked(
+                                    replace(current, revision=current.revision + 1),
+                                    changed_sections=("spx_state",),
+                                    kind="invalidation",
+                                    reason=reason,
+                                    preempt=True,
+                                )
+
+                Thread(target=probe, daemon=True).start()
+            if age > self._max_storage_probe_age_ns:
+                return "storage-probe-delayed"
+            return self._live_spx_cached_issue
+
     def frame(self) -> SpxStateFrame | None:
         """Return the snapshot only while Sentinel is GREEN and the source is live."""
         with self._lock:
             snap = self._snapshot
         if snap.sentinel != "GREEN" or snap.frame is None:
             return None
+        if not self._can_display(snap.frame.sources) or not _source_is_live(
+            snap.frame.payload.source_time_utc, clock=self.now_ns
+        ):
+            return None
+        if self._live_spx_issue(snap.frame, _read_clock(self.now_ns)) is not None:
+            return None
+        with self._lock:
+            if self._snapshot is not snap:
+                return None
         if not self._can_display(snap.frame.sources) or not _source_is_live(
             snap.frame.payload.source_time_utc, clock=self.now_ns
         ):
@@ -1768,6 +1963,13 @@ class BridgeStore:
             sentinel = self._snapshot.sentinel
         if sentinel != "GREEN":
             return False
+        if self._live_spx_issue(frame, _read_clock(self.now_ns)) is not None:
+            return False
+        with self._lock:
+            if frame.live_spx_evidence is not None and (
+                self._snapshot.sentinel != "GREEN" or self._snapshot.frame is not frame
+            ):
+                return False
         return self._can_display(frame.sources) and _source_is_live(
             frame.payload.source_time_utc, clock=self.now_ns
         )
@@ -2109,6 +2311,12 @@ class BridgeStore:
         ``"storage-probe-delayed"`` when an in-flight probe for the active plan
         exceeds ``max_storage_probe_age_ns``.
         """
+        with self._lock:
+            live_frame = self._snapshot.frame
+        if live_frame is not None and live_frame.live_spx_evidence is not None:
+            live_issue = self._live_spx_issue(live_frame, _read_clock(self.now_ns))
+            if live_issue is not None:
+                return live_issue
         wait_event: Event | None = None
         probed_plan: Published[PlanEvidence] | None = None
         my_token = 0
@@ -2388,6 +2596,19 @@ class BridgeStore:
         plan_sec, plan_dls, evidence_summary = self._build_plan_section_v2(
             snap, entitlements, policy, pre_now
         )
+        if snap.frame is not None and snap.frame.live_spx_evidence is not None:
+            from .spx_stream import SpxStreamEvidence
+
+            proof = snap.frame.live_spx_evidence
+            if isinstance(proof, SpxStreamEvidence) and plan_sec.status != "ok":
+                evidence_summary = EvidenceSummaryV2(
+                    evidence_cutoff_utc=proof.cutoff,
+                    record_count=len(proof.bar_records) + 1,
+                    records_sha256=proof.records_sha256,
+                    sources=tuple(
+                        sorted({source.source for source in snap.frame.sources})
+                    ),
+                )
 
         # Final lock check: fail closed if any store state or policy changed.
         with self._lock:
@@ -2695,6 +2916,23 @@ class BridgeStore:
             )
         gen = pub.market_generation
         prov = ViewProvenanceState(status="not-applicable")
+        if pub.live_spx_evidence is not None:
+            issue = self._live_spx_issue(pub, now)
+            if issue is not None:
+                return (
+                    SpxStateSectionV2(
+                        status="refused",
+                        reason="provenance-unverified",
+                        generation=gen,
+                        as_of_utc=now,
+                        authorization=ViewAuthState(status="not-applicable"),
+                        provenance=ViewProvenanceState(
+                            status="unverified", reason="provenance-unverified"
+                        ),
+                    ),
+                    empty_dls,
+                )
+            prov = ViewProvenanceState(status="committed-storage")
         if snap.sentinel != "GREEN":
             return (
                 SpxStateSectionV2(

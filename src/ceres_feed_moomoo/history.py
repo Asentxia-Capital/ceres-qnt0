@@ -9,10 +9,11 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -154,6 +155,9 @@ class ParsedKlineBar:
     volume: Decimal
     is_forming: bool
     origin: Literal["moomoo", "synthetic-live"] = "moomoo"
+    source_fields: Mapping[str, object] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -230,6 +234,7 @@ def decode_spx_kline_bar(
         close=close_p,
         volume=volume,
         is_forming=end_ns > now_utc_ns,
+        source_fields=MappingProxyType(dict(row)),
     )
 
 
@@ -256,6 +261,7 @@ def fetch_completed_spx_5m_bars(
     page_size: int = 100,
     stamp: BarStampMode = "bar-end",
     limiter: SnapshotLimiter | None = PROCESS_LIMITER,
+    receipt_clock: Callable[[], int] | None = None,
 ) -> HistoryFetchResult:
     """Fetch paginated K_5M bars, applying end-date bump and excluding forming bars."""
     if start_date > end_date:
@@ -285,13 +291,21 @@ def fetch_completed_spx_5m_bars(
             max_count=page_size,
             page_req_key=page_key,
         )
-        received_ns = max(now_ns, server_now_ns()) if now_utc_ns is None else now_ns
+        if len(rows) > page_size:
+            raise FeedError("history-page-row-bound-exceeded")
+        received_ns = (
+            receipt_clock()
+            if receipt_clock is not None
+            else max(now_ns, server_now_ns())
+            if now_utc_ns is None
+            else now_ns
+        )
         pages += 1
         raw_count += len(rows)
         for row in rows:
             parsed = decode_spx_kline_bar(
                 row,
-                now_utc_ns=now_ns,
+                now_utc_ns=received_ns if receipt_clock is not None else now_ns,
                 received_time_utc=received_ns,
                 stamp=stamp,
                 expected_code=code,
