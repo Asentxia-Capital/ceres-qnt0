@@ -118,3 +118,9 @@ Squash-merged into `main` as `b2028298a3e3658ef0e8479ce81db40a87a7e51a` from `e9
 - **Merged through Dec 17, 2026:** R4 value-body storage (`7fc1eff`, SQLite `user_version 3`), T1 ThetaData FREE EOD (`0ed3863`), U1 Unusual Whales fail-closed client (`9f1aebd`), R1 registry calendar history back to 2023-06-01 (`3427370`), M1–M3 daily movers / flow join / advisory plans (`ec11aaf`, `10878bb`, `c24fa47`), L1 Moomoo live feed with App Key (`7e9c52f`, RTH live diagnostic still pending), and `ceres_bridge` loopback read-only SPXW 0DTE cockpit API (`ee48737`).
 - **Open / Unmerged items:** PR #39 (Dependabot Python bumps, separate review); unmerged remote branch `origin/feat/ceres-adk-quant-assistant` (`ad743da`, preserved for separate review before Task 9); R1 holiday TODOs in `docs/r1-registry-calendar.md`; Moomoo RTH live diagnostic and live entitlement resolution remain pending.
 - **Pre-R4 rollback note:** R4 added a nullable body-checksum column in SQLite `user_version 3`; rolling back code prior to R4 (`7fc1eff`) requires restoring a pre-upgrade SQLite v2 backup.
+
+- SQLite-only milestone: a 20 ms read-only busy timeout precedes schema validation; persistent contention still raises BusyError.
+- Scope: storage_sqlite.py, two contention regressions in test_p1_storage.py, and this five-line handoff; unrelated cockpit/provider changes are excluded.
+- Independent review: no blocking integrity defect; transient-test timeout is enlarged only for scheduling slack. Actual WAL contention, Windows and end-to-end latency remain unverified.
+- Isolated current-main verification: 93 storage tests, Ruff lint/format, SQLite guard and schema checks passed; the production-wait regression fails on unchanged main.
+- Isolated full suite: 2,824 passed, four warnings. Next gate: owner approval before publishing the scoped PR; require green CI and merge verification before any next milestone. No push or live activation.

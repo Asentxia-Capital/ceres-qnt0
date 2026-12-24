@@ -39,6 +39,7 @@ LEDGER_TABLES: dict[LedgerKind, str] = {
 }
 NANOSECOND_ADAPTER = TypeAdapter(NanosecondTimestamp)
 STORAGE_SCHEMA_VERSION = 3
+_READ_BUSY_TIMEOUT_MS = 20
 SegmentIndexRow = tuple[str, int, int, str | None]
 LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +75,9 @@ class SqliteStorage:
         try:
             self.connection = apsw.Connection(str(self.path), flags=flags)
             if read_only:
+                # Brief contention must not turn a valid read into an immediate
+                # provenance refusal; persistent locks still fail closed.
+                self.connection.set_busy_timeout(_READ_BUSY_TIMEOUT_MS)
                 self._reject_newer_read_only_schema()
             if not read_only:
                 self._configure_connection()

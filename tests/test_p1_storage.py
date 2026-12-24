@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import apsw
 import jsonschema
@@ -39,6 +42,53 @@ P1_STORAGE_05 = pytest.mark.__getattr__("P1-STORAGE-05")
 AS_OF = 1_704_067_200_000_000_000
 STORE_TIME = AS_OF + 10
 SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def test_read_only_connection_waits_for_short_sqlite_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Allow CI scheduling slack here; the persistent-lock test below exercises
+    # the unmodified production timeout and refusal behavior.
+    monkeypatch.setattr("ceres_contracts.storage_sqlite._READ_BUSY_TIMEOUT_MS", 1000)
+    path = tmp_path / "contended.sqlite3"
+    writer = apsw.Connection(str(path))
+    writer.execute("PRAGMA journal_mode=DELETE")
+    writer.execute("CREATE TABLE marker (value INTEGER)")
+    writer.execute("BEGIN EXCLUSIVE")
+    started = Event()
+
+    def read_schema() -> int:
+        started.set()
+        with SqliteStorage(path, read_only=True) as reader:
+            return int(next(reader.connection.execute("PRAGMA user_version"))[0])
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(read_schema)
+            assert started.wait(timeout=1)
+            time.sleep(0.005)
+            assert not result.done(), "read must still be waiting on the lock"
+            writer.execute("ROLLBACK")
+            assert result.result(timeout=2) == 0
+    finally:
+        writer.close()
+
+
+def test_read_only_connection_refuses_persistent_sqlite_lock(tmp_path: Path) -> None:
+    path = tmp_path / "locked.sqlite3"
+    writer = apsw.Connection(str(path))
+    writer.execute("PRAGMA journal_mode=DELETE")
+    writer.execute("CREATE TABLE marker (value INTEGER)")
+    writer.execute("BEGIN EXCLUSIVE")
+    started = time.monotonic()
+    try:
+        with pytest.raises(apsw.BusyError):
+            SqliteStorage(path, read_only=True)
+        elapsed = time.monotonic() - started
+        assert 0.01 <= elapsed < 2
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
 
 
 def load_fixture(name: str) -> dict[str, object]:
