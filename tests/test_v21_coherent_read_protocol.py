@@ -1842,25 +1842,44 @@ def test_ws_mid_build_invalidation_non_restoration_overflow_and_send_timeout(
             orig_wait = store.wait_v2_notice
             consumer_gate = threading.Event()
             consumer_gate.set()
+            consumer_parked = threading.Event()
+            target_sub = None
 
             def gated_wait(sub, timeout=0.25):
-                consumer_gate.wait(timeout=3.0)
+                if sub is target_sub and not consumer_gate.is_set():
+                    consumer_parked.set()
+                    assert consumer_gate.wait(timeout=3.0)
                 return orig_wait(sub, timeout)
 
             monkeypatch.setattr(store, "wait_v2_notice", gated_wait)
+            with store._lock:
+                previous_subs = tuple(store._v2_subscribers)
             async with websockets.connect(
                 f"ws://127.0.0.1:{port}/v2/stream",
                 origin=origin,
                 additional_headers=headers,
             ) as ws:
                 _ = await asyncio.wait_for(ws.recv(), timeout=3.0)
+                with store._lock:
+                    current_subs = [
+                        sub
+                        for sub in store._v2_subscribers
+                        if all(sub is not previous for previous in previous_subs)
+                    ]
+                assert len(current_subs) == 1
+                target_sub = current_subs[0]
                 for _attempt in range(3):
+                    burst_registries = [load_registry() for _ in range(4)]
+                    consumer_parked.clear()
                     consumer_gate.clear()
-                    # Ensure subscriber is parked at the gate before bursting writes.
-                    await asyncio.sleep(0.06)
-                    for _ in range(4):
-                        store.set_registry(load_registry())
-                    consumer_gate.set()
+                    try:
+                        # Acknowledge this subscriber actually reached the gate;
+                        # a sleep cannot prove its previous wait has returned.
+                        assert await asyncio.to_thread(consumer_parked.wait, 3.0)
+                        for registry in burst_registries:
+                            store.set_registry(registry)
+                    finally:
+                        consumer_gate.set()
                     env = ViewEnvelope.model_validate_json(
                         await asyncio.wait_for(ws.recv(), timeout=3.0)
                     )
