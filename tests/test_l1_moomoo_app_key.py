@@ -109,6 +109,9 @@ class FakeSysConfig:
         self.calls: list[str] = []
         self.token = ""
 
+    def get_token(self):
+        return self.token
+
     def set_token(self, token):
         self.calls.append("<cleared>" if not token else "<set>")
         self.token = token or ""
@@ -125,6 +128,7 @@ def install_fake_sdk(monkeypatch, events, *, fail_snapshot=False, real_token=Fal
 
     class Context:
         def __init__(self, **kwargs):
+            assert kwargs["is_async_connect"] is True
             events.append(("open", config.token if real_token else bool(config.token)))
 
         def set_sync_query_connect_timeout(self, timeout):

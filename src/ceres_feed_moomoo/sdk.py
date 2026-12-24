@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from threading import Lock, RLock
 
-from .app_key import load_app_key
+from .app_key import APP_KEY_VARIABLE, load_app_key
 from .models import FeedConfig, FeedError
+
+# SysConfig tokens are process-global. CERES quote sessions must not overwrite
+# another session's key or clear it while that session is still connected.
+_SESSION_LOCK = Lock()
+_SESSION_POISONED = False
 
 
 class _SdkGateway:
@@ -22,38 +29,62 @@ class _SdkGateway:
         self._key_loader = key_loader
         self._context = None
         self._token_set = False
+        self._owns_session = False
+        self._operation_lock = RLock()
+
+    def _acquire_session(self) -> None:
+        if self._owns_session:
+            return
+        if not _SESSION_LOCK.acquire(blocking=False):
+            raise FeedError("gateway-session-busy")
+        if _SESSION_POISONED:
+            _SESSION_LOCK.release()
+            raise FeedError("gateway-session-restart-required")
+        self._owns_session = True
 
     def _apply_app_key(self, sys_config: object) -> None:
-        if self._app_key_file is None:
+        key = os.environ.get(APP_KEY_VARIABLE)
+        if key is not None and key.strip():
+            key = key.strip()
+        elif self._app_key_file is not None:
+            key = self._key_loader(self._app_key_file)
+        else:
             return
-        # Re-read on every new connection; failures name the file, never the value.
-        key = self._key_loader(self._app_key_file)
         try:
+            # Treat a failed setter as potentially having changed global state.
+            self._token_set = True
             sys_config.set_token(key)
         finally:
             del key
-        self._token_set = True
 
     def _clear_app_key(self) -> None:
+        global _SESSION_POISONED
         if not self._token_set:
             return
-        self._token_set = False
         try:
             from moomoo import SysConfig
 
             SysConfig.set_token(None)
         except Exception:
-            pass
+            _SESSION_POISONED = True
+            raise FeedError("gateway-token-cleanup-failed") from None
+        finally:
+            self._token_set = False
 
-    def snapshot(self, codes: tuple[str, ...]) -> Sequence[Mapping[str, object]]:
-        try:
-            # Suppress SDK payload logging, including background callbacks.
-            logging.getLogger("FTFileLog").disabled = True
-            logging.getLogger("FTConsoleLog").disabled = True
-            from moomoo import RET_OK, OpenQuoteContext
+    def _ensure_context(self) -> object:
+        with self._operation_lock:
+            if self._context is not None:
+                return self._context
+            self._acquire_session()
+            try:
+                logging.getLogger("FTFileLog").disabled = True
+                logging.getLogger("FTConsoleLog").disabled = True
+                from moomoo import OpenQuoteContext, SysConfig
 
-            if self._context is None:
-                if self._app_key_file is not None:
+                if SysConfig.get_token():
+                    raise FeedError("gateway-unmanaged-token")
+
+                if self._app_key_file is not None or os.environ.get(APP_KEY_VARIABLE):
                     from moomoo import SysConfig
 
                     self._apply_app_key(SysConfig)
@@ -65,23 +96,81 @@ class _SdkGateway:
                 self._context.set_sync_query_connect_timeout(
                     self._config.connect_timeout_seconds
                 )
-            result, frame = self._context.get_market_snapshot(list(codes))
-            if result != RET_OK:
-                raise FeedError("gateway-request-failed")
-            return frame.to_dict(orient="records")
-        except FeedError:
-            raise
-        except Exception:
-            raise FeedError("gateway-request-failed") from None
+                return self._context
+            except FeedError:
+                self.close()
+                raise
+            except Exception:
+                self.close()
+                raise FeedError("gateway-connect-failed") from None
+
+    def snapshot(self, codes: tuple[str, ...]) -> Sequence[Mapping[str, object]]:
+        with self._operation_lock:
+            try:
+                from moomoo import RET_OK
+
+                self._ensure_context()
+                result, frame = self._context.get_market_snapshot(list(codes))
+                if result != RET_OK:
+                    raise FeedError("gateway-request-failed")
+                return frame.to_dict(orient="records")
+            except FeedError:
+                raise
+            except Exception:
+                raise FeedError("gateway-request-failed") from None
 
     def close(self) -> None:
-        try:
-            if self._context is not None:
+        with self._operation_lock:
+            global _SESSION_POISONED
+            try:
+                if self._context is not None:
+                    try:
+                        self._context.close()
+                    except Exception:
+                        # An unconfirmed close may leave a context using the global key.
+                        _SESSION_POISONED = True
+                        raise FeedError("gateway-close-failed") from None
+                    finally:
+                        self._context = None
+            finally:
                 try:
-                    self._context.close()
-                except Exception:
-                    raise FeedError("gateway-close-failed") from None
+                    self._clear_app_key()
                 finally:
-                    self._context = None
-        finally:
-            self._clear_app_key()
+                    if self._owns_session:
+                        self._owns_session = False
+                        _SESSION_LOCK.release()
+
+
+class MoomooHistoryGateway(_SdkGateway):
+    """Quote-only history shares the bounded credential/session lifecycle."""
+
+    def history_kline(
+        self,
+        code: str,
+        *,
+        start: str,
+        end: str,
+        max_count: int,
+        page_req_key: object | None = None,
+    ) -> tuple[Sequence[Mapping[str, object]], object | None]:
+        with self._operation_lock:
+            try:
+                from moomoo import RET_OK  # type: ignore[import-untyped]
+
+                self._ensure_context()
+                result, frame, next_key = self._context.request_history_kline(  # type: ignore[attr-defined]
+                    code,
+                    start=start,
+                    end=end,
+                    ktype="K_5M",
+                    autype="None",
+                    max_count=max_count,
+                    page_req_key=page_req_key,
+                )
+                if result != RET_OK:
+                    raise FeedError("gateway-history-failed")
+                return frame.to_dict(orient="records"), next_key
+            except FeedError:
+                raise
+            except Exception:
+                raise FeedError("gateway-history-failed") from None
