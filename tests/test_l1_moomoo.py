@@ -610,6 +610,9 @@ def test_sdk_gateway_touches_only_allowlisted_context_methods():
     assert used == {
         "get_market_snapshot",
         "request_history_kline",
+        "subscribe",
+        "get_cur_kline",
+        "get_sync_conn_id",
         "set_sync_query_connect_timeout",
         "close",
     }
