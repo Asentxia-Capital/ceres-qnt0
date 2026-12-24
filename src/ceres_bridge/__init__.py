@@ -3,7 +3,14 @@
 from .app import LoopbackSessionConfig, assert_loopback_host, create_app, serve
 from .governance import SourceInput
 from .plan_evidence import PlanEvidence
-from .protocol_v2 import V2StreamReceiver, ViewDeltaV2, ViewEnvelope, ViewSnapshotV2
+from .protocol_v2 import (
+    OhlcvBarV2,
+    SpxBarsResponseV2,
+    V2StreamReceiver,
+    ViewDeltaV2,
+    ViewEnvelope,
+    ViewSnapshotV2,
+)
 from .publisher import (
     PlanStreamSpec,
     SpxwPlanStreams,
@@ -19,9 +26,11 @@ from .verifier import verify_spxw_plan_evidence
 __all__ = [
     "BridgeStore",
     "LoopbackSessionConfig",
+    "OhlcvBarV2",
     "PlanEvidence",
     "PlanStreamSpec",
     "SourceInput",
+    "SpxBarsResponseV2",
     "SpxwPlanStreams",
     "SpxwViewBundle",
     "V2StreamReceiver",

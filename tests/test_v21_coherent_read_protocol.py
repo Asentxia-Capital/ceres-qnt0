@@ -768,6 +768,57 @@ def test_producer_to_http_v2_bundle_coherent_and_exact_strings(tmp_path: Path) -
     assert len(snap.spxw_ladder.payload.rungs) == 2
 
 
+def test_failed_bar_preparation_preserves_snapshot_and_replay_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copy import deepcopy
+
+    from ceres_bridge import store as bridge_store
+    from ceres_features.models import FeatureIntegrityError
+
+    clock = _Clock(NOW)
+    ents = _entitlements()
+    policy = _purpose_policy(ents)
+    root = tmp_path / "atomic-bars"
+    _write_synthetic_silver(root, ents)
+    reader = DuckDBHistoryReader(StorageLayout(root))
+    store = _make_store(clock, ents, policy)
+    bundle = build_spxw_view_bundle(
+        reader=reader,
+        replay_engine=_make_engine(),
+        streams=_streams(),
+        entitlements=ents,
+        purpose_policy=policy,
+        sentinel_request_factory=_sentinel_factory,
+        as_of_utc=NOW,
+        right="call",
+        clock=clock,
+    )
+    fields = (
+        "_plan_revision_session",
+        "_plan_revisions",
+        "_plan_stream_sequences",
+        "_latest_published_plan_as_of_utc",
+        "_latest_published_plan_refresh_id",
+    )
+    before = {name: deepcopy(getattr(store, name)) for name in fields}
+    snapshot = store._snapshot
+
+    def refuse(*args, **kwargs):
+        raise FeatureIntegrityError("synthetic bar validation failure")
+
+    monkeypatch.setattr(bridge_store, "_published_bars_from_observations", refuse)
+    with pytest.raises(FeatureIntegrityError, match="bar validation failure"):
+        store.publish_view_bundle(
+            bundle.evidence,
+            reader=reader,
+            as_of_utc=NOW,
+            stream_windows=bundle.stream_windows,
+        )
+    assert store._snapshot is snapshot
+    assert {name: getattr(store, name) for name in fields} == before
+
+
 def test_mandatory_four_stream_storage_check_on_bundle_publish(tmp_path: Path) -> None:
     clock = _Clock(NOW)
     ents = _entitlements()
@@ -947,9 +998,20 @@ def test_swapped_bars_quotes_and_extra_strike_refused(tmp_path: Path) -> None:
         )
     # Sanity check: canonical bundle succeeds.
     frame_check, _ = derive_spx_state_from_evidence(
-        bundle.evidence, verified, as_of_utc=NOW
+        bundle.evidence, verified, registry=load_registry(), as_of_utc=NOW
     )
     assert frame_check == bundle.frame
+    opening = tuple(item.body for item in bundle.evidence.bars[:3])
+    assert frame_check.levels.orb_high == max(bar.high.value for bar in opening)
+    assert frame_check.levels.orb_low == min(bar.low.value for bar in opening)
+    assert frame_check.levels.orb_width == (
+        frame_check.levels.orb_high - frame_check.levels.orb_low
+    )
+    assert frame_check.breakout_state in {0, 1, 2, 3}
+    # Today's admitted stream cannot establish complete prior sessions.
+    assert frame_check.levels.prior_day is None
+    assert frame_check.levels.noise_upper is None
+    assert frame_check.levels.noise_lower is None
     assert store.market_generation == 0
 
 

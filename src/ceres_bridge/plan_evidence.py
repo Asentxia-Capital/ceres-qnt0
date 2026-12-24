@@ -8,6 +8,8 @@ from typing import Literal
 
 from ceres_contracts.contracts import Bar
 from ceres_contracts.storage_contracts import StorageRecord
+from ceres_features.bindings import FeatureBindings
+from ceres_features.config import StreamCapability
 from ceres_features.models import (
     AdmittedObservation,
     FeatureIntegrityError,
@@ -15,7 +17,15 @@ from ceres_features.models import (
     OptionQuoteObservation,
     RateObservation,
 )
-from ceres_features.price_structure import true_ranges, wilder_atr
+from ceres_features.price_structure import (
+    PriceInputs,
+    PriceStructureConfig,
+    SegmentedBars,
+    segment_bars,
+    swings_and_breakouts,
+    true_ranges,
+    wilder_atr,
+)
 from ceres_features.watermark import (
     require_committed_provenance,
     resolve_committed_body,
@@ -36,6 +46,16 @@ _BAR_NS = 300 * _SECOND
 _ATR_PERIOD = 14
 _MAX_RATE_AGE_NS = 7 * 86400 * _SECOND
 RATE_CONVENTION = "annual-continuous-act-365f"
+# Completed five-minute context: 15-minute opening range, causal 2/2 pivots,
+# ATR(14), 0.1 ATR close buffer and the existing three-bar reclaim rule.
+DESK_STRUCTURE_CONFIG = PriceStructureConfig(
+    atr_period=14,
+    atr_fast_period=7,
+    atr_slow_period=21,
+    orb_bars=3,
+    bar_duration_ns=_BAR_NS,
+    buffer_atr_mult=Decimal("0.1"),
+)
 
 
 @dataclass(frozen=True)
@@ -239,10 +259,59 @@ def _live_sources(
     )
 
 
+def _desk_structure(
+    observations: tuple[AdmittedObservation, ...], registry: Registry, as_of_utc: int
+) -> tuple[SegmentedBars, int | None]:
+    """Session references and causal breakout from the visible admitted prefix."""
+    if not observations:
+        raise PlanEvidenceRefusal("levels-unavailable")
+    segmented = segment_bars(
+        PriceInputs(
+            as_of_utc=as_of_utc,
+            observations=observations,
+            capability=StreamCapability(
+                stream=observations[0].stream, max_age_ns=_BAR_NS
+            ),
+            config=DESK_STRUCTURE_CONFIG,
+        ),
+        FeatureBindings(registry),
+    )
+    if segmented.blocked_status is not None or not segmented.bars:
+        raise PlanEvidenceRefusal("levels-unavailable")
+    latest = segmented.bars[-1]
+    if (
+        latest.session_date != segmented.current_date
+        or as_of_utc >= latest.session_end_utc
+    ):
+        raise PlanEvidenceRefusal("levels-unavailable")
+    breakout = next(
+        feature
+        for feature in swings_and_breakouts(segmented).features
+        if feature.name == "price.breakout_state"
+    )
+    code = int(breakout.value) if breakout.value is not None else None
+    # A completed ORB is a fixed session reference, valid through that RTH
+    # session only. This does not extend the five-minute breakout budget or
+    # the independently verified spot/option quote freshness requirements.
+    opening = segmented.bars[: DESK_STRUCTURE_CONFIG.orb_bars]
+    orb_age = segmented.bars[-1].session_end_utc - max(
+        item.observation.event_time_utc for item in opening
+    )
+    session_levels = segmented.model_copy(
+        update={
+            "capability": segmented.capability.model_copy(
+                update={"max_age_ns": max(1, orb_age)}
+            )
+        }
+    )
+    return session_levels, code
+
+
 def derive_spx_state_from_evidence(
     evidence: PlanEvidence,
     verified: SpxwIntradayInputs,
     *,
+    registry: Registry,
     as_of_utc: int,
     sentinel: SentinelName = "GREEN",
 ) -> tuple[SpxStateFrame, tuple[SourceInput, ...]]:
@@ -251,6 +320,7 @@ def derive_spx_state_from_evidence(
     if not all(isinstance(bar, Bar) for bar in bars):
         raise PlanEvidenceRefusal("evidence-type-mismatch")
     typed_bars = tuple(bar for bar in bars if isinstance(bar, Bar))
+    session_levels, code = _desk_structure(evidence.bars, registry, as_of_utc)
     frame = compose_spx_state(
         bars=typed_bars,
         as_of_utc=as_of_utc,
@@ -259,6 +329,8 @@ def derive_spx_state_from_evidence(
         sentinel=sentinel,
         spx_price=verified.spot,
         price_origin="live-alerting-only",
+        segmented=session_levels,
+        breakout_code=code,
     )
     frame_sources = _live_sources((evidence.spot, *evidence.bars))
     return frame, frame_sources

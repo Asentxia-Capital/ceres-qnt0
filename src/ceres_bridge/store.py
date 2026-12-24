@@ -16,8 +16,17 @@ from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     PurposePolicyExtension,
 )
+from ceres_contracts.storage_contracts import StorageRecord
 from ceres_contracts.storage_segments import DuckDBHistoryReader
-from ceres_features.models import AdmittedObservation, OptionQuoteObservation
+from ceres_features.models import (
+    AdmittedObservation,
+    FeatureIntegrityError,
+    OptionQuoteObservation,
+)
+from ceres_features.watermark import (
+    require_committed_provenance,
+    resolve_committed_body,
+)
 from ceres_guardian.models import WatchdogConfig, WatchdogObservation
 from ceres_guardian.watchdog import evaluate_watchdog
 from ceres_ranking.models import AdvisoryPlan
@@ -33,6 +42,7 @@ from ceres_registry.timeutil import (
     server_now_ns,
     source_clock_status,
 )
+from ceres_replay.models import canonical_payload_bytes
 
 from .governance import (
     SourceInput,
@@ -62,7 +72,9 @@ from .protocol_v2 import (
     AdvisoryPlanV2,
     EvidenceSummaryV2,
     HealthV2,
+    OhlcvBarV2,
     SectionName,
+    SpxBarsResponseV2,
     SpxStateSectionV2,
     SpxStateV2,
     SpxwLadderPayloadV2,
@@ -113,6 +125,126 @@ class _SuppressedPlan:
 
 
 @dataclass(frozen=True)
+class _PublishedBars:
+    bars: tuple[Bar, ...]
+    records: tuple[StorageRecord, ...]
+    sources: tuple[SourceInput, ...]
+    reader: DuckDBHistoryReader | None
+    evidence_cutoff_utc: int | None
+    records_sha256: str
+    market_generation: int
+
+
+def _published_bars_from_observations(
+    observations: tuple[AdmittedObservation, ...],
+    records: tuple[StorageRecord, ...],
+    *,
+    sources: tuple[SourceInput, ...] | None = None,
+    reader: DuckDBHistoryReader | None = None,
+    evidence_cutoff_utc: int | None = None,
+    registry: Registry | None = None,
+    market_generation: int,
+) -> _PublishedBars:
+    admitted = require_committed_provenance(observations)
+    if not admitted or len(admitted) != len(records):
+        raise ValueError("committed bars require matching non-empty records")
+    if reader is None or evidence_cutoff_utc is None:
+        raise ValueError("committed bars require a storage reader and evidence cutoff")
+    if registry is None:
+        raise FeatureIntegrityError("bar instrument registry is unavailable")
+    instrument = registry.select_instrument("SPX", evidence_cutoff_utc).document
+    # Existing normalized feeds use instrument:<canonical-symbol> aliases.
+    # Resolve their symbol from the trusted registry, never the supplied bar.
+    instrument_ids = {
+        instrument.instrument_id,
+        f"instrument:{instrument.canonical_symbol.lower()}",
+    }
+    bars: list[Bar] = []
+    for obs, rec in zip(admitted, records, strict=True):
+        if (
+            not obs.analysis_permitted
+            or obs.sentinel_status != "GREEN"
+            or obs.ingest_gap
+            or obs.certainty_multiplier <= 0
+        ):
+            raise FeatureIntegrityError("bar evidence is not admissible")
+        if not isinstance(obs.body, Bar):
+            raise ValueError("committed bar observation must carry Bar body")
+        if obs.body.instrument_id not in instrument_ids:
+            raise FeatureIntegrityError("bar instrument identity mismatch")
+        if (
+            obs.stream.record_type != rec.record_type
+            or rec.record_type != "bar"
+            or obs.revision != rec.revision
+            or obs.sequence_number != rec.sequence_number
+            or obs.event_time_utc != rec.event_time_utc
+            or obs.available_time_utc != rec.available_time_utc
+            or obs.correlation_id != rec.correlation_id
+            or obs.body.source != rec.source
+            or obs.body.sequence_number != rec.sequence_number
+            or obs.body.event_time_utc != rec.event_time_utc
+            or obs.body.available_time_utc != rec.available_time_utc
+        ):
+            raise FeatureIntegrityError("bar observation does not match record")
+        if obs.body.bar_id != rec.record_id or obs.record_id != rec.record_id:
+            raise ValueError("committed bar_id does not match record_id")
+        resolved = resolve_committed_body(rec, obs.body)
+        if resolved is None or resolved.provenance != "committed-storage":
+            raise ValueError("bar body is not committed-storage")
+        if (
+            rec.canonical_symbol != "SPX"
+            or obs.stream.canonical_symbol != "SPX"
+            or obs.stream.source != rec.source
+            or obs.entitlement_policy != rec.entitlement_policy
+            or rec.available_time_utc > evidence_cutoff_utc
+            or obs.body.end_time_utc > evidence_cutoff_utc
+        ):
+            raise ValueError("bar evidence does not match the SPX publication cutoff")
+        bars.append(obs.body)
+    issue = reader.verify_committed_records(
+        records, as_of_utc=evidence_cutoff_utc, verify_record_payloads=True
+    )
+    if issue is not None:
+        raise ValueError(issue)
+    durations = {bar.end_time_utc - bar.start_time_utc for bar in bars}
+    if len(durations) != 1 or min(durations) <= 0:
+        raise ValueError("historical bars require one positive duration")
+    bars.sort(key=lambda item: item.start_time_utc)
+    if any(
+        left.end_time_utc > right.start_time_utc
+        for left, right in zip(bars, bars[1:], strict=False)
+    ):
+        raise ValueError("historical bars must not overlap or repeat")
+    bar_sources = tuple(
+        dict.fromkeys(
+            (
+                *(sources or ()),
+                *(
+                    SourceInput(
+                        item.stream.source,
+                        item.stream.canonical_symbol,
+                        item.entitlement_policy,
+                        "live",
+                    )
+                    for item in admitted
+                ),
+            )
+        )
+    )
+    payload = [record.model_dump(mode="json") for record in records]
+    digest = hashlib.sha256(canonical_payload_bytes(payload)).hexdigest()
+    return _PublishedBars(
+        bars=tuple(bars),
+        records=tuple(records),
+        sources=bar_sources,
+        reader=reader,
+        evidence_cutoff_utc=evidence_cutoff_utc,
+        records_sha256=digest,
+        market_generation=market_generation,
+    )
+
+
+@dataclass(frozen=True)
 class _StoreSnapshot:
     revision: int = 0
     market_generation: int = 0
@@ -122,6 +254,7 @@ class _StoreSnapshot:
     frame: Published[SpxStateFrame] | None = None
     ladder: Published[LadderRequest] | None = None
     plan: Published[SpxwIntradayInputs | PlanEvidence] | _SuppressedPlan | None = None
+    bars: _PublishedBars | None = None
     registry: Registry | None = None
 
 
@@ -1323,6 +1456,7 @@ class BridgeStore:
         expected_frame, expected_frame_sources = derive_spx_state_from_evidence(
             evidence,
             verified_at_cutoff,
+            registry=expected_registry,
             as_of_utc=effective_as_of,
             sentinel="GREEN",
         )
@@ -1394,6 +1528,21 @@ class BridgeStore:
             _fail(built_ladder.reason or "quant-rejected")
         if obs_session is None:
             _fail("evidence-contract-mismatch")
+
+        bar_count = len(evidence.bars)
+        pub_bars = (
+            _published_bars_from_observations(
+                evidence.bars,
+                evidence.records[-bar_count:],
+                reader=effective_reader,
+                evidence_cutoff_utc=effective_as_of,
+                registry=expected_registry,
+                market_generation=expected_market_gen + 1,
+            )
+            if bar_count > 0 and len(evidence.records) == 4 + bar_count
+            else None
+        )
+        # Preserve concurrent sentinel and watchdog state verbatim.
 
         commit_failure: str | None = None
         commit_permission = False
@@ -1497,7 +1646,7 @@ class BridgeStore:
                     evidence_cutoff_utc=effective_as_of,
                     market_generation=next_gen,
                 )
-                # Preserve concurrent sentinel and watchdog state verbatim.
+
                 self._swap_snapshot_locked(
                     replace(
                         self._snapshot,
@@ -1506,6 +1655,7 @@ class BridgeStore:
                         frame=pub_frame,
                         ladder=pub_ladder,
                         plan=pub_plan,
+                        bars=pub_bars,
                     ),
                     changed_sections=("spx_state", "spxw_ladder", "spxw_plan"),
                 )
@@ -1517,17 +1667,60 @@ class BridgeStore:
         return next_gen
 
     def publish_frame(
-        self, frame: SpxStateFrame, *, sources: tuple[SourceInput, ...] = ()
+        self,
+        frame: SpxStateFrame,
+        *,
+        sources: tuple[SourceInput, ...] = (),
+        committed_bars: tuple[AdmittedObservation, ...] = (),
+        bar_records: tuple[StorageRecord, ...] = (),
+        reader: DuckDBHistoryReader | None = None,
+        evidence_cutoff_utc: int | None = None,
     ) -> None:
+        if committed_bars:
+            if not bar_records:
+                raise ValueError("committed_bars require matching bar_records")
+            require_committed_provenance(committed_bars)
+            if evidence_cutoff_utc is None or evidence_cutoff_utc > _read_clock(
+                self.now_ns
+            ):
+                raise ValueError("bar evidence cutoff must not exceed publication time")
         with self._lock:
+            expected_snapshot = self._snapshot
+            expected_entitlements = self._entitlements
+            expected_policy = self._purpose_policy
+        next_gen = expected_snapshot.market_generation + 1
+        published = Published(frame, tuple(sources), market_generation=next_gen)
+        # Storage I/O must not hold the lock needed by Sentinel invalidation.
+        pub_bars = (
+            _published_bars_from_observations(
+                committed_bars,
+                bar_records,
+                sources=sources if sources else None,
+                reader=reader,
+                evidence_cutoff_utc=evidence_cutoff_utc,
+                registry=expected_snapshot.registry,
+                market_generation=next_gen,
+            )
+            if committed_bars
+            else None
+        )
+        with self._lock:
+            if committed_bars and (
+                self._snapshot is not expected_snapshot
+                or self._entitlements is not expected_entitlements
+                or self._purpose_policy is not expected_policy
+            ):
+                raise FeatureIntegrityError("bar publication superseded")
+            # Pure frame updates have no storage wait and retain current ordering.
             next_gen = self._snapshot.market_generation + 1
-            published = Published(frame, tuple(sources), market_generation=next_gen)
+            published = replace(published, market_generation=next_gen)
             self._swap_snapshot_locked(
                 replace(
                     self._snapshot,
                     revision=self._snapshot.revision + 1,
                     market_generation=next_gen,
                     frame=published,
+                    bars=pub_bars,
                 ),
                 changed_sections=("spx_state",),
             )
@@ -1536,11 +1729,25 @@ class BridgeStore:
             _enqueue(subscriber, published)
 
     def publish_completed_update(
-        self, *, sources: tuple[SourceInput, ...] = (), **kwargs: object
+        self,
+        *,
+        sources: tuple[SourceInput, ...] = (),
+        committed_bars: tuple[AdmittedObservation, ...] = (),
+        bar_records: tuple[StorageRecord, ...] = (),
+        reader: DuckDBHistoryReader | None = None,
+        evidence_cutoff_utc: int | None = None,
+        **kwargs: object,
     ) -> SpxStateFrame:
         self._require_display(sources, compute=True)
         frame = compose_spx_state(**kwargs)
-        self.publish_frame(frame, sources=sources)
+        self.publish_frame(
+            frame,
+            sources=sources,
+            committed_bars=committed_bars,
+            bar_records=bar_records,
+            reader=reader,
+            evidence_cutoff_utc=evidence_cutoff_utc,
+        )
         return frame
 
     def frame(self) -> SpxStateFrame | None:
@@ -2337,6 +2544,133 @@ class BridgeStore:
             ),
             entitlements,
             policy,
+        )
+
+    def spx_bars_v2(self) -> SpxBarsResponseV2:
+        """Return committed SPX OHLCV bars only when authorized and verified."""
+        with self._lock:
+            snap = self._snapshot
+            entitlements = self._entitlements
+            policy = self._purpose_policy
+            epoch = self._epoch
+            now = _read_clock(self.now_ns)
+
+        def _refuse(
+            reason: str,
+            *,
+            status: str = "refused",
+            auth: ViewAuthState | None = None,
+            prov: ViewProvenanceState | None = None,
+        ) -> SpxBarsResponseV2:
+            return SpxBarsResponseV2(
+                epoch=epoch,
+                revision=snap.revision,
+                market_generation=snap.market_generation,
+                as_of_utc=now,
+                status=status,  # type: ignore[arg-type]
+                reason=reason,
+                authorization=auth or ViewAuthState(status="not-applicable"),
+                provenance=prov or ViewProvenanceState(status="not-applicable"),
+            )
+
+        pub = snap.bars
+        if pub is None:
+            return _refuse("feed-unavailable", status="unavailable")
+        if snap.sentinel != "GREEN":
+            return _refuse("sentinel-not-green")
+        if any(rec.available_time_utc > now for rec in pub.records) or any(
+            bar.end_time_utc > now for bar in pub.bars
+        ):
+            return _refuse("evidence-not-yet-available")
+        if pub.market_generation < snap.market_generation:
+            return _refuse("generation-mismatch")
+        if snap.frame is not None and snap.frame.payload.ood_novelty:
+            return _refuse("ood_novelty")
+        if isinstance(snap.plan, _SuppressedPlan) and snap.plan.reason in {
+            "provenance-unverified",
+            "evidence-superseded",
+            "evidence-not-admissible",
+        }:
+            return _refuse(
+                snap.plan.reason,
+                prov=ViewProvenanceState(status="unverified", reason=snap.plan.reason),
+            )
+        try:
+            require_display_inputs(
+                pub.sources, entitlements, policy, now, compute=False
+            )
+        except PermissionError as error:
+            return _refuse(
+                "purpose-unauthorized",
+                auth=ViewAuthState(status="unauthorized", reason=str(error)),
+            )
+        if snap.frame is not None:
+            clock_status = source_clock_status(
+                snap.frame.payload.source_time_utc, clock=lambda: now
+            )
+            if clock_status != "ok":
+                return _refuse(clock_status, auth=ViewAuthState(status="authorized"))
+        if pub.reader is None:
+            return _refuse("provenance-unverified")
+        if pub.reader is not None:
+            try:
+                verify_issue = pub.reader.verify_committed_records(
+                    pub.records,
+                    as_of_utc=now,
+                    verify_record_payloads=True,
+                )
+            except Exception:
+                verify_issue = "provenance-unverified"
+            if verify_issue is not None:
+                return _refuse(
+                    verify_issue,
+                    auth=ViewAuthState(status="authorized"),
+                    prov=ViewProvenanceState(status="unverified", reason=verify_issue),
+                )
+        with self._lock:
+            if (
+                self._snapshot.revision != snap.revision
+                or self._snapshot.sentinel != "GREEN"
+                or self._entitlements is not entitlements
+                or self._purpose_policy is not policy
+            ):
+                return _refuse("snapshot-inconsistent")
+            now = _read_clock(self.now_ns)
+            if any(rec.available_time_utc > now for rec in pub.records) or any(
+                bar.end_time_utc > now for bar in pub.bars
+            ):
+                return _refuse("evidence-not-yet-available")
+            try:
+                require_display_inputs(
+                    pub.sources, entitlements, policy, now, compute=False
+                )
+            except PermissionError as error:
+                return _refuse(
+                    "purpose-unauthorized",
+                    auth=ViewAuthState(status="unauthorized", reason=str(error)),
+                )
+            if snap.frame is not None:
+                clock_status = source_clock_status(
+                    snap.frame.payload.source_time_utc, clock=lambda: now
+                )
+                if clock_status != "ok":
+                    return _refuse(clock_status)
+        duration = pub.bars[0].end_time_utc - pub.bars[0].start_time_utc
+        return SpxBarsResponseV2(
+            epoch=epoch,
+            revision=snap.revision,
+            market_generation=snap.market_generation,
+            as_of_utc=now,
+            status="ok",
+            bar_duration_ns=duration,
+            authorization=ViewAuthState(status="authorized"),
+            provenance=ViewProvenanceState(
+                status="committed-storage",
+                record_count=len(pub.records),
+                records_sha256=pub.records_sha256,
+            ),
+            sources=tuple(sorted({item.source for item in pub.sources})),
+            bars=tuple(OhlcvBarV2.from_bar(bar) for bar in pub.bars),
         )
 
     def _build_state_section_v2(

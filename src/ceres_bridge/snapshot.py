@@ -102,6 +102,7 @@ def compose_spx_state(
     sentinel: SentinelName,
     segmented: SegmentedBars | None = None,
     breakout_levels: Sequence[Sequence[tuple[str, Decimal, int]]] | None = None,
+    breakout_code: int | None = None,
     atr_by_bar: Sequence[Decimal | None] | None = None,
     buffer: Decimal = Decimal("0"),
     reclaim_bars: int = 3,
@@ -120,6 +121,10 @@ def compose_spx_state(
     swings = confirmed_swings(bars, swing_left, swing_right) if bars else ()
     levels = _levels(segmented).model_copy(update={"swings": swings})
     code = _breakout(bars, breakout_levels, atr_by_bar, buffer, reclaim_bars)
+    if breakout_code is not None:
+        if breakout_levels is not None or breakout_code not in _BREAKOUT:
+            raise ValueError("ambiguous or invalid breakout code")
+        code = breakout_code
     if flow_inputs is not None:
         if bindings is None:
             raise ValueError("flow inputs require feature bindings")

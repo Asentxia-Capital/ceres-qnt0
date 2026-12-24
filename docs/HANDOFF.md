@@ -124,3 +124,9 @@ Squash-merged into `main` as `b2028298a3e3658ef0e8479ce81db40a87a7e51a` from `e9
 - Independent review: no blocking integrity defect; transient-test timeout is enlarged only for scheduling slack. Actual WAL contention, Windows and end-to-end latency remain unverified.
 - Isolated current-main verification: 93 storage tests, Ruff lint/format, SQLite guard and schema checks passed; the production-wait regression fails on unchanged main.
 - Isolated full suite: 2,824 passed, four warnings. Next gate: owner approval before publishing the scoped PR; require green CI and merge verification before any next milestone. No push or live activation.
+
+- Desk milestone: registry-bound 15-minute ORB and causal breakout now flow through both producer and verifier; quote/provenance/Sentinel checks remain authoritative.
+- Desk UI: resizable persisted rails, keyboard tabs, focus, exact nearest-level distances and coincident-label grouping; no inferred retest, trend, numeric ATR or missing prior-session history.
+- Browser: synthetic pan/scale/crosshair, resizing/reload/focus, 16 concurrent reads, delayed/failed loads, RED recovery and four widths passed with no page errors.
+- Independent review: no blocking findings; real cash-index session mapping and unresolved early closes remain live-admission gates. No rights or provider activation changes.
+- Publication scope includes the existing historical-bars/demo checkpoint dependency; frontend repository destination and owner approval remain required before any push.

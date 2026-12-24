@@ -1006,6 +1006,7 @@ def build_spxw_view_bundle(
     frame, frame_sources = derive_spx_state_from_evidence(
         evidence,
         verified,
+        registry=replay_engine.registry,
         as_of_utc=as_of_utc,
         sentinel="GREEN",
     )
