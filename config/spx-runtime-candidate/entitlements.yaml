@@ -1,0 +1,24 @@
+schema_version: "1.0.0"
+records:
+  - schema_version: "1.0.0"
+    entitlement_policy: "entitlement:moomoo-spx-desktop"
+    source: "moomoo"
+    tier: "primary-live"
+    data_classification: "raw-provider"
+    delivery_mode: "live"
+    delay_seconds: 0
+    trading: "forbidden"
+    storage_right: "unknown"
+    display_right: "unknown"
+    retention_right: "denied"
+    redistribution_right: "denied"
+    provider_payload_right: "denied"
+    retention_days: null
+    rate_limits:
+      - "Pinned desktop quota and pacing apply. No provider limit is granted by this file."
+    live_history_schema_consistent: "unknown"
+    verification_status: "todo-verify"
+    evidence_refs:
+      - "owner-confirmation: intended personal CERES use confirmed; exact retention limit and applicable SPX desktop delivery classification remain unspecified."
+    reviewed_at_utc: 1798110000000000000
+    expires_at_utc: 1828742400000000000

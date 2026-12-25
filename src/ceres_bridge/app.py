@@ -8,7 +8,7 @@ import hmac
 import math
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from threading import Lock
 
@@ -376,6 +376,7 @@ def create_app(
     v2_session: LoopbackSessionConfig | None = None,
     v2_recheck_interval_s: float = 0.25,
     v2_send_timeout_s: float = 2.0,
+    spx_preview: Callable[[], tuple[int, dict]] | None = None,
 ) -> FastAPI:
     """Build the read API after the authority tripwire passes."""
     assert_authority_boundary(os.environ if environment is None else environment)
@@ -386,7 +387,33 @@ def create_app(
     app.state.v2_send_timeout_s = v2_send_timeout_s
     app.add_middleware(LoopbackMiddleware)
     _register(app)
+    if spx_preview is not None:
+        if store is not None or v2_session is None:
+            raise ValueError(
+                "SPX preview needs a separate loopback session and an empty bridge"
+            )
+        _register_spx_preview(app, v2_session, spx_preview)
     return app
+
+
+def _register_spx_preview(
+    app: FastAPI,
+    session: LoopbackSessionConfig,
+    snapshot: Callable[[], tuple[int, dict]],
+) -> None:
+    @app.get("/v2/preview/spx")
+    def view_spx_preview(request: Request) -> Response:
+        headers = {
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if request.url.query or not _v2_http_authorized(request, session):
+            return JSONResponse(
+                {"status": "auth-required"}, status_code=403, headers=headers
+            )
+        status, payload = snapshot()
+        return JSONResponse(payload, status_code=status, headers=headers)
 
 
 def _register(app: FastAPI) -> None:

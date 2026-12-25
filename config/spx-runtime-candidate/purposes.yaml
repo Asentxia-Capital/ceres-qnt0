@@ -1,0 +1,51 @@
+schema_version: "2.1.0"
+grants:
+  - schema_version: "2.1.0"
+    entitlement_policy: "entitlement:moomoo-spx-desktop"
+    source: "moomoo"
+    purpose: "local_compute"
+    artifact_classes:
+      - "raw-provider"
+      - "normalized"
+    decision: "unknown"
+    verification_status: "todo-verify"
+    evidence_refs:
+      - "owner-confirmation: intended personal CERES use confirmed; staged for scoped runtime policy review."
+    reviewed_at_utc: 1798110000000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "2.1.0"
+    entitlement_policy: "entitlement:moomoo-spx-desktop"
+    source: "moomoo"
+    purpose: "display"
+    artifact_classes:
+      - "derived"
+    decision: "unknown"
+    verification_status: "todo-verify"
+    evidence_refs:
+      - "owner-confirmation: intended personal CERES use confirmed; staged for scoped runtime policy review."
+    reviewed_at_utc: 1798110000000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "2.1.0"
+    entitlement_policy: "entitlement:moomoo-spx-desktop"
+    source: "moomoo"
+    purpose: "derived_use"
+    artifact_classes:
+      - "derived"
+    decision: "unknown"
+    verification_status: "todo-verify"
+    evidence_refs:
+      - "owner-confirmation: intended personal CERES use confirmed; staged for scoped runtime policy review."
+    reviewed_at_utc: 1798110000000000000
+    expires_at_utc: 1828742400000000000
+  - schema_version: "2.1.0"
+    entitlement_policy: "entitlement:moomoo-spx-desktop"
+    source: "moomoo"
+    purpose: "store_retain"
+    artifact_classes:
+      - "normalized"
+    decision: "unknown"
+    verification_status: "todo-verify"
+    evidence_refs:
+      - "owner-confirmation: intended personal CERES use confirmed; staged for scoped runtime policy review."
+    reviewed_at_utc: 1798110000000000000
+    expires_at_utc: 1828742400000000000

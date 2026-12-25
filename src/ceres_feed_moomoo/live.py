@@ -15,6 +15,7 @@ import secrets
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -123,9 +124,30 @@ def source_code_version():
     ).hexdigest()[:40]
 
 
+def reviewed_scope(files, args, authority, now):
+    """Validate configuration without provider, server or storage side effects."""
+    today = dt.datetime.fromtimestamp(now / 1e9, dt.UTC).astimezone(NY).date()
+    start = args.start_date or today
+    end = args.end_date or today
+    if start > end or (end - start).days > 7:
+        raise FeedError("stream-date-range-invalid")
+    review = files.review_model
+    if review.sampling_review is None:
+        raise FeedError("stream-sampling-review-required")
+    quality = SpxSourceQuality(
+        review.sampling_review,
+        start,
+        end,
+        review.quote_sentinel.thresholds.quote_staleness_ns,
+    )
+    quality.require(authority, now)
+    return start, end, quality
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-opt-in", action="store_true")
+    parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--config-root", type=Path, default=Path("config"))
     parser.add_argument("--purpose-policy", type=Path)
     parser.add_argument("--runtime-review", type=Path)
@@ -138,10 +160,13 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--allowed-origin", default="http://127.0.0.1:5173")
     args = parser.parse_args(argv)
-    if not args.live_opt_in:
+    if args.check_only and args.live_opt_in:
+        print(json.dumps({"status": "refused", "reason": "stream-mode-conflict"}))
+        return 2
+    if not args.live_opt_in and not args.check_only:
         print(json.dumps({"status": "refused", "reason": "live-opt-in-required"}))
         return 2
-    if not sys.stdin.isatty():
+    if not args.check_only and not sys.stdin.isatty():
         print(json.dumps({"status": "refused", "reason": "private-terminal-required"}))
         return 2
     if (
@@ -178,6 +203,23 @@ def main(argv=None) -> int:
         authority.require(server_now_ns())
         if args.storage_root.exists() and any(args.storage_root.iterdir()):
             raise FeedError("stream-dedicated-empty-root-required")
+        now = server_now_ns()
+        start, end, quality = reviewed_scope(files, args, authority, now)
+        if args.check_only:
+            print(
+                json.dumps(
+                    {
+                        "status": "preflight-passed",
+                        "scope": "configuration-only",
+                        "live_activation": False,
+                        "execution_enabled": False,
+                        "provider_connected": False,
+                        "storage_opened": False,
+                        "source_reconciliation": "required-at-startup",
+                    }
+                )
+            )
+            return 0
         version = source_code_version()
         store = BridgeStore(
             entitlements=authority.entitlements, purpose_policy=authority.purposes
@@ -215,20 +257,6 @@ def main(argv=None) -> int:
         sink = GovernedSpxSink(
             args.storage_root, files.load, store, replay, sentinel, config
         )
-        now = server_now_ns()
-        today = dt.datetime.fromtimestamp(now / 1e9, dt.UTC).astimezone(NY).date()
-        start = args.start_date or today
-        end = args.end_date or today
-        if start > end or (end - start).days > 7:
-            raise FeedError("stream-date-range-invalid")
-        if review.sampling_review is None:
-            raise FeedError("stream-sampling-review-required")
-        quality = SpxSourceQuality(
-            review.sampling_review,
-            start,
-            end,
-            review.quote_sentinel.thresholds.quote_staleness_ns,
-        )
         guard = CanonicalCommitGuard()
         sink.commit_guard = guard
         sink.admission = SpxCanonicalAdmission(
@@ -236,7 +264,9 @@ def main(argv=None) -> int:
         )
         sink.preflight(now)
         # No external App Key is loaded from env/file in this path.
-        key = getpass.getpass("Moomoo App Key (hidden, not saved): ")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            key = getpass.getpass("Moomoo App Key (hidden, not saved): ")
         gateway = MoomooSpxStreamGateway(load_config(), app_key_provider=lambda: key)
         session = LoopbackSessionConfig(
             allowed_origin=args.allowed_origin,

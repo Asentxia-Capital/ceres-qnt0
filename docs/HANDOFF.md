@@ -1,4 +1,12 @@
-# Canonical SPX transition handoff
+# Handoff
+
+- Scope: private Moomoo cash-SPX preview with loopback authentication and in-memory data.
+- Safety: expiry and policy changes clear prices. Canonical verification and execution stay gated.
+- Configuration: the draft is unapproved and must refuse before credential entry or network access.
+- Verification: use synthetic fixtures for the preview, bridge and SDK gates.
+- Follow-up: see [Private SPX preview](SPX-NO-STORAGE-PREVIEW.md) before any live activation.
+
+## Canonical SPX transition handoff
 
 - Scope: verified UNKNOWN capture, exact source assessments and recovery.
 - Safety: commit receipts, replay, timestamps and Sentinel fencing required.
