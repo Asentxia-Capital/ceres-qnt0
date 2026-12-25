@@ -377,6 +377,7 @@ def create_app(
     v2_recheck_interval_s: float = 0.25,
     v2_send_timeout_s: float = 2.0,
     spx_preview: Callable[[], tuple[int, dict]] | None = None,
+    market_desk_demo: bool = False,
 ) -> FastAPI:
     """Build the read API after the authority tripwire passes."""
     assert_authority_boundary(os.environ if environment is None else environment)
@@ -393,6 +394,10 @@ def create_app(
                 "SPX preview needs a separate loopback session and an empty bridge"
             )
         _register_spx_preview(app, v2_session, spx_preview)
+    if market_desk_demo:
+        if store is not None or v2_session is None or spx_preview is not None:
+            raise ValueError("Market desk demo needs a separate loopback session")
+        _register_market_desk_demo(app, v2_session)
     return app
 
 
@@ -413,6 +418,34 @@ def _register_spx_preview(
                 {"status": "auth-required"}, status_code=403, headers=headers
             )
         status, payload = snapshot()
+        return JSONResponse(payload, status_code=status, headers=headers)
+
+
+def _register_market_desk_demo(app: FastAPI, session: LoopbackSessionConfig) -> None:
+    from .market_desk import demo_catalog, demo_series
+
+    headers = {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+    def refused() -> JSONResponse:
+        return JSONResponse(
+            {"status": "auth-required"}, status_code=403, headers=headers
+        )
+
+    @app.get("/v2/preview/market/catalog")
+    def market_catalog(request: Request) -> Response:
+        if not _v2_http_authorized(request, session):
+            return refused()
+        return JSONResponse(demo_catalog(), headers=headers)
+
+    @app.get("/v2/preview/market/{ticker}/{interval}")
+    def market_series(request: Request, ticker: str, interval: str) -> Response:
+        if not _v2_http_authorized(request, session):
+            return refused()
+        status, payload = demo_series(ticker, interval)
         return JSONResponse(payload, status_code=status, headers=headers)
 
 

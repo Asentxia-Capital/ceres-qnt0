@@ -1,5 +1,11 @@
 # Handoff
 
+- Multi-symbol demo: Vela symbol search and supported timeframes for AAPL, SPY and SPX.
+- Data: authenticated loopback fixture, bounded RTH candles and a fixed forming sample.
+- Safety: startup serves only synthetic data. Live feed and order execution remain gated.
+- Verified: 3,088 backend tests, 115 frontend tests, Chromium and independent review.
+- Launch and scope: see [Market Desk demo](MARKET-DESK-DEMO.md).
+
 - Scope: private Moomoo cash-SPX preview with loopback authentication and in-memory data.
 - Safety: expiry and policy changes clear prices. Canonical verification and execution stay gated.
 - Configuration: the draft is unapproved and must refuse before credential entry or network access.
