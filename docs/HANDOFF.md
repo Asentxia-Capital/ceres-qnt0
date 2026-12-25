@@ -6,7 +6,7 @@
 - Verification: use synthetic fixtures for the preview, bridge and SDK gates.
 - Follow-up: see [Private SPX preview](SPX-NO-STORAGE-PREVIEW.md) before any live activation.
 
-# Canonical SPX transition handoff
+## Canonical SPX transition handoff
 
 - Scope: verified UNKNOWN capture, exact source assessments and recovery.
 - Safety: commit receipts, replay, timestamps and Sentinel fencing required.
