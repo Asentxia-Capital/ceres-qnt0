@@ -1,0 +1,340 @@
+{
+  "registry_version": "1",
+  "calendar_id": "us-cash-equities:2026-12-21",
+  "series_id": "us-cash-equities",
+  "revision_id": "us-cash-equities:2026-12-21",
+  "timezone": "America/New_York",
+  "effective_from_local": {
+    "date": "2026-12-21",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "coverage_start": "2026-12-21",
+  "coverage_end": "2027-12-31",
+  "holiday_list": "complete",
+  "exchange_open_basis": "rth",
+  "holiday_calendar_status": "verified",
+  "holiday_fact_id": "us-cash-equities.holidays.2026-2027",
+  "sessions": [
+    {
+      "kind": "rth",
+      "status": "verified",
+      "fact_id": "us-cash-equities.core-hours",
+      "windows": [
+        {
+          "start_weekday": 0,
+          "start_local": "09:30",
+          "end_weekday": 0,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 1,
+          "start_local": "09:30",
+          "end_weekday": 1,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 2,
+          "start_local": "09:30",
+          "end_weekday": 2,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 3,
+          "start_local": "09:30",
+          "end_weekday": 3,
+          "end_local": "16:00"
+        },
+        {
+          "start_weekday": 4,
+          "start_local": "09:30",
+          "end_weekday": 4,
+          "end_local": "16:00"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "9:30 a.m. to 4:00 p.m. ET"
+        }
+      ]
+    }
+  ],
+  "session_exceptions": [
+    {
+      "date": "2026-12-24",
+      "early_close": true,
+      "source_text": "Christmas Eve. Cash core closes at 13:00 Eastern.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Each market will close early at 1:00 p.m."
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2026-12-24",
+          "windows": [
+            {
+              "start_date": "2026-12-24",
+              "start_local": "09:30",
+              "end_date": "2026-12-24",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "early_close": false,
+      "source_text": "Christmas Day. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2026-12-25",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-01-01",
+      "early_close": false,
+      "source_text": "New Year's Day. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-01-01",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-01-18",
+      "early_close": false,
+      "source_text": "Martin Luther King Jr. Day. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-01-18",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-02-15",
+      "early_close": false,
+      "source_text": "Washington's Birthday. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-02-15",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-03-26",
+      "early_close": false,
+      "source_text": "Good Friday. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-03-26",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-05-31",
+      "early_close": false,
+      "source_text": "Memorial Day. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-05-31",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-06-18",
+      "early_close": false,
+      "source_text": "Juneteenth observed. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-06-18",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-07-05",
+      "early_close": false,
+      "source_text": "Independence Day observed. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-07-05",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-09-06",
+      "early_close": false,
+      "source_text": "Labor Day. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-09-06",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-11-25",
+      "early_close": false,
+      "source_text": "Thanksgiving. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-11-25",
+          "windows": []
+        }
+      }
+    },
+    {
+      "date": "2027-11-26",
+      "early_close": true,
+      "source_text": "Day after Thanksgiving. Cash core closes at 13:00 Eastern.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Each market will close early at 1:00 p.m."
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-11-26",
+          "windows": [
+            {
+              "start_date": "2027-11-26",
+              "start_local": "09:30",
+              "end_date": "2027-11-26",
+              "end_local": "13:00"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "date": "2027-12-24",
+      "early_close": false,
+      "source_text": "Christmas Day observed. Cash core closed.",
+      "citations": [
+        {
+          "url": "https://www.nyse.com/trade/hours-calendars",
+          "accessed": "2026-12-24",
+          "quote": "Holidays & Trading Hours"
+        }
+      ],
+      "overrides": {
+        "rth": {
+          "status": "verified",
+          "fact_id": "us-cash-equities.exception.2027-12-24",
+          "windows": []
+        }
+      }
+    }
+  ],
+  "citations": [
+    {
+      "url": "https://www.nyse.com/trade/hours-calendars",
+      "accessed": "2026-12-24",
+      "quote": "9:30 a.m. to 4:00 p.m. ET"
+    },
+    {
+      "url": "https://www.nyse.com/trade/hours-calendars",
+      "accessed": "2026-12-24",
+      "quote": "Holidays & Trading Hours"
+    }
+  ],
+  "evidence_note": "CERES scope is the NYSE cash core window for the S&P 500 index. The coverage range is bounded to sourced dates. It does not represent the provider's extended index dissemination or the Cboe options session."
+}

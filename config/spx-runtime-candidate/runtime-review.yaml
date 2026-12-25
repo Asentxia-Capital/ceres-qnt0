@@ -1,0 +1,92 @@
+schema_version: "1.0.0"
+permission:
+  symbol: "US..SPX"
+  transport: "desktop-sdk"
+  delivery: "unknown"
+  verification_status: "unverified"
+  evidence_refs:
+    - "owner-run: 2026-12-24 SDK/local HTTP SPX boundary, twelve strictly advancing quote samples and one matching completed 5m candle"
+    - "The run did not report a delivery entitlement or explicit delay flag."
+  reviewed_at_utc: 1798110000000000000
+  expires_at_utc: 1828742400000000000
+bar_sentinel:
+  schema_version: "1.0.0"
+  configuration_id: "configuration:moomoo-cash-spx-bar"
+  required_dependencies:
+    - schema_version: "1.0.0"
+      dependency_id: "dependency:moomoo-spx-rights"
+      kind: "entitlement"
+      source: "moomoo"
+      evidence_refs:
+        - "candidate: existing CERES SPX Sentinel startup dependency contract"
+      entitlement_policy: "entitlement:moomoo-spx-desktop"
+      data_classification: "normalized"
+      required_right: "storage"
+    - schema_version: "1.0.0"
+      dependency_id: "dependency:moomoo-spx-session"
+      kind: "session"
+      source: "registry"
+      evidence_refs:
+        - "candidate: existing CERES SPX Sentinel startup dependency contract"
+      canonical_symbol: "SPX"
+      allowed_open_sessions:
+        - "rth"
+  thresholds:
+    schema_version: "1.0.0"
+    heartbeat_timeout_ns: 5000000000
+    quote_staleness_ns: 5000000000
+    clock_drift_limit_ns: 5000000000
+    feed_delay_limit_ns: 5000000000
+    event_time_gap_limit_ns: 5000000000
+    sequence_gap_limit: 0
+    cross_source_disagreement_limit: "1"
+    queue_depth_limit: 0
+    minimum_disk_free_bytes: 0
+  amber_certainty_multiplier: "0.5"
+quote_sentinel:
+  schema_version: "1.0.0"
+  configuration_id: "configuration:moomoo-cash-spx-quote"
+  required_dependencies:
+    - schema_version: "1.0.0"
+      dependency_id: "dependency:moomoo-spx-rights"
+      kind: "entitlement"
+      source: "moomoo"
+      evidence_refs:
+        - "candidate: existing CERES SPX Sentinel startup dependency contract"
+      entitlement_policy: "entitlement:moomoo-spx-desktop"
+      data_classification: "normalized"
+      required_right: "storage"
+    - schema_version: "1.0.0"
+      dependency_id: "dependency:moomoo-spx-session"
+      kind: "session"
+      source: "registry"
+      evidence_refs:
+        - "candidate: existing CERES SPX Sentinel startup dependency contract"
+      canonical_symbol: "SPX"
+      allowed_open_sessions:
+        - "rth"
+    - schema_version: "1.0.0"
+      dependency_id: "dependency:moomoo-spx-quote"
+      kind: "provider-feed"
+      source: "moomoo"
+      evidence_refs:
+        - "candidate: existing CERES SPX Sentinel startup dependency contract"
+      canonical_symbol: "SPX"
+      expected_source_symbols:
+        - "US..SPX"
+      expected_watermark_source: "adapter"
+      expected_watermark: 1
+  thresholds:
+    schema_version: "1.0.0"
+    heartbeat_timeout_ns: 5000000000
+    quote_staleness_ns: 5000000000
+    clock_drift_limit_ns: 5000000000
+    feed_delay_limit_ns: 5000000000
+    event_time_gap_limit_ns: 5000000000
+    sequence_gap_limit: 0
+    cross_source_disagreement_limit: "1"
+    queue_depth_limit: 0
+    minimum_disk_free_bytes: 0
+  amber_certainty_multiplier: "0.5"
+recovery_evidence: []
+sampling_review: null

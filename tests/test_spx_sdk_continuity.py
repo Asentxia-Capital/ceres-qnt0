@@ -4,9 +4,12 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from test_spx_live_canonical import NOW
+from test_spx_source_quality import setup_quality
 
 import ceres_feed_moomoo.sdk as sdk
 from ceres_feed_moomoo.models import FeedError, load_config
+from ceres_feed_moomoo.streaming import decode_tick
 
 
 def gateway(monkeypatch, change=None):
@@ -29,6 +32,7 @@ def gateway(monkeypatch, change=None):
         identity = 7
         closed = False
         snapshots = 0
+        quote_rows = ()
 
         def __init__(self, **kwargs):
             pass
@@ -60,7 +64,7 @@ def gateway(monkeypatch, change=None):
             Context.snapshots += 1
             if change == "snapshot":
                 Context.identity += 1
-            return 0, SimpleNamespace(to_dict=lambda **kw: [])
+            return 0, SimpleNamespace(to_dict=lambda **kw: list(Context.quote_rows))
 
         def close(self):
             Context.closed = True
@@ -77,6 +81,70 @@ def gateway(monkeypatch, change=None):
         Context,
         Config,
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "bid_vol", "usable"),
+    [
+        ("NORMAL", 2.0, True),
+        ("SUSPENDED", 2.0, False),
+        ("N/A", 2.0, False),
+        (None, 2.0, False),
+        ("NORMAL", None, False),
+        ("NORMAL", 0.0, False),
+    ],
+)
+def test_sdk_snapshot_fields_reach_source_quality(monkeypatch, status, bid_vol, usable):
+    source, context, config = gateway(monkeypatch)
+    monkeypatch.setattr(sdk, "server_now_ns", lambda: NOW)
+    row = {
+        "code": "US..SPX",
+        "update_time": "2026-12-23 10:00:00",
+        "last_price": 5902.5,
+        "bid_price": 5902.0,
+        "ask_price": 5903.0,
+        "ask_vol": 3.0,
+    }
+    if status is not None:
+        row["sec_status"] = status
+    if bid_vol is not None:
+        row["bid_vol"] = bid_vol
+    context.quote_rows = (row,)
+    try:
+        sample = source.current()
+        tick = decode_tick(sample.quotes, sample.quote_received_time_utc, 5000000000)
+        assert tick.raw["stock_status"] == status
+        assert tick.raw["bid_size"] == bid_vol
+        assert tick.raw["ask_size"] == 3.0
+        assert "stock_status" not in row and "bid_size" not in row
+        quality, _, _, _ = setup_quality()
+        if usable:
+            assert quality._tick(tick, NOW).event_time_utc == NOW
+        else:
+            with pytest.raises(FeedError):
+                quality._tick(tick, NOW)
+    finally:
+        source.close()
+    assert context.closed and config.token is None
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"sec_status": "SUSPENDED", "stock_status": "NORMAL"},
+        {"stock_status": "NORMAL"},
+        {"bid_vol": 2, "bid_size": 5},
+    ],
+)
+def test_sdk_snapshot_cannot_use_conflicting_alias(monkeypatch, row):
+    source, context, config = gateway(monkeypatch)
+    context.quote_rows = (row,)
+    try:
+        with pytest.raises(FeedError, match="gateway-spx-snapshot-field-conflict"):
+            source.current()
+    finally:
+        source.close()
+    assert context.closed and config.token is None
 
 
 def test_stable_session_history_and_current_cleanup(monkeypatch):

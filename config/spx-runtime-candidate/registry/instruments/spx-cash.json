@@ -1,0 +1,61 @@
+{
+  "registry_version": "1",
+  "series_id": "spx-cash",
+  "revision_id": "spx-cash:2026-12-21",
+  "instrument_id": "spx-cash:2026-12-21",
+  "canonical_symbol": "SPX",
+  "source_symbol": "US..SPX",
+  "product_type": "index",
+  "role": "primary",
+  "source": "https://www.cboe.com/tradable-products/sp-500/spx-options/",
+  "currency": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.currency",
+    "note": "Point-denominated cash index. Currency has not been verified for this SDK projection."
+  },
+  "multiplier": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.multiplier",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "tick_schedule": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.tick",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "settlement_style": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.settlement-style",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "settlement": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.settlement",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "expiration": {
+    "status": "todo-verify",
+    "listing_type": "explicit-dates",
+    "fact_id": "spx-cash.expiration",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "last_trading": {
+    "status": "todo-verify",
+    "fact_id": "spx-cash.last-trading",
+    "note": "The cash index session resolver does not use this contract field. No value is asserted."
+  },
+  "session_calendar_series": "us-cash-equities",
+  "effective_from_local": {
+    "date": "2026-12-21",
+    "time": "00:00",
+    "timezone": "America/New_York"
+  },
+  "citations": [
+    {
+      "url": "https://www.cboe.com/tradable-products/sp-500/spx-options/",
+      "accessed": "2026-12-24",
+      "quote": "S&P 500 Level"
+    }
+  ],
+  "evidence_note": "US..SPX is the symbol observed in the owner-run Moomoo desktop diagnostic. The Cboe citation identifies the referenced index level. This projection verifies no contract terms."
+}

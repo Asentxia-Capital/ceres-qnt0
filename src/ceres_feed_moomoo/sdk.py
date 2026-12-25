@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Lock, RLock
@@ -19,6 +21,32 @@ from .samples import SpxCurrentSample
 # another session's key or clear it while that session is still connected.
 _SESSION_LOCK = Lock()
 _SESSION_POISONED = False
+
+
+def initialize_preview_sdk() -> None:
+    """Disable SDK sinks before the pinned SDK can open its default log file."""
+    if "moomoo" in sys.modules:
+        raise FeedError("spx-preview-sdk-environment-unapproved")
+    loggers = [logging.getLogger(name) for name in ("FTFileLog", "FTConsoleLog")]
+    for logger in loggers:
+        logger.disabled = True
+    original = logging.handlers.TimedRotatingFileHandler
+
+    def null_handler(*args, **kwargs):
+        return logging.NullHandler()
+
+    logging.handlers.TimedRotatingFileHandler = null_handler
+    try:
+        from moomoo import RET_OK
+    finally:
+        logging.handlers.TimedRotatingFileHandler = original
+    for logger in loggers:
+        for handler in logger.handlers[:]:
+            logger.removeHandler(handler)
+            handler.close()
+        logger.addHandler(logging.NullHandler())
+    if RET_OK != 0 or sys.modules["moomoo"].__version__ != "10.12.7208":
+        raise FeedError("spx-preview-sdk-environment-unapproved")
 
 
 class _SdkGateway:
@@ -197,6 +225,23 @@ class MoomooHistoryGateway(_SdkGateway):
                 raise FeedError("gateway-history-failed") from None
 
 
+def _spx_snapshot(row: Mapping[str, object]) -> dict[str, object]:
+    """Preserve the snapshot and bind the SDK fields used by SPX admission."""
+    normalized = dict(row)
+    for sdk_field, field in (
+        ("sec_status", "stock_status"),
+        ("bid_vol", "bid_size"),
+        ("ask_vol", "ask_size"),
+    ):
+        value = row.get(sdk_field)
+        if field in row and (
+            type(row[field]) is not type(value) or row[field] != value
+        ):
+            raise FeedError("gateway-spx-snapshot-field-conflict")
+        normalized[field] = value
+    return normalized
+
+
 class MoomooSpxStreamGateway(MoomooHistoryGateway):
     """Subscribe only to SPX quote/K_5M caches and poll them; no trading APIs."""
 
@@ -274,7 +319,9 @@ class MoomooSpxStreamGateway(MoomooHistoryGateway):
                 self._check_connection()
                 return SpxCurrentSample(
                     tuple(bars.to_dict(orient="records")),
-                    tuple(quotes.to_dict(orient="records")),
+                    tuple(
+                        _spx_snapshot(row) for row in quotes.to_dict(orient="records")
+                    ),
                     bar_received,
                     quote_received,
                 )
