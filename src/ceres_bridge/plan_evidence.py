@@ -259,10 +259,10 @@ def _live_sources(
     )
 
 
-def _desk_structure(
+def segment_desk_bars(
     observations: tuple[AdmittedObservation, ...], registry: Registry, as_of_utc: int
-) -> tuple[SegmentedBars, int | None]:
-    """Session references and causal breakout from the visible admitted prefix."""
+) -> SegmentedBars:
+    """Segment only the visible admitted prefix during this cash session."""
     if not observations:
         raise PlanEvidenceRefusal("levels-unavailable")
     segmented = segment_bars(
@@ -284,12 +284,10 @@ def _desk_structure(
         or as_of_utc >= latest.session_end_utc
     ):
         raise PlanEvidenceRefusal("levels-unavailable")
-    breakout = next(
-        feature
-        for feature in swings_and_breakouts(segmented).features
-        if feature.name == "price.breakout_state"
-    )
-    code = int(breakout.value) if breakout.value is not None else None
+    return segmented
+
+
+def desk_session_references(segmented: SegmentedBars) -> SegmentedBars:
     # A completed ORB is a fixed session reference, valid through that RTH
     # session only. This does not extend the five-minute breakout budget or
     # the independently verified spot/option quote freshness requirements.
@@ -297,14 +295,26 @@ def _desk_structure(
     orb_age = segmented.bars[-1].session_end_utc - max(
         item.observation.event_time_utc for item in opening
     )
-    session_levels = segmented.model_copy(
+    return segmented.model_copy(
         update={
             "capability": segmented.capability.model_copy(
                 update={"max_age_ns": max(1, orb_age)}
             )
         }
     )
-    return session_levels, code
+
+
+def _desk_structure(
+    observations: tuple[AdmittedObservation, ...], registry: Registry, as_of_utc: int
+) -> tuple[SegmentedBars, int | None]:
+    segmented = segment_desk_bars(observations, registry, as_of_utc)
+    breakout = next(
+        feature
+        for feature in swings_and_breakouts(segmented).features
+        if feature.name == "price.breakout_state"
+    )
+    code = int(breakout.value) if breakout.value is not None else None
+    return desk_session_references(segmented), code
 
 
 def derive_spx_state_from_evidence(

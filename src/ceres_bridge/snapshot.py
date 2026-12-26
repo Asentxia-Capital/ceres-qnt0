@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from ceres_contracts.contracts import Bar
 from ceres_features.bindings import FeatureBindings
+from ceres_features.desk_structure import committed_desk_structure
 from ceres_features.microstructure import FlowFeatures, FlowInputs, evaluate_flow
 from ceres_features.models import FeatureValue
 from ceres_features.ood import BarPoint, NoveltyConfig, evaluate_novelty
@@ -72,6 +73,7 @@ def _levels(segmented: SegmentedBars | None) -> SpxLevels:
         noise_upper=_level_value(opening, "price.noise_upper"),
         noise_lower=_level_value(opening, "price.noise_lower"),
         prior_day=prior_session_ohlc(segmented),
+        desk=committed_desk_structure(segmented),
     )
 
 

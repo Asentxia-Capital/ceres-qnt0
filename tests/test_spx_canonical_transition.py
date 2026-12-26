@@ -77,6 +77,11 @@ def test_actual_source_boundary_recovery_replay_and_bridge(runtime, tmp_path):
         and quote.sentinel_status == "GREEN"
         and store.frame() is not None
     )
+    published = store.view_snapshot_v2().snapshot.spx_state.payload
+    desk = published.levels.desk
+    assert desk.or30 is not None and desk.or60 is None
+    assert desk.bar_end_utc == str(bars[-1].body.end_time_utc)
+    assert desk.daily_sma5 is None and desk.rsi14 is None
     assert all(
         MarketEvent.model_validate_json(r.payload_json).quality_state == "unknown"
         for r in proof.records

@@ -27,6 +27,7 @@ from ceres_contracts.contracts import (
     absolute_end_json_schema,
 )
 from ceres_contracts.storage_contracts import Sha256Checksum
+from ceres_features.desk_structure import CommittedDeskStructure
 from ceres_features.models import FeatureStatus, SentinelStatus, StreamKey
 from ceres_features.ood import NoveltyDecision
 from ceres_features.price_structure import SessionOHLC
@@ -198,6 +199,9 @@ class SpxLevelsV2(CeresBaseModel):
     noise_upper: ExactDecimal | None = None
     noise_lower: ExactDecimal | None = None
     prior_day: SessionOHLC | None = None
+    desk: CommittedDeskStructure | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class FeatureValueV2(CeresBaseModel):
@@ -334,6 +338,7 @@ class SpxStateV2(CeresBaseModel):
             noise_upper=frame.levels.noise_upper,
             noise_lower=frame.levels.noise_lower,
             prior_day=frame.levels.prior_day,
+            desk=frame.levels.desk,
         )
         flow = (
             None

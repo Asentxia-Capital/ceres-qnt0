@@ -19,3 +19,11 @@
 - Verified: 3,055 backend tests; 99 frontend; synthetic browser; review.
 - Limits: live rights, provider clocks and sustained performance unverified.
 - Next: owner approval before scoped PRs; live activation remains disabled.
+
+## Milestone 1 SPX Desk handoff
+
+- The verified bridge projects OR30, OR60, prior cash-session OHLC, daily 5-SMA, and 5m RSI14 from admitted completed bars.
+- Range width uses the cash-session open. The 0.20% flag uses the unrounded ratio. Break and retest states follow observed closes and the ATR buffer.
+- Prior OHLC needs a complete preceding session. Daily 5-SMA needs five complete scheduled sessions. RSI14 starts from the cash-session open.
+- The Owner Desk consumes the matching authorized tape and clears actionable overlays on expiry or invalidation. Options eligibility is withheld and orders are disabled.
+- Review the paired backend and frontend branches before pushing. The owner app and live activation stay outside this milestone.

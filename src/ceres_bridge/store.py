@@ -66,7 +66,9 @@ from .plan_evidence import (
     build_verified_plan_inputs,
     derive_spx_state_from_evidence,
     derive_spxw_ladder_from_evidence,
+    desk_session_references,
     evidence_records_sha256,
+    segment_desk_bars,
 )
 from .protocol_v2 import (
     AdvisoryPlanV2,
@@ -1823,6 +1825,16 @@ class BridgeStore:
             raise FeatureIntegrityError("spot/bar source mismatch")
         if not isinstance(spot.body, IndexLevelObservation):
             raise FeatureIntegrityError("spot body mismatch")
+        # Structure uses the bar inputs as well as spot. Bind their own grants to
+        # the published frame so a later revocation also clears the projection.
+        sources = bars.sources
+        require_display_inputs(sources, entitlements, policy, now, compute=True)
+        try:
+            segmented = desk_session_references(
+                segment_desk_bars(committed_bars, before.registry, evidence_cutoff_utc)
+            )
+        except PlanEvidenceRefusal:
+            segmented = None
         frame = compose_spx_state(
             bars=bars.bars,
             as_of_utc=evidence_cutoff_utc,
@@ -1831,6 +1843,7 @@ class BridgeStore:
             sentinel="GREEN",
             spx_price=spot.body.level,
             price_origin="live-alerting-only",
+            segmented=segmented,
         )
         if proof.issue(_read_clock(self.now_ns)) is not None:
             raise FeatureIntegrityError("provenance-unverified")
