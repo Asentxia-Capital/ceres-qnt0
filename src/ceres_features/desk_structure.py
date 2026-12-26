@@ -8,12 +8,14 @@ from pydantic import Field
 
 from ceres_contracts.contracts import CeresBaseModel, ExactDecimal
 
+from .models import FeatureValue
 from .price_structure import (
     SegmentedBar,
     SegmentedBars,
     _continuous,
     _fixed_decimal,
     _groups,
+    spx_opening_gap,
     true_ranges,
     wilder_atr,
 )
@@ -23,6 +25,25 @@ _MIN_WIDTH_PCT = Decimal("0.20")
 _RSI_PERIOD = 14
 _DAILY_PERIOD = 5
 _DISPLAY_PRECISION = 6
+
+
+class DeskFreshValue(CeresBaseModel):
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    value: ExactDecimal
+    fresh_until_utc: str = Field(pattern=r"^\d{1,19}$")
+
+
+def desk_fresh_value(feature: FeatureValue) -> DeskFreshValue | None:
+    if (
+        feature.status != "OK"
+        or feature.value is None
+        or feature.fresh_until_utc is None
+    ):
+        return None
+    return DeskFreshValue(
+        value=round(feature.value, _DISPLAY_PRECISION) or Decimal(0),
+        fresh_until_utc=str(feature.fresh_until_utc),
+    )
 
 
 class CompletedSessionOHLC(CeresBaseModel):
@@ -56,6 +77,9 @@ class CommittedDeskStructure(CeresBaseModel):
     prior_day: CompletedSessionOHLC | None = None
     daily_sma5: ExactDecimal | None = None
     rsi14: ExactDecimal | None = None
+    opening_gap: DeskFreshValue | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def _ohlc(session: Sequence[SegmentedBar]) -> CompletedSessionOHLC:
@@ -197,6 +221,22 @@ def committed_desk_structure(seg: SegmentedBars) -> CommittedDeskStructure | Non
     latest = (*days, seg.current_date) if seg.current_date in complete else days
     wanted = latest[-_DAILY_PERIOD:]
     closes = [complete[day].close for day in wanted if day in complete]
+    # OR references may use a session-wide freshness budget. The gap requires
+    # the normal completed-bar clock and the registered cash-session boundary.
+    gap = None
+    if session and seg.cash_rth_revision is not None:
+        current_tape = seg.model_copy(
+            update={
+                "capability": seg.capability.model_copy(
+                    update={
+                        "max_age_ns": min(
+                            seg.capability.max_age_ns, seg.config.bar_duration_ns
+                        )
+                    }
+                ),
+            }
+        )
+        gap = desk_fresh_value(spx_opening_gap(current_tape))
     return CommittedDeskStructure(
         session_date=seg.current_date,
         bar_end_utc=str(session[-1].observation.body.end_time_utc) if session else None,
@@ -207,4 +247,5 @@ def committed_desk_structure(seg: SegmentedBars) -> CommittedDeskStructure | Non
         if len(closes) == _DAILY_PERIOD
         else None,
         rsi14=_rsi14(tuple(item.observation.body.close.value for item in session)),
+        opening_gap=gap,
     )

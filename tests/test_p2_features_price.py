@@ -146,6 +146,50 @@ def values(bundle):
     return {f.name: f for f in bundle.features}
 
 
+def test_spx_opening_gap_uses_cash_session_edges_and_availability():
+    cash_bindings = FeatureBindings(
+        load_registry(ROOT / "config/spx-runtime-candidate/registry")
+    )
+    key = StreamKey(source="synthetic", canonical_symbol="SPX", record_type="bar")
+    previous = obs(
+        0,
+        bar(0, at("2026-12-24", "12:55"), prices=(99, 101, 98, 100), key=key),
+        key=key,
+    )
+    open_at = at("2026-12-28", "09:30")
+    arrival = open_at + STEP + 15 * NS
+    opening = obs(
+        1,
+        bar(1, open_at, prices=(107, 108, 106, 107), available=arrival, key=key),
+        key=key,
+    )
+    observations = [previous, opening]
+    name = "price.spx_opening_gap_pct"
+
+    def gap(clock, *, evidence=observations, registry=cash_bindings):
+        return values(
+            evaluate_price_structure(request(evidence, clock, key=key), registry)
+        )[name]
+
+    assert gap(at("2026-12-25", "10:00")).value is None
+    assert gap(open_at - 1).value is None
+    assert gap(arrival - 1).value is None
+    ready = gap(arrival)
+    assert ready.value == Decimal("7")
+    assert ready.input_watermark_utc == arrival
+    assert ready.fresh_until_utc == at("2026-12-28", "16:00") - 1
+    assert gap(at("2026-12-28", "16:00")).value is None
+    assert gap(arrival, evidence=[opening]).value is None
+    assert gap(arrival, registry=FeatureBindings(load_registry())).value is None
+
+    stale_request = request(observations, arrival + 120 * NS, key=key)
+    stale_request = stale_request.model_copy(
+        update={"capability": StreamCapability(stream=key, max_age_ns=60 * NS)}
+    )
+    stale = values(evaluate_price_structure(stale_request, cash_bindings))[name]
+    assert stale.status == "STALE_INPUT" and stale.value is None
+
+
 @pytest.fixture(scope="module")
 def bindings():
     return FeatureBindings(load_registry())

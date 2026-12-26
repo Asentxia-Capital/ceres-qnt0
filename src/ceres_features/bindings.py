@@ -35,7 +35,7 @@ PRICING_MODEL_BY_SYMBOL = MappingProxyType(
         "XSP": "black76-forward",
     }
 )
-INDEX_LEVEL_SYMBOLS = ("SPX", "XSP", "VIX", "VIX9D", "VIX3M")
+INDEX_LEVEL_SYMBOLS = ("SPX", "XSP", "VIX", "VIX1D", "VIX9D", "VIX3M")
 
 
 class BindingResult[T](CeresBaseModel):
