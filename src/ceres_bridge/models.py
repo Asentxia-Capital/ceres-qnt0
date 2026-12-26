@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ceres_contracts.contracts import CeresBaseModel, ExactDecimal, NanosecondTimestamp
+from ceres_features.desk_structure import CommittedDeskStructure
 from ceres_features.microstructure import FlowFeatures
 from ceres_features.ood import NoveltyDecision
 from ceres_features.price_structure import SessionOHLC, SwingPivot
@@ -52,6 +53,9 @@ class SpxLevels(CeresBaseModel):
     noise_upper: ExactDecimal | None = None
     noise_lower: ExactDecimal | None = None
     prior_day: SessionOHLC | None = None
+    desk: CommittedDeskStructure | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class SpxStateFrame(CeresBaseModel):
