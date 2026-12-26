@@ -152,6 +152,13 @@ def price_feature_specs(
             "Zero through one",
         ),
         (
+            "price.spx_opening_gap_pct",
+            "Cash SPX first completed regular-session bar open versus the "
+            "previous regular-session closing bar, as a signed percent.",
+            "First regular opening bar and the immediately preceding regular close.",
+            "Finite signed percent",
+        ),
+        (
             "price.breakout_state",
             "Single-bar codes: none, rejected wick, buffered close, "
             "reclaimed breakout; reclaim has priority.",
@@ -298,6 +305,8 @@ def cross_vol_feature_specs() -> tuple[FeatureSpec, ...]:
             "TD_eff = trading days + w * nontrading days after as-of date.",
         ),
         ("vol.vix9d_vix_ratio_norm", "Ratio of calendar-normalized volatilities."),
+        ("vol.vix1d_vix_ratio", "Raw synchronized VIX1D index level divided by VIX."),
+        ("vol.vix9d_vix_ratio", "Raw synchronized VIX9D index level divided by VIX."),
         ("vol.vix3m_vix_ratio", "Raw VIX3M divided by VIX."),
         ("vol.vx1_minus_vix", "Synchronized VX midpoint minus VIX."),
         ("vol.vx1_daily_roll", "VX basis divided by proxy business days."),

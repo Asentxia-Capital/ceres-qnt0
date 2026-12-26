@@ -48,6 +48,7 @@ from .models import (
     SpxStateFrame,
     SpxwLadderResponse,
 )
+from .spx_stream import DeskVolatility
 
 _DIGITS_RE = re.compile(r"^[0-9]+\Z")
 
@@ -313,6 +314,9 @@ class SpxStateV2(CeresBaseModel):
     price_origin: PriceOrigin
     levels: SpxLevelsV2
     market_state: MarketStateV2 | None = None
+    desk_volatility: DeskVolatility | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     breakout_state: Literal[0, 1, 2, 3] | None = None
     flow: FlowFeaturesV2 | None = None
     novelty: NoveltyDecision

@@ -1,0 +1,195 @@
+{
+  "schema_version": "1.0.0",
+  "revision": "2027-fed-bls:2026-12-26",
+  "observed_utc": 1798269728000000000,
+  "coverage_start_utc": 1798779600000000000,
+  "coverage_end_utc": 1830315600000000000,
+  "events": [
+    {
+      "event_id": "nfp:2026-12",
+      "kind": "NFP",
+      "scheduled_utc": 1799415000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2026-12",
+      "kind": "CPI",
+      "scheduled_utc": 1799847000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:01",
+      "kind": "FOMC",
+      "scheduled_utc": 1801076400000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-01",
+      "kind": "NFP",
+      "scheduled_utc": 1801834200000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-01",
+      "kind": "CPI",
+      "scheduled_utc": 1802352600000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "nfp:2027-02",
+      "kind": "NFP",
+      "scheduled_utc": 1804253400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-02",
+      "kind": "CPI",
+      "scheduled_utc": 1804685400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:02",
+      "kind": "FOMC",
+      "scheduled_utc": 1805306400000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-03",
+      "kind": "NFP",
+      "scheduled_utc": 1806669000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-03",
+      "kind": "CPI",
+      "scheduled_utc": 1807619400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:03",
+      "kind": "FOMC",
+      "scheduled_utc": 1808935200000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-04",
+      "kind": "NFP",
+      "scheduled_utc": 1809693000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-04",
+      "kind": "CPI",
+      "scheduled_utc": 1810125000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "nfp:2027-05",
+      "kind": "NFP",
+      "scheduled_utc": 1812112200000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "fomc:2027:04",
+      "kind": "FOMC",
+      "scheduled_utc": 1812564000000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "cpi:2027-05",
+      "kind": "CPI",
+      "scheduled_utc": 1812630600000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "nfp:2027-06",
+      "kind": "NFP",
+      "scheduled_utc": 1814531400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-06",
+      "kind": "CPI",
+      "scheduled_utc": 1815568200000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:05",
+      "kind": "FOMC",
+      "scheduled_utc": 1816797600000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-07",
+      "kind": "NFP",
+      "scheduled_utc": 1817555400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-07",
+      "kind": "CPI",
+      "scheduled_utc": 1817987400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "nfp:2027-08",
+      "kind": "NFP",
+      "scheduled_utc": 1819974600000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-08",
+      "kind": "CPI",
+      "scheduled_utc": 1820925000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:06",
+      "kind": "FOMC",
+      "scheduled_utc": 1821031200000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-09",
+      "kind": "NFP",
+      "scheduled_utc": 1822998600000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-09",
+      "kind": "CPI",
+      "scheduled_utc": 1823517000000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "nfp:2027-10",
+      "kind": "NFP",
+      "scheduled_utc": 1825417800000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-10",
+      "kind": "CPI",
+      "scheduled_utc": 1825853400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    },
+    {
+      "event_id": "fomc:2027:07",
+      "kind": "FOMC",
+      "scheduled_utc": 1826478000000000000,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"
+    },
+    {
+      "event_id": "nfp:2027-11",
+      "kind": "NFP",
+      "scheduled_utc": 1827840600000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+    },
+    {
+      "event_id": "cpi:2027-11",
+      "kind": "CPI",
+      "scheduled_utc": 1828445400000000000,
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+    }
+  ]
+}

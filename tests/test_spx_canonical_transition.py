@@ -6,7 +6,9 @@ import pytest
 from test_spx_live_canonical import runtime as runtime
 from test_spx_startup_evidence import evidence_inputs
 
+from ceres_bridge.spx_stream import DeskVolatility
 from ceres_contracts.contracts import MarketEvent
+from ceres_features.desk_structure import DeskFreshValue
 from ceres_feed_moomoo.canonical_admission import (
     SpxCanonicalAdmission,
     later_availability,
@@ -90,6 +92,38 @@ def test_actual_source_boundary_recovery_replay_and_bridge(runtime, tmp_path):
     assert all(
         request.previous_health == () for _, request in admission._requests.values()
     )
+    assert published.desk_volatility is None
+    envelope, entitlements, purpose_policy = store.view_snapshot_v2_bound()
+    section = envelope.snapshot.spx_state
+    volatility = DeskVolatility(
+        evidence_cutoff_utc=str(clock[0]),
+        records_sha256="9" * 64,
+        sources=("synthetic",),
+        vix1d_vix=DeskFreshValue(value="0.8", fresh_until_utc=str(clock[0])),
+    )
+    carrying = section.model_copy(
+        update={
+            "payload": section.payload.model_copy(
+                update={"desk_volatility": volatility}
+            )
+        }
+    )
+    pre_built = envelope.model_copy(
+        update={
+            "snapshot": envelope.snapshot.model_copy(update={"spx_state": carrying})
+        }
+    )
+    clock[0] += 1
+    assert (
+        store.check_v2_envelope(
+            pre_built,
+            last_sent_revision=-1,
+            expected_entitlements=entitlements,
+            expected_policy=purpose_policy,
+        )
+        == "retry"
+    )
+    assert store.view_snapshot_v2().snapshot.spx_state.status == "ok"
 
 
 def test_recovery_proofs_are_bound_and_cannot_be_replaced_by_references(

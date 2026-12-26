@@ -143,7 +143,7 @@ def test_pricing_map_is_immutable_and_matches_registry_facts():
         assert fact.status == "verified" and fact.value == "european"
     with pytest.raises(TypeError):
         PRICING_MODEL_BY_SYMBOL["SPY"] = "unsupported"
-    assert INDEX_LEVEL_SYMBOLS == ("SPX", "XSP", "VIX", "VIX9D", "VIX3M")
+    assert INDEX_LEVEL_SYMBOLS == ("SPX", "XSP", "VIX", "VIX1D", "VIX9D", "VIX3M")
     for symbol in sorted(set(INDEX_LEVEL_SYMBOLS) & set(registry.symbols())):
         assert registry.select_instrument(symbol, NOW).document.product_type not in {
             "future",

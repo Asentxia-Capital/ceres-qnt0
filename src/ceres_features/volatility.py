@@ -29,7 +29,7 @@ from ceres_features.cross_market import (
     synchronize,
     visible,
 )
-from ceres_features.models import FeatureIntegrityError
+from ceres_features.models import FeatureIntegrityError, IndexLevelObservation
 
 
 @fixed_decimal
@@ -110,6 +110,15 @@ def volatility_ratio(numerator: CrossResult, denominator: CrossResult) -> CrossR
     return cross_result(numerator.value / denominator.value, gate)
 
 
+def _latest_index_level(inputs: CrossInputs, symbol: str):
+    levels = tuple(
+        obs
+        for obs in visible(inputs, symbol)
+        if isinstance(obs.body, IndexLevelObservation)
+    )
+    return levels[-1] if len({obs.stream for obs in levels}) == 1 else None
+
+
 @fixed_decimal
 def evaluate_volatility(
     inputs: CrossInputs, bindings: FeatureBindings
@@ -162,6 +171,31 @@ def evaluate_volatility(
         if ratio.value is not None:
             ratio = cross_result(ratio.value, gate)
     out.append(emit(inputs, bindings, "vol.vix9d_vix_ratio_norm", ratio, pair))
+    latest_vix = _latest_index_level(inputs, "VIX")
+    for symbol, name in (
+        ("VIX1D", "vol.vix1d_vix_ratio"),
+        ("VIX9D", "vol.vix9d_vix_ratio"),
+    ):
+        latest_other = _latest_index_level(inputs, symbol)
+        pair = (
+            (latest_other, latest_vix)
+            if latest_other is not None and latest_vix is not None
+            else ()
+        )
+        gate = input_gate(inputs, pair, bindings)
+        ratio = gate
+        if gate.value is not None:
+            left, right = pair
+            if (
+                abs(left.event_time_utc - right.event_time_utc)
+                > inputs.config.sync_tolerance_ns
+            ):
+                ratio = insufficient("INDEX_LEVELS_OUT_OF_SYNC")
+            else:
+                ratio = cross_result(
+                    observation_value(left) / observation_value(right), gate
+                )
+        out.append(emit(inputs, bindings, name, ratio, pair))
     pair = select_pair(inputs, "VIX3M", "VIX")
     gate = input_gate(inputs, pair, bindings)
     ratio = (

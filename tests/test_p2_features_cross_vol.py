@@ -78,7 +78,9 @@ def observation(
     event = at() if event is None else event
     available = event if available is None else available
     kind = kind or (
-        "index-level" if symbol in {"SPX", "VIX", "VIX9D", "VIX3M"} else "quote"
+        "index-level"
+        if symbol in {"SPX", "VIX", "VIX1D", "VIX9D", "VIX3M"}
+        else "quote"
     )
     key = StreamKey(source=source, canonical_symbol=symbol, record_type=kind)
     rid = f"record:{symbol}-{slot}"
@@ -241,6 +243,66 @@ def values(result):
     return {f.name: f for f in result.features}
 
 
+def test_raw_vix_ratios_use_synchronized_index_levels_only(bindings):
+    vix = observation("VIX", 20, event=at() - 5 * NS)
+    vix1d = observation("VIX1D", 30, event=at() - 5 * NS, available=at())
+    vix9d = observation("VIX9D", 12, event=at() - 5 * NS)
+    inputs = request(vix, vix1d, vix9d, clock=at())
+    features = values(evaluate_volatility(inputs, bindings))
+    assert features["vol.vix1d_vix_ratio"].value == D("1.5")
+    assert features["vol.vix9d_vix_ratio"].value == D("0.6")
+    assert features["vol.vix9d_vix_ratio_norm"].value != D("0.6")
+    assert features["vol.vix1d_vix_ratio"].input_watermark_utc == at()
+    assert features["vol.vix1d_vix_ratio"].inputs_sha256
+
+    midpoint = observation("VIX1D", 30, kind="quote")
+    no_level = values(evaluate_volatility(request(vix, midpoint), bindings))
+    assert no_level["vol.vix1d_vix_ratio"].value is None
+
+
+@pytest.mark.parametrize(
+    "fault", ("future", "stale", "misaligned", "sentinel", "registry")
+)
+def test_raw_vix_ratio_refuses_unusable_evidence(bindings, fault):
+    vix = observation("VIX", 20)
+    vix1d = observation("VIX1D", 30)
+    clock = at()
+    age = 10 * NS
+    if fault == "future":
+        vix1d = observation("VIX1D", 30, available=at() + NS)
+    elif fault == "stale":
+        clock += 11 * NS
+    elif fault == "misaligned":
+        vix1d = observation("VIX1D", 30, event=at() - 121 * NS)
+        age = 300 * NS
+    elif fault == "sentinel":
+        vix1d = observation(
+            "VIX1D", 30, analysis_permitted=False, sentinel_status="RED"
+        )
+    else:
+        bindings = FeatureBindings(load_registry())
+
+    inputs = request(vix, vix1d, clock=clock, age=age)
+    feature = values(evaluate_volatility(inputs, bindings))["vol.vix1d_vix_ratio"]
+    assert feature.value is None and feature.status != "OK"
+
+
+def test_raw_vix_ratios_do_not_resurrect_older_healthy_denominator(bindings):
+    older_vix = observation("VIX", 20, event=at() - 6 * NS)
+    new_vix = observation(
+        "VIX", 21, slot=1, event=at(), analysis_permitted=False, sentinel_status="RED"
+    )
+    short = observation("VIX1D", 30, event=at() - 6 * NS)
+    before = request(older_vix, new_vix, short, clock=at() - NS)
+    after = request(older_vix, new_vix, short, clock=at())
+    assert values(evaluate_volatility(before, bindings))[
+        "vol.vix1d_vix_ratio"
+    ].value == D("1.5")
+    rejected = values(evaluate_volatility(after, bindings))["vol.vix1d_vix_ratio"]
+    assert rejected.value is None
+    assert rejected.status == "SENTINEL_ABSTAIN"
+
+
 @pytest.fixture
 def bindings(tmp_path):
     # Synthetic identities, calendars and dated facts, never production evidence.
@@ -253,7 +315,7 @@ def bindings(tmp_path):
             quote="Synthetic test fixture only; no market fact asserted.",
         )
     ]
-    for symbol in ("ES", "SPY", "VIX", "VIX9D", "VIX3M", "VX"):
+    for symbol in ("ES", "SPY", "VIX", "VIX1D", "VIX9D", "VIX3M", "VX"):
         path = target / "instruments" / f"{symbol.lower()}.json"
         doc = json.loads(path.read_text())
         doc["session_calendar_series"] = "cboe-us-options"

@@ -90,6 +90,7 @@ class SegmentedBars(CeresBaseModel):
     capability: StreamCapability
     config: PriceStructureConfig
     current_date: str | None = None
+    cash_rth_revision: str | None = None
     bars: tuple[SegmentedBar, ...] = ()
     prior_rth_dates: tuple[str, ...] = ()
     reason_codes: tuple[str, ...] = ()
@@ -416,6 +417,12 @@ def segment_bars(inputs: PriceInputs, bindings: FeatureBindings) -> SegmentedBar
     return SegmentedBars(
         **base,
         current_date=today.isoformat(),
+        cash_rth_revision=(
+            calendar.document.revision_id
+            if key.canonical_symbol == "SPX"
+            and calendar.document.series_id == "us-cash-equities"
+            else None
+        ),
         bars=tuple(bars),
         prior_rth_dates=tuple(reversed(prior_dates)),
         reason_codes=tuple(sorted(reasons)),
@@ -517,6 +524,8 @@ def _value(
     value: Decimal | None,
     used: Sequence[SegmentedBar],
     reason: str = "WARM_UP",
+    *,
+    expires_before_utc: int | None = None,
 ) -> FeatureValue:
     reasons = set(seg.reason_codes)
     status: FeatureStatus = seg.blocked_status or "OK"
@@ -531,6 +540,8 @@ def _value(
         if newest is None
         else newest + seg.capability.declared_delay_ns + seg.capability.max_age_ns
     )
+    if fresh is not None and expires_before_utc is not None:
+        fresh = min(fresh, expires_before_utc - 1)
     if value is not None:
         if name.startswith(("price.atr_", "price.yz_", "price.noise_")):
             try:
@@ -588,6 +599,61 @@ def _continuous(group: Sequence[SegmentedBar], *, complete: bool = False) -> boo
 
 
 @_fixed_decimal
+def spx_opening_gap(seg: SegmentedBars) -> FeatureValue:
+    name = "price.spx_opening_gap_pct"
+    revision = seg.cash_rth_revision
+    if revision is None:
+        return _value(seg, name, None, (), "CASH_RTH_CALENDAR_UNAVAILABLE")
+    rth = tuple(b for b in seg.bars if b.session == "rth")
+    today = tuple(
+        b
+        for b in rth
+        if b.session_date == seg.current_date and seg.as_of_utc < b.session_end_utc
+    )
+    if (
+        not today
+        or today[0].observation.body.start_time_utc != today[0].session_start_utc
+    ):
+        return _value(seg, name, None, (), "CURRENT_RTH_OPEN_UNAVAILABLE")
+    if not seg.prior_rth_dates:
+        return _value(seg, name, None, (), "PRIOR_RTH_CLOSE_UNAVAILABLE")
+    prior = next(
+        (
+            b
+            for b in reversed(rth)
+            if b.session_date == seg.prior_rth_dates[-1]
+            and b.observation.body.end_time_utc == b.session_end_utc
+        ),
+        None,
+    )
+    if prior is None:
+        return _value(seg, name, None, (), "PRIOR_RTH_CLOSE_UNAVAILABLE")
+    opening = today[0]
+    if {
+        prior.calendar_revision,
+        opening.calendar_revision,
+        today[-1].calendar_revision,
+    } != {revision}:
+        return _value(seg, name, None, (), "CASH_RTH_CALENDAR_REVISION_MISMATCH")
+    used = (prior, opening) if len(today) == 1 else (prior, opening, today[-1])
+    open_price = opening.observation.body.open.value
+    close_price = prior.observation.body.close.value
+    gap = (
+        (open_price / close_price - 1) * 100
+        if min(open_price, close_price) > 0
+        else None
+    )
+    return _value(
+        seg,
+        name,
+        gap,
+        used,
+        "INVALID_OPEN_OR_CLOSE",
+        expires_before_utc=opening.session_end_utc,
+    )
+
+
+@_fixed_decimal
 def price_volatility(seg: SegmentedBars) -> PriceFeatures:
     selected = _selected(seg)
     bars = tuple(b.observation.body for b in selected)
@@ -595,6 +661,11 @@ def price_volatility(seg: SegmentedBars) -> PriceFeatures:
     features = [
         _value(seg, "price.true_range", ranges[-1] if ranges else None, selected[-2:])
     ]
+    if (
+        seg.capability.stream.canonical_symbol == "SPX"
+        and seg.config.session_kind == "rth"
+    ):
+        features.append(spx_opening_gap(seg))
     config = seg.config
     periods = sorted(
         {config.atr_period, config.atr_fast_period, config.atr_slow_period}

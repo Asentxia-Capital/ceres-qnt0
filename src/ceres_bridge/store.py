@@ -11,13 +11,21 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from threading import Event, Lock, Thread
 
+from apsw import Error as SqliteError
+
 from ceres_contracts.contracts import MAX_INT64, Bar
 from ceres_contracts.provider_governance import (
     EntitlementRegistry,
     PurposePolicyExtension,
 )
 from ceres_contracts.storage_contracts import StorageRecord
-from ceres_contracts.storage_segments import DuckDBHistoryReader
+from ceres_contracts.storage_segments import (
+    DuckDBHistoryReader,
+    StorageEntitlementError,
+    StorageReadError,
+)
+from ceres_features.bindings import FeatureBindings
+from ceres_features.cross_market import CrossInputs
 from ceres_features.models import (
     AdmittedObservation,
     FeatureIntegrityError,
@@ -89,6 +97,12 @@ from .protocol_v2 import (
     ViewSnapshotV2,
 )
 from .snapshot import compose_spx_state
+from .spx_stream import (
+    SpxStreamEvidence,
+    bind_desk_volatility,
+    desk_volatility_sources,
+    require_current_desk_volatility,
+)
 from .verifier import (
     PlanStreamWindow,
     _check_time_sensitive_gates,
@@ -1777,6 +1791,8 @@ class BridgeStore:
         reader: DuckDBHistoryReader,
         evidence_cutoff_utc: int,
         expected_sentinel_generation: int | None = None,
+        volatility_inputs: CrossInputs | None = None,
+        volatility_records: tuple[StorageRecord, ...] = (),
     ) -> SpxStateFrame:
         """Atomically bind current spot and completed bars to committed evidence.
 
@@ -1835,6 +1851,42 @@ class BridgeStore:
             )
         except PlanEvidenceRefusal:
             segmented = None
+        if (
+            segmented is not None
+            and before.registry is not None
+            and entitlements is not None
+            and volatility_inputs is not None
+            and 2 <= len(volatility_inputs.observations) <= 3
+        ):
+            try:
+                contributors = tuple(
+                    dict.fromkeys(
+                        (*sources, *desk_volatility_sources(volatility_inputs))
+                    )
+                )
+                require_display_inputs(
+                    contributors, entitlements, policy, now, compute=True
+                )
+                expanded = bind_desk_volatility(
+                    proof,
+                    volatility_inputs,
+                    volatility_records,
+                    FeatureBindings(before.registry),
+                    entitlements,
+                    now,
+                )
+            except (
+                PermissionError,
+                FeatureIntegrityError,
+                OSError,
+                SqliteError,
+                StorageEntitlementError,
+                StorageReadError,
+                ValueError,
+            ):
+                # Keep valid SPX structure when optional volatility is refused.
+                expanded = proof
+            proof = expanded
         frame = compose_spx_state(
             bars=bars.bars,
             as_of_utc=evidence_cutoff_utc,
@@ -1895,8 +1947,6 @@ class BridgeStore:
         """Bounded single-flight proof refresh; never block the socket event loop."""
         if published.live_spx_evidence is None:
             return None
-        from .spx_stream import SpxStreamEvidence
-
         proof = published.live_spx_evidence
         if not isinstance(proof, SpxStreamEvidence):
             return "provenance-unverified"
@@ -2154,6 +2204,13 @@ class BridgeStore:
                         snap_v2.expires_at_utc
                     ):
                         return "view-expired"
+                    payload = snap_v2.spx_state.payload
+                    if payload is not None and (
+                        payload.desk_volatility is not None
+                        and payload.desk_volatility
+                        != payload.desk_volatility.visible(now)
+                    ):
+                        return "retry"
         return "admit"
 
     def admit_v2_envelope(
@@ -2610,13 +2667,11 @@ class BridgeStore:
             snap, entitlements, policy, pre_now
         )
         if snap.frame is not None and snap.frame.live_spx_evidence is not None:
-            from .spx_stream import SpxStreamEvidence
-
             proof = snap.frame.live_spx_evidence
             if isinstance(proof, SpxStreamEvidence) and plan_sec.status != "ok":
                 evidence_summary = EvidenceSummaryV2(
                     evidence_cutoff_utc=proof.cutoff,
-                    record_count=len(proof.bar_records) + 1,
+                    record_count=len(proof.records),
                     records_sha256=proof.records_sha256,
                     sources=tuple(
                         sorted({source.source for source in snap.frame.sources})
@@ -2669,6 +2724,18 @@ class BridgeStore:
         state_deadline = state_dls.overall
         ladder_deadline = ladder_dls.overall
         plan_deadline = plan_dls.overall
+        if (
+            state_sec.payload is not None
+            and state_sec.payload.desk_volatility is not None
+        ):
+            volatility = state_sec.payload.desk_volatility.visible(final_now)
+            state_sec = state_sec.model_copy(
+                update={
+                    "payload": state_sec.payload.model_copy(
+                        update={"desk_volatility": volatility}
+                    ),
+                }
+            )
         if (
             state_sec.status == "ok"
             and state_deadline is not None
@@ -3018,6 +3085,41 @@ class BridgeStore:
                 empty_dls,
             )
         dls = _frame_deadline_ns(pub, snap.registry, entitlements, policy, now)
+        payload = SpxStateV2.from_v1(pub.payload)
+        proof = pub.live_spx_evidence
+        if (
+            isinstance(proof, SpxStreamEvidence)
+            and proof.volatility is not None
+            and proof.volatility.visible(now) is not None
+            and entitlements is not None
+        ):
+            contributors = tuple(
+                dict.fromkeys((*pub.sources, *proof.volatility_sources))
+            )
+            try:
+                require_display_inputs(
+                    contributors, entitlements, policy, now, compute=True
+                )
+                require_current_desk_volatility(
+                    proof, proof.volatility_records, entitlements, now
+                )
+            except (
+                PermissionError,
+                FeatureIntegrityError,
+                OSError,
+                SqliteError,
+                StorageEntitlementError,
+                StorageReadError,
+                ValueError,
+            ):
+                pass
+            else:
+                expires = authorization_expires_at_utc(
+                    contributors, entitlements, policy, now, compute=True
+                )
+                payload = payload.model_copy(
+                    update={"desk_volatility": proof.volatility.visible(now, expires)}
+                )
         return (
             SpxStateSectionV2(
                 status="ok",
@@ -3026,7 +3128,7 @@ class BridgeStore:
                 expires_at_utc=dls.overall,
                 authorization=ViewAuthState(status="authorized"),
                 provenance=prov,
-                payload=SpxStateV2.from_v1(pub.payload),
+                payload=payload,
             ),
             dls,
         )
